@@ -47,6 +47,8 @@ export const api = {
   configureHa: (url: string, token?: string) => call<HaSettings>('POST', '/api/ha', { url, token: token || undefined }),
   testHa: () => call<HaSettings>('POST', '/api/ha/test'),
   // The password goes only when typed; leaving it empty keeps the stored one.
-  configureLab: (input: { id: string, enabled: boolean, url: string, username: string, password?: string, jump: string, devices: string }) => call<LabSettings>('POST', '/api/labs', { ...input, password: input.password || undefined }),
+  configureLab: (input: { id: string, enabled: boolean, url: string, username: string, password?: string, jump: string, devices: string, manual: boolean }) => call<LabSettings>('POST', '/api/labs', { ...input, password: input.password || undefined }),
   testLab: (id: string) => call<LabSettings>('POST', '/api/labs/test', { id }),
+  addLabBoard: (id: string, board: string) => call<LabSettings>('POST', '/api/labs/boards', { id, board }),
+  removeLabBoard: (id: string, device: string) => call<LabSettings>('POST', '/api/labs/boards/remove', { id, device }),
 }

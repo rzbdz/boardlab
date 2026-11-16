@@ -101,6 +101,10 @@ export interface LabSettings {
   defaultJump: string | null
   /** Which of the lab's boards to list: names or `*` patterns; empty lists them all. */
   devices: string | null
+  /** Use only the boards added by hand, instead of the range. */
+  manual: boolean
+  /** The lab's names for the boards added by hand. */
+  picked: string[]
   verifiedAt: string | null
   verifyOk: boolean | null
   verifyMessage: string | null

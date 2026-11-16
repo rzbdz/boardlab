@@ -176,6 +176,12 @@ pre{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--layer);padding:
 .form-grid label.switch input{width:16px;height:16px;padding:0;margin:0;flex:none;accent-color:var(--brand)}
 .form-grid p{margin:0}
 .image-form{margin-top:12px;padding-top:12px;border-top:1px solid var(--line)}
+.lab-picked{margin-top:12px;padding-top:12px;border-top:1px solid var(--line)}
+.lab-picked li{flex-wrap:nowrap}
+.lab-picked .grow{flex:1 1 auto;min-width:0}
+.lab-picked .slot-tag{min-width:64px;text-align:center}
+.add-row{display:flex;gap:8px;margin-top:10px}
+.add-row input{flex:1 1 auto;min-width:0}
 @media (max-width:640px){.form-grid{grid-template-columns:minmax(0,1fr)}}
 .slot-list{list-style:none;margin:0;padding:0}
 .slot-list li{display:grid;grid-template-columns:120px minmax(0,1fr) minmax(0,1fr);gap:6px 16px;align-items:center;padding:12px 0;border-top:1px solid var(--line)}

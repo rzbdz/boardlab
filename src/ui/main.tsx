@@ -29,7 +29,7 @@ const ACTIONS: Record<string, string> = {
   send: '串口输入', stage: '加载镜像', boot: '内存启动', scan: '开始扫描', 'scan-end': '扫描结束',
   'scan-cancel': '取消扫描', 'proposal-apply': '应用建议', 'proposal-reject': '拒绝建议', 'ha-config': '配置 HA', 'ha-test': '验证 HA',
   'slots-confirm': '确认槽位', 'slots-sync': '同步槽位', 'slot-save': '保存自定义槽位', 'slot-remove': '删除自定义槽位', image: '登记镜像', 'image-remove': '移除镜像', add: '登记板子', remove: '移除板子', edit: '编辑板子',
-  'lab-config': '配置实验室', 'lab-test': '验证实验室', 'lab-sync': '实验室板子变动',
+  'lab-config': '配置实验室', 'lab-test': '验证实验室', 'lab-sync': '实验室板子变动', 'lab-add': '添加实验室板子', 'lab-remove': '去掉实验室板子',
 }
 const MODE: Record<Board['mode'], string> = { unknown: '状态未知', normal: '已复位', resetting: '复位中', fastboot: 'fastboot 模式' }
 const KIND: Record<Proposal['kind'], string> = { 'new-board': '新板', 'replace-board': '换板', 'serial-moved': '串口', 'download-moved': '下载口', 'product-changed': '型号', 'slot-empty': '空槽位' }
@@ -451,7 +451,7 @@ function SettingsTab(props: { state: State, onPrompt: (prompt: Prompt) => void, 
         </form>
       </Section>
 
-      {state.labs.map(lab => <LabSection key={lab.id} lab={lab} onRun={props.onRun} />)}
+      {state.labs.map(lab => <LabSection key={lab.id} lab={lab} boards={state.boards} onRun={props.onRun} />)}
 
       <ScriptSlots state={state} onPrompt={props.onPrompt} onRun={props.onRun} />
 
@@ -471,18 +471,21 @@ function SettingsTab(props: { state: State, onPrompt: (prompt: Prompt) => void, 
   )
 }
 
-/** A remote lab: whether boardd uses it, and the access its boards are reached with. */
-function LabSection({ lab, onRun }: { lab: LabSettings, onRun: Run }) {
+/** A remote lab: whether boardd uses it, the access its boards are reached with, and which of its boards to use. */
+function LabSection({ lab, boards, onRun }: { lab: LabSettings, boards: Board[], onRun: Run }) {
   const [enabled, setEnabled] = useState(lab.enabled)
   const [url, setUrl] = useState(lab.url ?? '')
   const [username, setUsername] = useState(lab.username ?? '')
   const [password, setPassword] = useState('')
   const [jump, setJump] = useState(lab.jump ?? '')
   const [devices, setDevices] = useState(lab.devices ?? '')
+  const [manual, setManual] = useState(lab.manual)
+  const [target, setTarget] = useState('')
   const save = () => onRun(enabled ? '已保存，实验室的板子已列出' : lab.enabled ? '已关闭实验室' : '已保存', async () => {
-    await api.configureLab({ id: lab.id, enabled, url, username, password, jump, devices })
+    await api.configureLab({ id: lab.id, enabled, url, username, password, jump, devices, manual })
     setPassword('')
   })
+  const boardOf = (device: string) => boards.find(board => board.lab?.id === lab.id && board.lab.device === device)
   const status = !lab.enabled ? <Pill tone="warn">未开启</Pill> : lab.verifiedAt ? <Pill tone={lab.verifyOk ? 'ok' : 'err'}>{lab.verifyOk ? '连接正常' : '连接失败'}</Pill> : null
   return (
     <Section title={`实验室 ${lab.id}`} extra={status}>
@@ -496,7 +499,10 @@ function LabSection({ lab, onRun }: { lab: LabSettings, onRun: Run }) {
             placeholder={lab.hasPassword ? '已保存（不显示，留空则不修改）' : '后台密码'} required={enabled && !lab.hasPassword} />
         </label>
         <label>跳板机<input value={jump} onChange={event => setJump(event.target.value)} placeholder={lab.defaultJump ? `留空用 ${lab.defaultJump}` : 'user@host'} /></label>
-        <label className="span">只用这些板子<input value={devices} onChange={event => setDevices(event.target.value)} placeholder="留空列出全部；例如 sub0-* sub1-*" /></label>
+        <label className="switch span"><input type="checkbox" checked={manual} onChange={event => setManual(event.target.checked)} />只用手动添加的板子</label>
+        {manual
+          ? <p className="span muted">实验室里别的板子都不列出，每分钟的刷新只更新添加了的板子的状态。{lab.manual ? '' : '保存以后在下面添加。'}</p>
+          : <label className="span">只用这些板子<input value={devices} onChange={event => setDevices(event.target.value)} placeholder="留空列出全部；例如 sub0-* sub1-*" /></label>}
         <div className="actions span">
           <button className="primary">{enabled ? '保存并列出板子' : '保存'}</button>
           <button type="button" disabled={!lab.enabled} onClick={() => onRun('已重新验证', () => api.testLab(lab.id))}>重新验证并刷新</button>
@@ -504,6 +510,31 @@ function LabSection({ lab, onRun }: { lab: LabSettings, onRun: Run }) {
         {lab.enabled && lab.verifiedAt && <p className={`span ${lab.verifyOk ? 'muted' : 'warn'}`} data-testid={`lab-${lab.id}-verify`}>{lab.verifyMessage} · {time(lab.verifiedAt)}</p>}
         {lab.enabled && lab.syncedAt && <p className={`span ${lab.syncOk ? 'muted' : 'warn'}`} data-testid={`lab-${lab.id}-sync`}>{lab.syncMessage} · {time(lab.syncedAt)}</p>}
       </form>
+      {lab.enabled && lab.manual && (
+        <div className="lab-picked">
+          {lab.picked.length > 0 ? (
+            <ul className="images" aria-label={`${lab.id} 手动添加的板子`}>
+              {lab.picked.map(device => {
+                const board = boardOf(device)
+                return (
+                  <li key={device}>
+                    <span className="slot-tag">{device}</span>
+                    <div className="grow">
+                      <b>{board?.name ?? `${lab.id}-${device}`}</b>
+                      <small>{board ? [board.lab!.ip ?? 'IP 未知', board.lab!.online ? '系统在线' : '系统不在线', board.lease ? `${who(board.lease.holder)} 在用` : null].filter(Boolean).join(' · ') : '这次刷新实验室里没有它'}</small>
+                    </div>
+                    <button disabled={!!board?.lease} title={board?.lease ? '放锁以后才能去掉' : undefined} onClick={() => onRun(`已去掉 ${device}`, () => api.removeLabBoard(lab.id, device))}>去掉</button>
+                  </li>
+                )
+              })}
+            </ul>
+          ) : <p className="muted">还没有添加板子。</p>}
+          <form className="add-row" onSubmit={event => { event.preventDefault(); void onRun(`已添加 ${target.trim()}`, async () => { await api.addLabBoard(lab.id, target); setTarget('') }) }}>
+            <input value={target} onChange={event => setTarget(event.target.value)} required placeholder="设备名或 IP，例如 sub12-0 或 10.0.120.113" aria-label={`往实验室 ${lab.id} 添加板子`} />
+            <button className="primary">添加</button>
+          </form>
+        </div>
+      )}
     </Section>
   )
 }

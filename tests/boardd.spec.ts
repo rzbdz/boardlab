@@ -680,6 +680,60 @@ describe('remote labs', () => {
     expect(svc.boards().map(board => board.name)).toEqual(['com260'])
   })
 
+  it('uses only the boards added by hand, by the lab\'s name or their IP, when the lab is set to take them that way', async () => {
+    const { svc, lab } = labService()
+    const names = () => svc.boards().filter(board => board.lab).map(board => [board.name, board.lab!.ip])
+    await enable(svc)
+    await expect(svc.addLabBoard('user:troy', 'lab1', '10.0.0.12')).rejects.toThrow(/按范围列出板子/)
+    await svc.lock('lab1-sub0-1', 'claude:s1', '调试')
+    // The range is kept for switching back; a held board stays until it is released.
+    const manual = await enable(svc, { manual: true })
+    expect(manual).toMatchObject({ manual: true, picked: [], devices: 'sub0-*' })
+    expect(manual.syncMessage).toBe('列出 0 块（实验室共 3 台，手动添加 0 块）；lab1-sub0-1 已经不在手动添加的板子里，有人在用，先留着')
+    expect(names().map(([name]) => name)).toEqual(['lab1-sub0-1'])
+
+    // An IP finds the board and its name is what is kept; a name works as well.
+    expect((await svc.addLabBoard('user:troy', 'lab1', ' 10.0.0.12 ')).picked).toEqual(['sub1-0'])
+    expect((await svc.addLabBoard('user:troy', 'lab1', 'sub0-1')).picked).toEqual(['sub1-0', 'sub0-1'])
+    await expect(svc.addLabBoard('user:troy', 'lab1', '10.0.0.11')).rejects.toThrow('sub0-1（10.0.0.11） 已经加过了')
+    await expect(svc.addLabBoard('user:troy', 'lab1', '10.0.0.99')).rejects.toThrow('实验室 lab1 里没有设备名或 IP 是 10.0.0.99 的板子')
+    expect(names()).toEqual([['lab1-sub0-1', '10.0.0.11'], ['lab1-sub1-0', '10.0.0.12']])
+    expect(svc.labSettings()[0]!.syncMessage).toBe('列出 2 块（实验室共 3 台，手动添加 2 块）')
+
+    // Boards the lab gains are not listed, and one that gets another address stays.
+    lab.listed.push({ name: 'sub2-0', model: 'k3', online: true, serialPort: '/dev/ttyS_3', serialConnected: true, downloadUsbPath: '1-3.1', ip: '10.0.0.13' })
+    lab.listed[2]!.ip = '10.0.0.40'
+    await svc.syncLab('lab1')
+    expect(names()).toEqual([['lab1-sub0-1', '10.0.0.11'], ['lab1-sub1-0', '10.0.0.40']])
+    lab.listed = lab.listed.filter(device => device.name !== 'sub1-0')
+    await svc.syncLab('lab1')
+    expect(svc.labSettings()[0]!.syncMessage).toBe('列出 1 块（实验室共 3 台，手动添加 2 块）；实验室里已经没有：sub1-0')
+
+    // A held board is taken off only once released.
+    expect(() => svc.removeLabBoard('user:troy', 'lab1', 'sub0-1')).toThrow('lab1-sub0-1 正被 claude:s1 使用，放锁以后才能去掉')
+    svc.unlock('lab1-sub0-1', { holder: 'claude:s1', token: (await svc.lock('lab1-sub0-1', 'claude:s1', '调试')).token })
+    expect(svc.removeLabBoard('user:troy', 'lab1', 'sub0-1').picked).toEqual(['sub1-0'])
+    expect(names()).toEqual([])
+    expect(() => svc.removeLabBoard('user:troy', 'lab1', 'sub0-1')).toThrow(/没有手动添加过 sub0-1/)
+    expect(svc.history().actions.filter(action => action.kind.startsWith('lab-') && action.kind !== 'lab-sync' && action.kind !== 'lab-test').map(action => [action.kind, action.detail]))
+      .toEqual([['lab-remove', 'lab1 sub0-1'], ['lab-add', 'lab1 sub0-1（10.0.0.11）'], ['lab-add', 'lab1 sub1-0（10.0.0.12）'], ['lab-config', 'lab1 开启'], ['lab-config', 'lab1 开启']])
+
+    // Back to the range, and what was added by hand waits for the next switch.
+    expect(await enable(svc, { manual: false })).toMatchObject({ manual: false, picked: ['sub1-0'] })
+    expect(names().map(([name]) => name)).toEqual(['lab1-sub0-0', 'lab1-sub0-1'])
+
+    // The page adds and removes through the API.
+    await enable(svc, { manual: true })
+    const port = 38000 + Math.floor(Math.random() * 1000)
+    const running = await serve(svc, { port, socketPath: join(dir, 'lab.sock'), uiDir: null })
+    try {
+      const post = (path: string, body: unknown) => fetch(`http://127.0.0.1:${port}${path}`, { method: 'POST', body: JSON.stringify(body) })
+      expect((await (await post('/api/labs/boards', { id: 'lab1', board: '10.0.0.10' })).json()).picked).toEqual(['sub1-0', 'sub0-0'])
+      expect((await (await post('/api/labs/boards/remove', { id: 'lab1', device: 'sub0-0' })).json()).picked).toEqual(['sub1-0'])
+      expect((await post('/api/labs/boards', { id: 'lab1', board: 'sub9-9' })).status).toBe(404)
+    } finally { await running.close() }
+  })
+
   it('drives a lab board through its lab under the same lease as a board here', async () => {
     const { svc, lab } = labService()
     await enable(svc)

@@ -750,17 +750,24 @@ export class BoardService {
       return {
         id, kind: driver.kind, enabled: get('enabled') === '1', url, username: get('username'), hasPassword: !!get('password'),
         jump: get('jump'), defaultJump: url ? driver.defaultJump(new URL(url)) : null, devices: get('devices'),
+        manual: get('manual') === '1', picked: this.picked(id),
         verifiedAt: get('verified_at'), verifyOk: flag('verify_ok'), verifyMessage: get('verify_message'),
         syncedAt: get('synced_at'), syncOk: flag('sync_ok'), syncMessage: get('sync_message'),
       }
     })
   }
 
+  /** The lab's names for the boards added to it by hand, in the order they were added. */
+  private picked(id: string): string[] {
+    return (this.setting(`lab.${id}.picked`) ?? '').split(' ').filter(Boolean)
+  }
+
   /**
    * Save a lab's access and whether boardd uses it. The password is write-only: omit it to keep the stored one. Enabling
    * checks the access and lists the lab's boards; disabling takes them off the list, once nobody holds any of them.
+   * `manual` lists only the boards added by hand instead of those in the range; both lists are kept for switching back.
    */
-  async configureLab(actor: string, id: string, input: { enabled: boolean, url?: string | null, username?: string | null, password?: string | null, jump?: string | null, devices?: string | null }): Promise<LabSettings> {
+  async configureLab(actor: string, id: string, input: { enabled: boolean, url?: string | null, username?: string | null, password?: string | null, jump?: string | null, devices?: string | null, manual?: boolean }): Promise<LabSettings> {
     this.labDriver(id)
     const key = (name: string) => `lab.${id}.${name}`
     let url: string | null = null
@@ -789,6 +796,7 @@ export class BoardService {
       if (input.password) this.setSetting(key('password'), input.password)
       this.setSetting(key('jump'), jump)
       this.setSetting(key('devices'), devices.length ? devices.join(' ') : null)
+      this.setSetting(key('manual'), input.manual ? '1' : null)
       if (!input.enabled) this.dropLabBoards(id, () => true)
     })
     this.record(actor, null, 'lab-config', `${id}${input.enabled ? ' 开启' : ' 关闭'}`, true, input.password ? '已更新密码' : null)
@@ -819,25 +827,38 @@ export class BoardService {
   }
 
   /**
-   * List a lab's boards: each one in its device range becomes the board `<lab>-<device>` here, with the lab's serial
-   * port and download port as its chip. Boards that left the range or the lab go, unless someone holds them.
+   * List a lab's boards: each one in its device range, or added by hand when the lab takes them that way, becomes the
+   * board `<lab>-<device>` here, with the lab's serial port and download port as its chip. Boards that left the range,
+   * the hand-added list or the lab go, unless someone holds them.
    */
   async syncLab(id: string, actor = 'boardd'): Promise<void> {
+    this.applyLab(id, await this.listLab(id), actor)
+  }
+
+  private labStatus(id: string, ok: boolean, message: string) {
+    this.setSetting(`lab.${id}.synced_at`, this.iso())
+    this.setSetting(`lab.${id}.sync_ok`, ok ? '1' : '0')
+    this.setSetting(`lab.${id}.sync_message`, message)
+  }
+
+  /** Every board the lab has, listed here or not; a failure becomes the lab's listing status. */
+  private async listLab(id: string): Promise<LabDevice[]> {
     const config = this.labConfig(id)
-    const range = this.setting(`lab.${id}.devices`)
-    const status = (ok: boolean, message: string) => {
-      this.setSetting(`lab.${id}.synced_at`, this.iso())
-      this.setSetting(`lab.${id}.sync_ok`, ok ? '1' : '0')
-      this.setSetting(`lab.${id}.sync_message`, message)
-    }
-    let all: LabDevice[]
-    try { all = await this.labDriver(id).devices(config) }
+    try { return await this.labDriver(id).devices(config) }
     catch (error) {
-      status(false, (error as Error).message)
+      this.labStatus(id, false, (error as Error).message)
       this.changed(null)
       throw new BoardError('hardware', (error as Error).message)
     }
-    const devices = all.filter(device => deviceFilter(range)(device.name))
+  }
+
+  private applyLab(id: string, all: LabDevice[], actor: string) {
+    const range = this.setting(`lab.${id}.devices`)
+    const manual = this.setting(`lab.${id}.manual`) === '1'
+    const picked = this.picked(id)
+    const wanted = manual ? (name: string) => picked.includes(name) : deviceFilter(range)
+    const devices = all.filter(device => wanted(device.name))
+    const missing = manual ? picked.filter(name => !all.some(device => device.name === name)) : []
     const listing = () => JSON.stringify(this.db.prepare('SELECT boards.name, chips.serial_path, chips.download_usb_path FROM boards LEFT JOIN chips ON chips.board = boards.name WHERE boards.lab=? ORDER BY boards.name').all(id))
     const known = () => JSON.stringify([...this.labDevices].filter(([name]) => name.startsWith(`${id}-`)))
     const before = listing(), beforeStatus = known()
@@ -862,13 +883,54 @@ export class BoardService {
     for (const name of [...this.labDevices.keys()]) if (name.startsWith(`${id}-`) && !listed.has(name)) this.labDevices.delete(name)
     for (const device of devices) if (listed.has(`${id}-${device.name}`)) this.labDevices.set(`${id}-${device.name}`, device)
     const message = [
-      `列出 ${listed.size} 块（实验室共 ${all.length} 台${range ? `，范围 ${range}` : ''}）`,
+      `列出 ${listed.size} 块（实验室共 ${all.length} 台，${manual ? `手动添加 ${picked.length} 块` : range ? `范围 ${range}` : '全部列出'}）`,
+      ...(missing.length ? [`实验室里已经没有：${missing.join(', ')}`] : []),
       ...(clashes.length ? [`和已有的板子重名，没有列出：${clashes.join(', ')}`] : []),
-      ...(kept.length ? [`${kept.join(', ')} 已经不在范围里，有人在用，先留着`] : []),
+      ...(kept.length ? [`${kept.join(', ')} 已经不在${manual ? '手动添加的板子' : '范围'}里，有人在用，先留着`] : []),
     ].join('；')
-    status(true, message)
+    this.labStatus(id, true, message)
     if (listing() !== before) this.record(actor, null, 'lab-sync', id, true, message)
     if (listing() !== before || known() !== beforeStatus) this.changed(null)
+  }
+
+  /**
+   * Add one of a lab's boards by hand, by the lab's name for it or by its IP. The name is what is kept, so the board
+   * stays when the lab hands it another address.
+   */
+  async addLabBoard(actor: string, id: string, target: string): Promise<LabSettings> {
+    this.labDriver(id)
+    if (this.setting(`lab.${id}.manual`) !== '1') throw new BoardError('invalid', `实验室 ${id} 按范围列出板子，改成手动添加后才能一块块加`)
+    const wanted = target.trim()
+    if (!wanted) throw new BoardError('invalid', '填设备名或 IP')
+    const all = await this.listLab(id)
+    const found = all.filter(device => device.name === wanted || device.ip === wanted)
+    if (!found.length) throw new BoardError('not-found', `实验室 ${id} 里没有设备名或 IP 是 ${wanted} 的板子`)
+    if (found.length > 1) throw new BoardError('conflict', `${wanted} 对上了好几块板子：${found.map(device => device.name).join(', ')}，改填设备名`)
+    const device = found[0]!
+    const picked = this.picked(id)
+    if (picked.includes(device.name)) throw new BoardError('conflict', `${device.name}${device.ip ? `（${device.ip}）` : ''} 已经加过了`)
+    this.setSetting(`lab.${id}.picked`, [...picked, device.name].join(' '))
+    this.record(actor, `${id}-${device.name}`, 'lab-add', `${id} ${device.name}${device.ip ? `（${device.ip}）` : ''}`, true)
+    this.applyLab(id, all, actor)
+    this.changed(null)
+    return this.labSettings().find(lab => lab.id === id)!
+  }
+
+  /** Take a board added by hand off the lab's list; a board somebody holds has to be released first. */
+  removeLabBoard(actor: string, id: string, device: string): LabSettings {
+    this.labDriver(id)
+    const picked = this.picked(id)
+    if (!picked.includes(device)) throw new BoardError('not-found', `实验室 ${id} 没有手动添加过 ${device}`)
+    const name = `${id}-${device}`
+    const held = this.heldLease(name)
+    if (held) throw new BoardError('locked', `${name} 正被 ${held.holder} 使用，放锁以后才能去掉`)
+    transaction(this.db, () => {
+      this.setSetting(`lab.${id}.picked`, picked.filter(item => item !== device).join(' ') || null)
+      if (this.setting(`lab.${id}.manual`) === '1') this.dropLabBoards(id, item => item === name)
+    })
+    this.record(actor, name, 'lab-remove', `${id} ${device}`, true)
+    this.changed(null)
+    return this.labSettings().find(lab => lab.id === id)!
   }
 
   /** Take a lab's boards that `drop` names off the list, except held ones, which are returned. */
@@ -906,7 +968,7 @@ export class BoardService {
 
   removeBoard(actor: string, name: string) {
     const board = this.board(name)
-    if (board.lab) throw new BoardError('invalid', `${name} 跟着实验室 ${board.lab.id} 的设置走：改设备范围或关掉实验室`)
+    if (board.lab) throw new BoardError('invalid', `${name} 跟着实验室 ${board.lab.id} 的设置走：在设置里改设备范围、去掉手动添加的板子，或关掉实验室`)
     if (board.lease) throw new BoardError('locked', `${name} 正被 ${board.lease.holder} 使用`)
     this.db.prepare('DELETE FROM boards WHERE name=?').run(name)
     this.record(actor, name, 'remove', null, true)
