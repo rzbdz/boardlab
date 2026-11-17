@@ -1535,4 +1535,34 @@ describe('multi-port serial adapters', () => {
     await startAlias(mux, adapter('1.2'), 'gemini-die0', 115200, run)
     expect(calls.map(args => args.slice(0, 3))).toEqual([['stop', 'port-1-2.3-1.2'], ['start', '--alias', 'gemini-die0']])
   })
+
+  it('starts a daemon again after a reboot left its record and socket behind', async () => {
+    const home = join(dir, 'mux')
+    mkdirSync(join(home, 'run'), { recursive: true })
+    mkdirSync(join(home, 'sock'), { recursive: true })
+    const mux = new SerialMux(home, () => 'boot-now')
+    const usb: Record<string, string> = { pico: '1-2.1', com260: '1-2.2', evb: '1-2.4' }
+    const linkOf = (alias: string) => `/dev/serial/by-path/${byPath(usb[alias]!, '1.0')}`
+    const record = (alias: string, pid: number, bootId: string | undefined) => {
+      const port = usb[alias]!.slice(2)
+      writeFileSync(mux.socketPath(alias), '')
+      writeFileSync(join(home, 'run', `${alias}.json`), JSON.stringify({ alias, device: linkOf(alias), baud: 115200, pid, socket: mux.socketPath(alias), usb_port: `pci0000:00/0000:00:14.0/usb/usb-1/usb-1.${port}/usb-1.${port}:1.0`, ...(bootId ? { boot_id: bootId } : {}) }))
+    }
+    // From the last boot, even with a pid that happens to be alive now; from this boot but its process is gone; one running now.
+    record('pico', process.pid, 'boot-before')
+    record('com260', 2 ** 22 + 7, 'boot-now')
+    record('evb', process.pid, 'boot-now')
+    expect(mux.daemons().map(daemon => daemon.alias)).toEqual(['evb'])
+    expect(mux.records().map(daemon => daemon.alias).sort()).toEqual(['com260', 'evb', 'pico'])
+    const calls: string[][] = []
+    const run = async (args: string[]) => {
+      calls.push(args)
+      if (args[0] === 'stop') { rmSync(mux.socketPath(args[1]!), { force: true }); rmSync(join(home, 'run', `${args[1]}.json`), { force: true }) }
+      if (args[0] === 'start') record(args[2]!, process.pid, 'boot-now')
+    }
+    rmSync(join(home, 'run', 'evb.json')); rmSync(mux.socketPath('evb'))
+    await startAlias(mux, { link: linkOf('pico'), device: '/dev/ttyUSB1', usbPath: '1-2.1', usbInterface: null }, 'pico', 115200, run)
+    expect(calls.map(args => args.slice(0, 3))).toEqual([['stop', 'pico'], ['start', '--alias', 'pico']])
+    expect(mux.daemons().map(daemon => daemon.alias)).toEqual(['pico'])
+  })
 })

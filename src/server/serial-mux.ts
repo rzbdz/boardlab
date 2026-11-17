@@ -44,8 +44,13 @@ export class FrameDecoder {
   }
 }
 
+/** This boot's id; serial-mux writes it into each run record. Null where the kernel does not provide one. */
+function currentBootId(): string | null {
+  try { return readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim() || null } catch { return null }
+}
+
 export class SerialMux {
-  constructor(readonly home = process.env.SERIAL_MUX_HOME ?? join(homedir(), '.serial-mux')) {}
+  constructor(readonly home = process.env.SERIAL_MUX_HOME ?? join(homedir(), '.serial-mux'), private readonly bootId: () => string | null = currentBootId) {}
 
   socketPath(alias: string) { return join(this.home, 'sock', `${alias}.sock`) }
 
@@ -61,14 +66,21 @@ export class SerialMux {
     })
   }
 
-  /** Running daemons according to their run records. */
+  /**
+   * Running daemons according to their run records. The records and sockets outlive a reboot, so a record counts only
+   * while its process is alive in this boot, as serial-mux itself decides: a record from another boot, or whose
+   * process is gone, is stale even though its socket file is still there.
+   */
   daemons(): MuxDaemon[] {
     const dir = join(this.home, 'run')
     if (!existsSync(dir)) return []
+    const boot = this.bootId()
     return readdirSync(dir).filter(name => name.endsWith('.json')).flatMap(name => {
       try {
         const record = JSON.parse(readFileSync(join(dir, name), 'utf8'))
         if (!existsSync(record.socket ?? '')) return []
+        if (boot && typeof record.boot_id === 'string' && record.boot_id && record.boot_id !== boot) return []
+        if (!alive(record.pid)) return []
         return [{ alias: record.alias, device: record.device ?? null, baud: record.baud, pid: record.pid, socket: record.socket, usbPort: record.usb_port ?? null }]
       } catch { return [] }
     })
@@ -195,4 +207,11 @@ function runSerialMux(args: string[]): Promise<void> {
   return new Promise((resolve, reject) => {
     execFile('serial-mux', args, { timeout: 15000 }, (error, stdout, stderr) => error ? reject(new Error(`serial-mux ${args[0]} 失败：${`${stdout}${stderr}`.trim() || error.message}`)) : resolve())
   })
+}
+
+/** Whether a process exists; one that is not ours to signal still exists. */
+function alive(pid: unknown): boolean {
+  if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0) return false
+  try { process.kill(pid, 0); return true }
+  catch (error) { return (error as NodeJS.ErrnoException).code === 'EPERM' }
 }
