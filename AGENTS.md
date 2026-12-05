@@ -13,6 +13,15 @@ boardlab is the development board lab: the boardd service, the `boards` CLI and 
 
 boardlab is standalone. It must not depend on any agent framework, chat host or backend that uses it; those reach boards only through the `boards` CLI, the skill, or the client library.
 
+## Reference implementations (`ref/`)
+
+`ref/` holds other implementations of a board lab, cloned for study only. It is excluded in `.git/info/exclude` and is not part of this project.
+
+- Study them for **what a feature must achieve**: the objects it exposes, its states, its user-visible behaviour and the edge cases it handles. Design goals may be taken from them.
+- **Never take code, types, names, file layout, comments, configuration formats, user-facing strings or tests from `ref/`**, and never import, vendor or copy files from it. A rename or a translation of their code is still their code.
+- **Do not let the reference decide our architecture.** We choose our own contracts and structure first, then implement them. Convenience in a reference is not an argument for its structure.
+- `ref/` stays out of the build, the type check, the tests and the package. Nothing under `src/` may reference it.
+
 ## Public Code and Internal Materials
 
 - `internal/` holds local, private materials such as plans, development notes, acceptance reports, screenshots and raw serial logs.
