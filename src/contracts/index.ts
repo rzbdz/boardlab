@@ -1,0 +1,115 @@
+/**
+ * The contracts a provider can offer and a client can ask for. Each one is a versioned shape: methods, which of them
+ * change hardware, and the input schema of each. A method marked `mutating` may only run under a lease, and the router
+ * enforces that; a provider cannot opt out.
+ */
+import { canonical, parseContract } from './version.ts'
+import type { Schema } from './schema.ts'
+
+export interface MethodSpec {
+  /** One line shown to a person choosing what to do. */
+  about: string
+  /** Changes the target's state or hardware, so it needs a lease and is recorded as a run. */
+  mutating: boolean
+  /** A long method the caller may stop through its run. */
+  cancellable?: boolean
+  input?: Schema
+}
+
+export interface ContractSpec {
+  version: string
+  about: string
+  methods: Record<string, MethodSpec>
+}
+
+const nothing: Schema = { type: 'object', properties: {}, additionalProperties: false }
+const targetInput: Schema = {
+  type: 'object',
+  properties: { target: { type: 'string', minLength: 1 } },
+  required: ['target'],
+  additionalProperties: false,
+}
+
+export const CONTRACTS: Record<string, ContractSpec> = {
+  'lab.target@1': {
+    version: '1.0',
+    about: '目标与别名',
+    methods: {
+      list: { about: '列出目标', mutating: false },
+      describe: { about: '看一个目标的详情', mutating: false, input: targetInput },
+    },
+  },
+  'lab.lease@1': {
+    version: '1.0',
+    about: '目标上的锁',
+    methods: {
+      held: { about: '看当前持有的锁', mutating: false, input: targetInput },
+      authorize: { about: '确认调用者持有锁', mutating: false, input: targetInput },
+    },
+  },
+  'lab.run@1': {
+    version: '1.0',
+    about: '运行记录',
+    methods: {
+      get: { about: '看一次运行', mutating: false, input: { type: 'object', properties: { id: { type: 'string', minLength: 1 } }, required: ['id'], additionalProperties: false } },
+      list: { about: '列出运行', mutating: false },
+      cancel: { about: '取消一次运行', mutating: false, input: { type: 'object', properties: { id: { type: 'string', minLength: 1 } }, required: ['id'], additionalProperties: false } },
+    },
+  },
+  'lab.console@1': {
+    version: '1.0',
+    about: '目标的串口控制台',
+    methods: {
+      open: { about: '打开控制台', mutating: false, input: { type: 'object', properties: { history: { type: 'boolean' } }, additionalProperties: false } },
+      log: { about: '读控制台历史', mutating: false, input: { type: 'object', properties: { lines: { type: 'integer', minimum: 1 } }, additionalProperties: false } },
+    },
+  },
+  'lab.power@1': {
+    version: '1.0',
+    about: '目标的电源与复位',
+    methods: {
+      reset: { about: '复位', mutating: true, input: nothing },
+      'enter-download': { about: '进入下载模式', mutating: true, input: nothing },
+    },
+  },
+  'lab.download@1': {
+    version: '1.0',
+    about: '目标的下载口',
+    methods: {
+      stage: { about: '把一个文件交给下载口', mutating: true, input: {
+        type: 'object',
+        properties: {
+          usbPath: { type: 'string', minLength: 1 },
+          file: {
+            type: 'object',
+            properties: { path: { type: 'string', minLength: 1 }, sha256: { type: 'string', pattern: '^[0-9a-f]{64}$' } },
+            required: ['path', 'sha256'],
+            additionalProperties: false,
+          },
+          timeoutMs: { type: 'integer', minimum: 1 },
+        },
+        required: ['usbPath', 'file'],
+        additionalProperties: false,
+      } },
+      present: { about: '看下载口是否在', mutating: false, input: { type: 'object', properties: { usbPath: { type: 'string', minLength: 1 } }, required: ['usbPath'], additionalProperties: false } },
+    },
+  },
+  'lab.inventory@1': {
+    version: '1.0',
+    about: '一个后端认识的目标',
+    methods: {
+      list: { about: '列出后端的目标', mutating: false, input: nothing },
+    },
+  },
+}
+
+/** The contract `text` names, whatever minor version it carries; throws when there is no such contract. */
+export function contractFor(text: string): ContractSpec {
+  const key = canonical(text)
+  const spec = CONTRACTS[key]
+  if (!spec) throw new Error(`没有这个契约：${text}`)
+  return spec
+}
+
+export { checkCompatible, compatible, parseContract, sameMajor } from './version.ts'
+export type { Schema } from './schema.ts'

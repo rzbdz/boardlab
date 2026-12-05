@@ -12,6 +12,8 @@ import { transaction } from './db.ts'
 import { readFirmware } from './firmware.ts'
 import type { HaClient, HaConfig } from './ha.ts'
 import { adapterPortName, stageAndContinue, type FastbootRunner, type ScriptRunner, type SerialAdapter, type UsbDevice } from './hardware.ts'
+import { Kernel, Registry, Router, RunStore } from '../kernel/index.ts'
+import { builtinProviders, type ConsoleConfig, type DownloadConfig, type PowerAnswer, type PowerConfig } from './providers/builtin.ts'
 import { DEVICE_PATTERN, deviceFilter, JUMP, type LabConfig, type LabDevice, type LabDriver } from './labs.ts'
 import { formatToml, type TomlTable } from './toml.ts'
 import { runScan, ScanCancelled, type ScanTiming } from './scan.ts'
@@ -57,12 +59,6 @@ export interface ServiceOptions {
   labs?: Record<string, LabDriver>
 }
 
-/** Where a board's download port is: on this machine, or on its lab's jump host. */
-interface DownloadPort {
-  stage(usbPath: string, file: { path: string, sha256: string }, timeoutMs?: number): Promise<string>
-  present(usbPath: string): Promise<boolean>
-}
-
 /**
  * A RAM boot hands the port from the boot ROM to FSBL, then to U-Boot: each
  * stage needs time to come up and re-enumerate before the next file goes in.
@@ -78,8 +74,6 @@ const BOOT_STAGE_TIMEOUT_MS = 120_000
 
 const HOLDER = /^(user|claude|dsh|workspace):[^\s]{1,120}$/
 const BOARD_NAME = /^[A-Za-z0-9_.-]{1,64}$/
-/** Power-cycling through a smart plug can take a while; anything longer is treated as hung. */
-const SCRIPT_TIMEOUT_MS = 120_000
 const SCRIPT_LIMIT = 64 * 1024
 const ANSI = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07]*(\x07|\x1b\\)|\x1b[@-Z\\-_]/g
 
@@ -93,6 +87,8 @@ type Row = Record<string, any>
 
 export class BoardService {
   readonly events = new EventEmitter()
+  /** Targets, bindings, runs and the one door into a provider; drivers sit behind it as builtin providers. */
+  readonly kernel: Kernel
   private readonly db: DatabaseSync
   private readonly now: () => number
   private readonly sleep: (ms: number) => Promise<void>
@@ -108,6 +104,22 @@ export class BoardService {
     this.db = options.db
     this.now = options.now ?? Date.now
     this.sleep = options.sleep ?? (ms => new Promise(resolve => setTimeout(resolve, ms)))
+    const registry = new Registry()
+    for (const provider of builtinProviders({
+      ha: options.ha,
+      scripts: options.hardware.scripts,
+      fastboot: options.hardware.fastboot,
+      usb: () => options.hardware.usb(),
+      mux: options.mux,
+      sleep: this.sleep,
+      fastbootSettleMs: () => (options.bootTiming ?? BOOT_TIMING).fastbootSettleMs,
+    })) registry.addProvider(provider)
+    const runs = new RunStore(options.db)
+    this.kernel = new Kernel(registry, runs, new Router({
+      registry,
+      runs,
+      lease: { authorize: (target, caller) => { const lease = this.authorize(target, caller); return { holder: lease.holder, purpose: lease.purpose } } },
+    }))
     this.db.prepare(`UPDATE scans SET status='failed', finished_at=?, message='boardd 重启，扫描中断' WHERE status='running'`).run(this.iso())
     this.events.setMaxListeners(100)
   }
@@ -378,6 +390,50 @@ export class BoardService {
     if (changed) this.changed(name)
   }
 
+  // ---------- kernel ----------
+
+  /** What the kernel has recorded: one row per mutating call, newest first. */
+  runs(limit = 100) { return this.kernel.runs.list(limit) }
+
+  getRun(id: string) { return this.kernel.runs.get(id) }
+
+  cancelRun(id: string, holder: string): void {
+    if (!this.kernel.runs.cancel(id, holder)) throw new BoardError('not-found', `没有正在跑的运行 ${id}`)
+  }
+
+  /** Register a target the first time it is used, then give it a builtin provider only where nothing is bound. */
+  private ensureTarget(target: string) {
+    const registry = this.kernel.registry
+    if (target.startsWith('lab:')) {
+      const id = target.slice(4)
+      if (!registry.target(target)) registry.addTarget({ id: target, kind: 'host', names: [target], scope: `lab:${id}`, labels: { lab: id } })
+      if (!registry.bindings(target, 'lab.inventory@1').length) registry.bind(target, 'lab.inventory@1', 'lab')
+      return
+    }
+    if (/^slot:\d+$/.test(target)) {
+      if (!registry.target(target)) registry.addTarget({ id: target, kind: 'slot', names: [target], scope: 'local' })
+      if (!registry.bindings(target, 'lab.power@1').length) registry.bind(target, 'lab.power@1', 'local')
+      return
+    }
+    const row = this.db.prepare('SELECT lab FROM boards WHERE name=?').get(target)
+    if (!row) {
+      if (!registry.target(target)) registry.addTarget({ id: target, kind: 'host', names: [target], scope: 'local' })
+      return
+    }
+    const lab = row.lab ? String(row.lab) : null
+    if (!registry.target(target)) {
+      registry.addTarget({ id: target, kind: 'board', names: [target], scope: lab ? `lab:${lab}` : 'local', labels: lab ? { lab } : {} })
+    }
+    for (const contract of ['lab.power@1', 'lab.console@1', 'lab.download@1']) {
+      if (!registry.bindings(target, contract).length) registry.bind(target, contract, lab ? 'lab' : 'local')
+    }
+  }
+
+  private invoke<T>(target: string, contract: string, method: string, config: unknown, caller: { holder: string, token?: string | null }, input: Record<string, unknown> = {}): Promise<T> {
+    this.ensureTarget(target)
+    return this.kernel.router.invoke({ target, contract, method, input, config, caller }) as Promise<T>
+  }
+
   // ---------- controls ----------
 
   private haConfig(): HaConfig {
@@ -395,39 +451,33 @@ export class BoardService {
     return found
   }
 
-  /** `settle: false` returns as soon as Home Assistant answers, for a caller that waits and listens on its own. */
+  /** `settle: false` returns as soon as the power provider answers, for a caller that waits and listens on its own. */
   private async control(target: string, caller: { holder: string, token?: string | null }, kind: 'reset' | 'fastboot', settle = true) {
     const lease = this.authorize(target, caller)
     const board = target.startsWith('slot:') ? null : target
     const lab = board ? this.labOf(board) : null
-    let detail: string, act: () => Promise<string | null | void>
+    let detail: string
+    let config: PowerConfig
     if (lab) {
       detail = `${lab.id} ${lab.device}`
-      act = async () => {
-        if (kind === 'reset') return lab.driver.reset(lab.config, lab.device)
-        // A lab that tells the download port only once it appears hands it back here.
-        const port = await lab.driver.fastboot(lab.config, lab.device)
-        if (!port) return null
-        this.upsertChip(target, 'die0', { download_usb_path: port })
-        return `下载口 ${port}`
-      }
+      config = { kind: 'lab', labId: lab.id, device: lab.device, driver: lab.driver, lab: lab.config }
     } else {
       const slot = this.slotOf(target)
       if (kind === 'fastboot' && !slot.canFastboot) {
         throw new BoardError('invalid', slot.kind === 'script' ? `槽位 ${slot.slot} 只能复位` : `槽位 ${slot.slot} 没有 fastboot 实体`)
       }
       if (kind === 'reset' && !slot.canReset) throw new BoardError('invalid', `槽位 ${slot.slot} 没有复位实体`)
-      const entity = (kind === 'reset' ? slot.resetEntity : slot.fastbootEntity)!
-      detail = slot.kind === 'script' ? `槽位 ${slot.slot} 的${kind === 'reset' ? '复位' : ' fastboot '}脚本` : entity
-      act = slot.kind === 'script' ? () => this.runSlotScript(slot, kind, board) : async () => {
-        await this.options.ha.call(this.haConfig(), entity)
-        // Otherwise a board already waiting in the boot ROM takes the next file at once and the late reset cuts it off.
-        if (kind === 'fastboot' && settle) await this.sleep((this.options.bootTiming ?? BOOT_TIMING).fastbootSettleMs)
-      }
+      detail = slot.kind === 'script' ? `槽位 ${slot.slot} 的${kind === 'reset' ? '复位' : ' fastboot '}脚本` : (kind === 'reset' ? slot.resetEntity : slot.fastbootEntity)!
+      config = slot.kind === 'script'
+        ? { kind: 'script', slot, board }
+        : { kind: 'ha', slot, board, settle: kind === 'fastboot' && settle, ha: () => this.haConfig() }
     }
     let message: string | null = null
     try {
-      message = (await act()) ?? null
+      const answer = await this.invoke<PowerAnswer>(target, 'lab.power@1', kind === 'reset' ? 'reset' : 'enter-download', config, caller)
+      message = answer?.message ?? null
+      // A lab that tells the download port only once it appears hands it back here.
+      if (answer?.downloadUsbPath) this.upsertChip(target, 'die0', { download_usb_path: answer.downloadUsbPath })
     } catch (error) {
       this.record(lease.holder, target, kind, detail, false, (error as Error).message)
       throw error instanceof BoardError ? error : new BoardError('hardware', (error as Error).message)
@@ -435,16 +485,6 @@ export class BoardService {
     this.record(lease.holder, target, kind, detail, true, message)
     if (board) this.db.prepare('UPDATE boards SET mode=? WHERE name=?').run(kind === 'reset' ? 'normal' : 'fastboot', board)
     this.changed(target)
-  }
-
-  /** Run a script slot's reset or fastboot script; a non-zero exit or a timeout fails with the end of its output. */
-  private async runSlotScript(slot: Slot, kind: 'reset' | 'fastboot', board: string | null): Promise<string | null> {
-    const script = (kind === 'reset' ? slot.resetScript : slot.fastbootScript)!
-    const result = await this.options.hardware.scripts.run(script, { BOARDS_SLOT: String(slot.slot), BOARDS_ACTION: kind, BOARDS_BOARD: board ?? '' }, SCRIPT_TIMEOUT_MS)
-    const tail = result.output.split('\n').slice(-5).join('\n').slice(-500)
-    if (result.timedOut) throw new BoardError('hardware', `脚本超过 ${SCRIPT_TIMEOUT_MS / 1000} 秒没有结束，已终止${tail ? `：${tail}` : ''}`)
-    if (result.code !== 0) throw new BoardError('hardware', `脚本退出码 ${result.code ?? '未知'}${tail ? `：${tail}` : ''}`)
-    return tail || null
   }
 
   reset(target: string, caller: { holder: string, token?: string | null }) { return this.control(target, caller, 'reset') }
@@ -467,7 +507,10 @@ export class BoardService {
   async openConsole(board: string, die?: string): Promise<MuxSession> {
     const chip = this.chip(board, die)
     const lab = this.labOf(board)
-    return lab ? lab.driver.console(lab.config, lab.device, { history: true }) : this.options.mux.open(chip.alias!)
+    const config: ConsoleConfig = lab
+      ? { kind: 'lab', labId: lab.id, device: lab.device, driver: lab.driver, lab: lab.config }
+      : { kind: 'local', alias: chip.alias!, gateToken: null }
+    return this.invoke<MuxSession>(board, 'lab.console@1', 'open', config, { holder: 'boardd' }, { history: true })
   }
 
   async log(board: string, die?: string, lines = 200): Promise<string[]> {
@@ -486,7 +529,10 @@ export class BoardService {
     }
     // A lab's serial reader has no input gate of boardd's; the lease is the only check there.
     const lab = this.labOf(board)
-    const session = lab ? await lab.driver.console(lab.config, lab.device, { history: false }) : await this.options.mux.open(chip.alias!, this.heldLease(board)?.gateToken)
+    const config: ConsoleConfig = lab
+      ? { kind: 'lab', labId: lab.id, device: lab.device, driver: lab.driver, lab: lab.config }
+      : { kind: 'local', alias: chip.alias!, gateToken: this.heldLease(board)?.gateToken ?? null }
+    const session = await this.invoke<MuxSession>(board, 'lab.console@1', 'open', config, caller, { history: false })
     let output = ''
     try {
       const matched = await new Promise<boolean>(resolve => {
@@ -511,9 +557,12 @@ export class BoardService {
     const chip = input.die ? target.chips.find(item => item.die === input.die) : target.chips[0]
     if (!chip?.downloadUsbPath) throw new BoardError('invalid', `${board} 没有登记下载口`)
     const image = this.verifiedFirmware(input.firmware, target.soc)
-    const port = this.downloadPort(board)
+    const config = this.downloadConfig(board)
     try {
-      const output = await port.stage(chip.downloadUsbPath, image)
+      const output = await this.invoke<string>(board, 'lab.download@1', 'stage', config, caller, {
+        usbPath: chip.downloadUsbPath,
+        file: { path: image.path, sha256: image.sha256 },
+      })
       this.record(lease.holder, board, 'stage', `${chip.die}: ${image.purpose} ${image.sha256.slice(0, 12)}`, true)
       this.db.prepare(`UPDATE boards SET mode='unknown' WHERE name=?`).run(board)
       this.changed(board)
@@ -545,13 +594,17 @@ export class BoardService {
       return { path, sha256: createHash('sha256').update(data).digest('hex') }
     })
     const timing = this.options.bootTiming ?? BOOT_TIMING
-    const port = this.downloadPort(board)
+    const config = this.downloadConfig(board)
     const outputs: string[] = []
     for (const [index, file] of files.entries()) {
       const step = `${chip.die}: ${index + 1}/${files.length} ${basename(file.path)} ${file.sha256.slice(0, 12)}`
       try {
-        if (index) await this.portBack(port, chip.downloadUsbPath, index === 1 ? timing.firstMs : timing.laterMs, timing)
-        outputs.push(await port.stage(chip.downloadUsbPath, file, BOOT_STAGE_TIMEOUT_MS))
+        if (index) await this.portBack(board, config, chip.downloadUsbPath, index === 1 ? timing.firstMs : timing.laterMs, timing)
+        outputs.push(await this.invoke<string>(board, 'lab.download@1', 'stage', config, caller, {
+          usbPath: chip.downloadUsbPath,
+          file,
+          timeoutMs: BOOT_STAGE_TIMEOUT_MS,
+        }))
         this.record(lease.holder, board, 'boot', step, true, file.path)
       } catch (error) {
         this.record(lease.holder, board, 'boot', step, false, (error as Error).message)
@@ -566,23 +619,20 @@ export class BoardService {
   }
 
   /** Wait for the stage just started to bring the download port back. */
-  private async portBack(port: DownloadPort, usbPath: string, settleMs: number, timing: BootTiming): Promise<void> {
+  private async portBack(board: string, config: DownloadConfig, usbPath: string, settleMs: number, timing: BootTiming): Promise<void> {
     await this.sleep(settleMs)
     for (let waited = 0; ; waited += timing.pollMs) {
-      if (await port.present(usbPath)) return
+      if (await this.invoke<boolean>(board, 'lab.download@1', 'present', config, { holder: 'boardd' }, { usbPath })) return
       if (waited >= timing.waitMs) throw new Error(`下载口 ${usbPath} 在 ${(settleMs + timing.waitMs) / 1000} 秒内没有重新出现，上一个文件可能没有起来；看串口日志`)
       await this.sleep(timing.pollMs)
     }
   }
 
-  private downloadPort(board: string): DownloadPort {
+  private downloadConfig(board: string): DownloadConfig {
     const lab = this.labOf(board)
-    if (lab) return { stage: (usbPath, file, timeoutMs) => lab.driver.stage(lab.config, usbPath, file, timeoutMs), present: usbPath => lab.driver.present(lab.config, usbPath) }
-    const hardware = this.options.hardware
-    return {
-      stage: (usbPath, file, timeoutMs) => stageAndContinue(hardware.fastboot, usbPath, file.path, timeoutMs),
-      present: async usbPath => hardware.usb().some(device => device.path === usbPath),
-    }
+    return lab
+      ? { kind: 'lab', labId: lab.id, device: lab.device, driver: lab.driver, lab: lab.config }
+      : { kind: 'local' }
   }
 
   /** A firmware file by purpose, for the board's SoC when it is known, whose content still matches firmware.json. */
@@ -844,7 +894,11 @@ export class BoardService {
   /** Every board the lab has, listed here or not; a failure becomes the lab's listing status. */
   private async listLab(id: string): Promise<LabDevice[]> {
     const config = this.labConfig(id)
-    try { return await this.labDriver(id).devices(config) }
+    try {
+      return await this.invoke<LabDevice[]>(`lab:${id}`, 'lab.inventory@1', 'list', {
+        kind: 'lab', labId: id, driver: this.labDriver(id), lab: config,
+      }, { holder: 'boardd' })
+    }
     catch (error) {
       this.labStatus(id, false, (error as Error).message)
       this.changed(null)
@@ -942,6 +996,7 @@ export class BoardService {
       if (this.db.prepare(`SELECT 1 FROM leases WHERE board=? AND status='held'`).get(name)) { kept.push(name); continue }
       this.db.prepare('DELETE FROM lease_waiters WHERE board=?').run(name)
       this.db.prepare('DELETE FROM boards WHERE name=?').run(name)
+      this.kernel.registry.removeTarget(name)
       this.labDevices.delete(name)
     }
     return kept
@@ -963,6 +1018,7 @@ export class BoardService {
       })
       this.record(actor, input.name, 'add', input.slot != null ? `槽位 ${input.slot}` : null, true)
     })
+    this.ensureTarget(input.name)
     this.changed(input.name)
   }
 
@@ -971,6 +1027,7 @@ export class BoardService {
     if (board.lab) throw new BoardError('invalid', `${name} 跟着实验室 ${board.lab.id} 的设置走：在设置里改设备范围、去掉手动添加的板子，或关掉实验室`)
     if (board.lease) throw new BoardError('locked', `${name} 正被 ${board.lease.holder} 使用`)
     this.db.prepare('DELETE FROM boards WHERE name=?').run(name)
+    this.kernel.registry.removeTarget(name)
     this.record(actor, name, 'remove', null, true)
     this.changed(name)
   }

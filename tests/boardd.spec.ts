@@ -1566,3 +1566,41 @@ describe('multi-port serial adapters', () => {
     expect(mux.daemons().map(daemon => daemon.alias)).toEqual(['pico'])
   })
 })
+
+describe('kernel wiring', () => {
+  it('sends a reset through a bound provider and records the run', async () => {
+    const bench = new Bench([])
+    const svc = service(bench)
+    expect(svc.kernel.registry.findByName('com260')?.scope).toBe('local')
+    expect(svc.kernel.registry.resolve('com260', 'lab.power@1')?.provider.id).toBe('local')
+    expect(svc.kernel.registry.resolve('com260', 'lab.download@1')?.provider.id).toBe('local')
+    const lease = await svc.lock('com260', 'user:troy', '测试内核')
+    await svc.reset('com260', { holder: 'user:troy', token: lease.token })
+    expect(bench.calls).toEqual(['switch.ctrl_001_board_1_reset'])
+    const run = svc.runs()[0]!
+    expect(run).toMatchObject({ target: 'com260', contract: 'lab.power@1', method: 'reset', holder: 'user:troy', status: 'succeeded', exitCode: 0 })
+    expect(svc.getRun(run.id)).toMatchObject({ id: run.id })
+  })
+
+  it('refuses a mutating call with no lease before any provider runs', async () => {
+    const bench = new Bench([])
+    const svc = service(bench)
+    await expect(svc.reset('com260', { holder: 'user:troy' })).rejects.toThrow(/请先拿/)
+    expect(bench.calls).toEqual([])
+    expect(svc.runs()).toEqual([])
+  })
+})
+
+describe('kernel runs API', () => {
+  it('lists runs and answers 404 for one that does not exist', async () => {
+    const svc = service()
+    const socketPath = join(dir, 'runs.sock')
+    const port = 39000 + Math.floor(Math.random() * 1000)
+    const running = await serve(svc, { port, socketPath, uiDir: null })
+    try {
+      const client = new BoardsClient(socketPath, 'user:troy')
+      expect((await client.runs()).runs).toEqual([])
+      await expect(client.run('nope')).rejects.toMatchObject({ status: 404 })
+    } finally { await running.close() }
+  })
+})

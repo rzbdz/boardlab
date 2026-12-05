@@ -3,7 +3,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { chmodSync, mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 
-const SCHEMA_VERSION = 4
+const SCHEMA_VERSION = 5
 
 export function openDatabase(file: string): DatabaseSync {
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
@@ -57,6 +57,13 @@ export function openDatabase(file: string): DatabaseSync {
       id TEXT PRIMARY KEY, scan_id TEXT NOT NULL, kind TEXT NOT NULL, board TEXT, slot INTEGER,
       summary TEXT NOT NULL, change TEXT NOT NULL, status TEXT NOT NULL
     );
+    -- Version 5: every mutating call through the kernel, with an id that is never reused.
+    CREATE TABLE IF NOT EXISTS runs (
+      id TEXT PRIMARY KEY, target TEXT NOT NULL, contract TEXT NOT NULL, method TEXT NOT NULL,
+      holder TEXT NOT NULL, status TEXT NOT NULL, exit_code INTEGER, message TEXT, progress TEXT,
+      started_at TEXT NOT NULL, finished_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS run_target ON runs(target, started_at);
     -- Firmware used to be registered here; it now ships in firmware/.
     DROP TABLE IF EXISTS images;
   `)

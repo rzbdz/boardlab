@@ -23,6 +23,13 @@ export function createApi(service: BoardService): (request: IncomingMessage, res
     'GET /api/state': ({ caller }) => service.state(caller.holder),
     'GET /api/board': ({ query }) => service.detail(required(query.get('name'), 'name')),
     'GET /api/history': () => service.history(),
+    'GET /api/runs': ({ query }) => ({ runs: service.runs(Number(query.get('limit') ?? 100)) }),
+    'GET /api/run': ({ query }) => {
+      const run = service.getRun(required(query.get('id'), 'id'))
+      if (!run) throw new BoardError('not-found', '没有这次运行')
+      return run
+    },
+    'POST /api/runs/cancel': ({ body, caller }) => { service.cancelRun(required(body.id, 'id'), caller.holder); return { ok: true } },
     'GET /api/scan': ({ query }) => service.scan(required(query.get('id'), 'id')),
     'GET /api/scan/evidence': ({ query }) => service.evidence(required(query.get('id'), 'id')),
     'GET /api/log': async ({ query }) => ({ lines: (await service.log(required(query.get('board'), 'board'), query.get('die') ?? undefined, Number(query.get('lines') ?? 200))).map(stripAnsi) }),
