@@ -68,7 +68,7 @@ boardd 管下载口，不要直接跑 `fastboot`，也不要跑 laptop 上的 `l
 `boards list` 里标着 `[实验室 …]` 的板子（例如 `bs01dcma-sub1-0`）按上面同样的步骤内存启动，命令不变。不同的地方：
 
 - 下载口在实验室的跳板机上。`boards boot` 照样给本机的绝对路径或固件名，boardd 按 sha256 把文件传过去再加载，所以第 1 步照做。
-- bs01dcma 的板子 EEPROM 里的型号是 `k3_BS01DCMA`，FIT 里要有 description 等于它的 configuration，否则 U-Boot 用默认的第一项，设备树就不对。[boards.csv](fit/spacemit/k3/boards.csv) 里有这一行，对应 `k3-bs01dcma.dtb`；内核里没有这个 DTB（还没合进来的分支）时，打出的 FIT 里没有它，先问用户用哪个 DTB。
+- bs01dcma 的板子 EEPROM 里的型号是 `k3_BS01DCMA`，FIT 里要有 description 等于它的 configuration，否则 U-Boot 用默认的第一项，设备树就不对。[boards.csv](fit/spacemit/k3/boards.csv) 里有这一行，对应 `k3-bs01dcma-rv2768.dtb`（k3-bs01dcma 系列 v2 起；v1 是 `k3-bs01dcma.dtb`）；内核里没有这个 DTB（还没合进来的分支）时，打出的 FIT 里没有它，先问用户用哪个 DTB。
 - 这些板子平时跑着自己的系统，别人也会用。用完先 `boards reset`，看到它自己系统的登录提示再放锁。
 
 ## TFTP / PXE 网络启动
