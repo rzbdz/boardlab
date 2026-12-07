@@ -423,7 +423,23 @@ export class BoardService {
     if (!registry.bindings('kernel', 'lab.lease@1').length) registry.bind('kernel', 'lab.lease@1', 'kernel-lease')
   }
 
+  /** Register every board, slot and configured lab boardd knows about, using `ensureTarget` as the single definition. */
+  private hydrateTargets() {
+    for (const row of this.db.prepare('SELECT name FROM boards ORDER BY name').all()) this.ensureTarget(String(row.name))
+    for (const row of this.db.prepare('SELECT slot FROM slots ORDER BY slot').all()) this.ensureTarget(slotKey(Number(row.slot)))
+    for (const id of Object.keys(this.options.labs ?? {})) this.ensureTarget(`lab:${id}`)
+  }
+
+  /** Whether `name` refers to a known board, slot or configured lab, so read queries do not fabricate unknown targets. */
+  private isKnownTarget(name: string): boolean {
+    if (name.startsWith('lab:')) return Boolean(this.options.labs?.[name.slice(4)])
+    const slot = name.match(/^slot:(\d+)$/)
+    if (slot) return Boolean(this.db.prepare('SELECT 1 FROM slots WHERE slot=?').get(Number(slot[1])))
+    return Boolean(this.db.prepare('SELECT 1 FROM boards WHERE name=?').get(name))
+  }
+
   async targets(): Promise<TargetSummary[]> {
+    this.hydrateTargets()
     this.ensureKernelTarget()
     return await this.kernel.router.invoke({
       target: 'kernel', contract: 'lab.target@1', method: 'list', caller: { holder: 'boardd' },
@@ -431,6 +447,7 @@ export class BoardService {
   }
 
   async target(name: string): Promise<TargetDetail> {
+    if (this.isKnownTarget(name)) this.ensureTarget(name)
     this.ensureKernelTarget()
     try {
       return await this.kernel.router.invoke({
@@ -444,6 +461,7 @@ export class BoardService {
 
   async leaseState(board: string): Promise<LeaseClaims | null> {
     this.assertTarget(board)
+    this.ensureTarget(board)
     this.ensureKernelTarget()
     return await this.kernel.router.invoke({
       target: 'kernel', contract: 'lab.lease@1', method: 'held', input: { target: board }, caller: { holder: 'boardd' },

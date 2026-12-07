@@ -1606,6 +1606,27 @@ describe('kernel wiring', () => {
     await expect(svc.target('nope')).rejects.toThrow(/没有目标/)
     expect(svc.runs()).toEqual([])
   })
+
+  it('hydrates boards and slots from SQLite on a fresh BoardService after restart', async () => {
+    const bench = new Bench([])
+    const db = openDatabase(join(dir, 'restart.sqlite'))
+    const svc1 = new BoardService(bench.options(db))
+    svc1.confirmSlots('user:troy', [0, 1].map(slot => ({ slot, resetEntity: `switch.ctrl_001_board_${slot}_reset`, fastbootEntity: `button.ctrl_001_board_${slot}_fastboot_mode` })))
+    svc1.addBoard('user:troy', { name: 'com260', slot: 1, product: 'k3_com260', chips: [{ serialPath: '/dev/ttyUSB1', alias: 'com260', downloadUsbPath: '3-2.3' }] })
+
+    const svc2 = new BoardService(bench.options(db))
+    const ids = (await svc2.targets()).map(target => target.id)
+    expect(ids).toContain('com260')
+    expect(ids).toContain('slot:1')
+
+    const svc3 = new BoardService(bench.options(db))
+    const detail = await svc3.target('com260')
+    expect(detail.bindings).toEqual(expect.arrayContaining([
+      expect.objectContaining({ contract: 'lab.power@1', provider: 'local' }),
+    ]))
+    await expect(svc3.target('nope')).rejects.toThrow(/没有目标/)
+    expect(await svc3.leaseState('com260')).toBeNull()
+  })
 })
 
 describe('kernel runs API', () => {
