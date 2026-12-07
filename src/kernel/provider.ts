@@ -10,6 +10,8 @@ export interface ProviderCall {
   contract: string
   method: string
   input: Record<string, unknown>
+  /** Who invoked this call. */
+  caller: Caller
   /** What this binding was configured with; the provider alone interprets it. */
   config: unknown
   /** Present for a mutating method: the lease the router checked, so the provider knows who acts. */

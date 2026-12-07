@@ -30,6 +30,9 @@ export function createApi(service: BoardService): (request: IncomingMessage, res
       return run
     },
     'POST /api/runs/cancel': ({ body, caller }) => { service.cancelRun(required(body.id, 'id'), caller.holder); return { ok: true } },
+    'GET /api/targets': async () => ({ targets: await service.targets() }),
+    'GET /api/target': ({ query }) => service.target(required(query.get('name'), 'name')),
+    'GET /api/lease': async ({ query }) => ({ lease: await service.leaseState(required(query.get('board'), 'board')) }),
     'GET /api/scan': ({ query }) => service.scan(required(query.get('id'), 'id')),
     'GET /api/scan/evidence': ({ query }) => service.evidence(required(query.get('id'), 'id')),
     'GET /api/log': async ({ query }) => ({ lines: (await service.log(required(query.get('board'), 'board'), query.get('die') ?? undefined, Number(query.get('lines') ?? 200))).map(stripAnsi) }),

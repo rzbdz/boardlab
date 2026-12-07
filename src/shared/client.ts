@@ -3,8 +3,9 @@ import { request } from 'node:http'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type {
-  BoardDetail, HaDiscovery, HaSettings, Lease, LockResult, Scan, SendResult, Slot, State,
+  BoardDetail, HaDiscovery, HaSettings, Lease, LockResult, Scan, SendResult, Slot, State, TargetDetail, TargetSummary,
 } from './types.ts'
+import type { LeaseClaims } from '../kernel/provider.ts'
 import type { RunRecord } from '../kernel/runs.ts'
 
 export const DEFAULT_PORT = 38127
@@ -64,6 +65,9 @@ export class BoardsClient {
   runs(limit = 100) { return this.call<{ runs: RunRecord[] }>('GET', `/api/runs?limit=${limit}`) }
   run(id: string) { return this.call<RunRecord>('GET', `/api/run?id=${encodeURIComponent(id)}`) }
   cancelRun(id: string) { return this.call<{ ok: true }>('POST', '/api/runs/cancel', { id }) }
+  targets() { return this.call<{ targets: TargetSummary[] }>('GET', '/api/targets') }
+  target(name: string) { return this.call<TargetDetail>('GET', `/api/target?name=${encodeURIComponent(name)}`) }
+  lease(board: string) { return this.call<{ lease: LeaseClaims | null }>('GET', `/api/lease?board=${encodeURIComponent(board)}`) }
   scanStatus(id: string) { return this.call<Scan>('GET', `/api/scan?id=${encodeURIComponent(id)}`) }
   cancelScan(id: string) { return this.call<{ ok: true }>('POST', '/api/scan/cancel', { id }) }
   resolveProposals(ids: string[], decision: 'apply' | 'reject', names?: Record<string, string>) { return this.call<{ ok: true }>('POST', '/api/proposals', { ids, decision, names }) }

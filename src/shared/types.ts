@@ -176,6 +176,25 @@ export interface State {
 
 export interface BoardDetail { board: Board, actions: Action[], leases: Lease[] }
 
+export interface TargetSummary {
+  id: string
+  kind: string
+  names: string[]
+  scope: string
+  labels: Record<string, string>
+}
+
+export interface TargetBinding {
+  contract: string
+  provider: string
+  priority: number
+  prefer: boolean
+}
+
+export interface TargetDetail extends TargetSummary {
+  bindings: TargetBinding[]
+}
+
 /** `gateToken` lets the holder type through serial-mux directly (`smtty --token`); boardd uses it for its own input. */
 export interface LockResult { lease: Lease | null, token: string | null, gateToken: string | null, queued: { position: number } | null }
 export interface SendResult { output: string, matched: boolean }

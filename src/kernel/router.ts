@@ -53,6 +53,7 @@ export class Router {
       contract: request.contract,
       method: request.method,
       input,
+      caller: request.caller,
       config: request.config,
       lease,
       signal,

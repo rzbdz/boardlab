@@ -1589,10 +1589,27 @@ describe('kernel wiring', () => {
     expect(bench.calls).toEqual([])
     expect(svc.runs()).toEqual([])
   })
+
+  it('exposes targets, bindings and lease state through read-only kernel providers', async () => {
+    const svc = service()
+    const targets = await svc.targets()
+    expect(targets.map(target => target.id)).toContain('com260')
+    const detail = await svc.target('com260')
+    expect(detail).toMatchObject({ id: 'com260', kind: 'board', scope: 'local' })
+    expect(detail.bindings).toEqual(expect.arrayContaining([
+      expect.objectContaining({ contract: 'lab.power@1', provider: 'local' }),
+      expect.objectContaining({ contract: 'lab.download@1', provider: 'local' }),
+    ]))
+    expect(await svc.leaseState('com260')).toBeNull()
+    await svc.lock('com260', 'user:troy', '看内核锁状态')
+    expect(await svc.leaseState('com260')).toEqual({ holder: 'user:troy', purpose: '看内核锁状态' })
+    await expect(svc.target('nope')).rejects.toThrow(/没有目标/)
+    expect(svc.runs()).toEqual([])
+  })
 })
 
 describe('kernel runs API', () => {
-  it('lists runs and answers 404 for one that does not exist', async () => {
+  it('lists runs, targets and leases and answers 404 for unknown ones', async () => {
     const svc = service()
     const socketPath = join(dir, 'runs.sock')
     const port = 39000 + Math.floor(Math.random() * 1000)
@@ -1601,6 +1618,13 @@ describe('kernel runs API', () => {
       const client = new BoardsClient(socketPath, 'user:troy')
       expect((await client.runs()).runs).toEqual([])
       await expect(client.run('nope')).rejects.toMatchObject({ status: 404 })
+      expect((await client.targets()).targets.map(target => target.id)).toContain('com260')
+      expect((await client.target('com260')).bindings).toEqual(expect.arrayContaining([
+        expect.objectContaining({ contract: 'lab.power@1', provider: 'local' }),
+      ]))
+      await expect(client.target('nope')).rejects.toMatchObject({ status: 404 })
+      expect((await client.lease('com260')).lease).toBeNull()
+      await expect(client.lease('nope')).rejects.toMatchObject({ status: 404 })
     } finally { await running.close() }
   })
 })

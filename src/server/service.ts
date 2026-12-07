@@ -6,14 +6,15 @@ import { basename, isAbsolute } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import type {
   Action, Board, BoardDetail, BoardEvent, BoardMode, Chip, Firmware, HaDiscovery, HaSettings, LabSettings, Lease, LockResult,
-  Proposal, ProposalKind, Scan, ScanRow, SendResult, Slot, State, Waiter,
+  Proposal, ProposalKind, Scan, ScanRow, SendResult, Slot, State, TargetDetail, TargetSummary, Waiter,
 } from '../shared/types.ts'
 import { transaction } from './db.ts'
 import { readFirmware } from './firmware.ts'
 import type { HaClient, HaConfig } from './ha.ts'
 import { adapterPortName, stageAndContinue, type FastbootRunner, type ScriptRunner, type SerialAdapter, type UsbDevice } from './hardware.ts'
-import { Kernel, Registry, Router, RunStore } from '../kernel/index.ts'
+import { Kernel, KernelError, Registry, Router, RunStore, type LeaseClaims } from '../kernel/index.ts'
 import { builtinProviders, type ConsoleConfig, type DownloadConfig, type PowerAnswer, type PowerConfig } from './providers/builtin.ts'
+import { kernelProviders } from './providers/kernel.ts'
 import { DEVICE_PATTERN, deviceFilter, JUMP, type LabConfig, type LabDevice, type LabDriver } from './labs.ts'
 import { formatToml, type TomlTable } from './toml.ts'
 import { runScan, ScanCancelled, type ScanTiming } from './scan.ts'
@@ -114,6 +115,19 @@ export class BoardService {
       sleep: this.sleep,
       fastbootSettleMs: () => (options.bootTiming ?? BOOT_TIMING).fastbootSettleMs,
     })) registry.addProvider(provider)
+    for (const provider of kernelProviders(
+      { targets: () => registry.targets(), bindings: target => registry.bindings(target) },
+      {
+        held: target => {
+          const lease = this.heldLease(target)
+          return lease ? { holder: lease.holder, purpose: lease.purpose } : null
+        },
+        authorize: (target, caller) => {
+          const lease = this.authorize(target, caller)
+          return { holder: lease.holder, purpose: lease.purpose }
+        },
+      },
+    )) registry.addProvider(provider)
     const runs = new RunStore(options.db)
     this.kernel = new Kernel(registry, runs, new Router({
       registry,
@@ -399,6 +413,41 @@ export class BoardService {
 
   cancelRun(id: string, holder: string): void {
     if (!this.kernel.runs.cancel(id, holder)) throw new BoardError('not-found', `没有正在跑的运行 ${id}`)
+  }
+
+  /** Register the pseudo `kernel` target the first time it is used, binding read-only kernel contracts where unbound. */
+  private ensureKernelTarget() {
+    const registry = this.kernel.registry
+    if (!registry.target('kernel')) registry.addTarget({ id: 'kernel', kind: 'host', names: ['kernel'], scope: 'local' })
+    if (!registry.bindings('kernel', 'lab.target@1').length) registry.bind('kernel', 'lab.target@1', 'kernel-targets')
+    if (!registry.bindings('kernel', 'lab.lease@1').length) registry.bind('kernel', 'lab.lease@1', 'kernel-lease')
+  }
+
+  async targets(): Promise<TargetSummary[]> {
+    this.ensureKernelTarget()
+    return await this.kernel.router.invoke({
+      target: 'kernel', contract: 'lab.target@1', method: 'list', caller: { holder: 'boardd' },
+    }) as TargetSummary[]
+  }
+
+  async target(name: string): Promise<TargetDetail> {
+    this.ensureKernelTarget()
+    try {
+      return await this.kernel.router.invoke({
+        target: 'kernel', contract: 'lab.target@1', method: 'describe', input: { target: name }, caller: { holder: 'boardd' },
+      }) as TargetDetail
+    } catch (error) {
+      if (error instanceof KernelError && error.code === 'not-found') throw new BoardError('not-found', error.message)
+      throw error
+    }
+  }
+
+  async leaseState(board: string): Promise<LeaseClaims | null> {
+    this.assertTarget(board)
+    this.ensureKernelTarget()
+    return await this.kernel.router.invoke({
+      target: 'kernel', contract: 'lab.lease@1', method: 'held', input: { target: board }, caller: { holder: 'boardd' },
+    }) as LeaseClaims | null
   }
 
   /** Register a target the first time it is used, then give it a builtin provider only where nothing is bound. */
