@@ -1,5 +1,5 @@
 /** Browser access to boardd's loopback API. The page acts as the local user, so it never handles lease tokens. */
-import type { BoardDetail, HaDiscovery, HaSettings, LabSettings, LockResult, ModuleConfigState, ModuleInfo, Scan, SendResult, Slot, State, Action, Lease } from '../shared/types.ts'
+import type { BoardDetail, HaDiscovery, HaSettings, LabSettings, LocalModulePreview, LockResult, MarketModule, ModuleConfigState, ModuleInfo, ModuleSource, Scan, SendResult, Slot, State, Action, Lease } from '../shared/types.ts'
 
 export class ApiError extends Error { constructor(readonly status: number, message: string) { super(message) } }
 
@@ -57,4 +57,13 @@ export const api = {
   moduleConfig: (id: string) => call<ModuleConfigState>('GET', `/api/modules/config?id=${encodeURIComponent(id)}`),
   saveModuleConfig: (id: string, config: Record<string, unknown>) => call<ModuleConfigState>('POST', '/api/modules/config', { id, config }),
   runModuleAction: (id: string, action: string, params?: Record<string, unknown>) => call<unknown>('POST', '/api/modules/action', { id, action, params }),
+  moduleSources: () => call<{ sources: ModuleSource[] }>('GET', '/api/modules/sources'),
+  saveModuleSource: (input: { id?: string, name: string, url: string, token?: string | null, enabled?: boolean, insecureTls?: boolean }) => call<ModuleSource>('POST', '/api/modules/sources', input),
+  removeModuleSource: (id: string) => call<{ ok: true }>('POST', '/api/modules/sources/remove', { id }),
+  syncModuleSources: (id?: string) => call<unknown>('POST', '/api/modules/sources/sync', id ? { id } : {}),
+  moduleMarket: (refresh = false) => call<{ modules: MarketModule[] }>('GET', `/api/modules/market${refresh ? '?refresh=1' : ''}`),
+  inspectLocalModule: (path: string) => call<LocalModulePreview>('POST', '/api/modules/local/inspect', { path }),
+  installModule: (input: { id?: string, sourceId?: string, version?: string, localPath?: string, mode?: 'link' | 'copy' }) => call<ModuleInfo>('POST', '/api/modules/install', input),
+  uninstallModule: (id: string) => call<{ ok: true }>('POST', '/api/modules/uninstall', { id }),
+  reloadModule: (id: string) => call<ModuleInfo>('POST', '/api/modules/reload', { id }),
 }

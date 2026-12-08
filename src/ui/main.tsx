@@ -1,12 +1,13 @@
 /** BoardLab Web Workbench: boards, modules, scan wizard, settings, history and live serial console. */
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
-import type { Action, Board, Chip, LabSettings, Lease, ModuleInfo, Proposal, Scan, ScanRow, Slot, State } from '../shared/types.ts'
+import type { Action, Board, Chip, LabSettings, Lease, Proposal, Scan, ScanRow, Slot, State } from '../shared/types.ts'
 import { api, identity } from './api.ts'
 import {
-  IconArrowLeft, IconCpu, IconHistory, IconLock, IconModules, IconMoon, IconRadar,
-  IconRefresh, IconSettings, IconSliders, IconSun, IconTerminal, IconUnlock, IconX, IconZap,
+  IconCpu, IconHistory, IconLock, IconModules, IconMoon, IconRadar,
+  IconRefresh, IconSettings, IconSun, IconTerminal, IconUnlock, IconX, IconZap,
 } from './icons.tsx'
+import { ModulesTab } from './modules.tsx'
 
 type Tab = 'boards' | 'modules' | 'scan' | 'settings' | 'history'
 type Theme = 'light' | 'dark'
@@ -15,7 +16,7 @@ const THEME_KEY = 'boards.theme'
 
 const TABS: Array<{ key: Tab, label: string, subtitle: string, icon: ReactNode }> = [
   { key: 'boards', label: '板子', subtitle: '查看实验台开发板、租约队列与实时串口控制台', icon: <IconCpu size={16} /> },
-  { key: 'modules', label: '模块', subtitle: '管理独立进程模块、启停状态与专属配置面板', icon: <IconModules size={16} /> },
+  { key: 'modules', label: '模块', subtitle: '管理已安装模块、多源模块市场、自定义源与本地开发挂载', icon: <IconModules size={16} /> },
   { key: 'scan', label: '扫描', subtitle: '自动探测槽位上的串口、下载口与板卡型号', icon: <IconRadar size={16} /> },
   { key: 'settings', label: '设置', subtitle: '管理远程实验室与内置固件', icon: <IconSettings size={16} /> },
   { key: 'history', label: '历史', subtitle: '审计操作记录、租约流转与历史扫描结果', icon: <IconHistory size={16} /> },
@@ -43,6 +44,8 @@ const ACTIONS: Record<string, string> = {
   image: '登记镜像', 'image-remove': '移除镜像', add: '登记板子', remove: '移除板子', edit: '编辑板子',
   'lab-config': '配置实验室', 'lab-test': '验证实验室', 'lab-sync': '实验室板子变动', 'lab-add': '添加实验室板子', 'lab-remove': '去掉实验室板子',
   'module-config': '配置模块', 'module-toggle': '切换模块', 'module-enable': '启用模块', 'module-disable': '禁用模块', 'module-action': '模块动作',
+  'module-install': '安装模块', 'module-uninstall': '卸载模块', 'module-reload': '重载模块',
+  'module-source-save': '保存模块源', 'module-source-remove': '删除模块源', 'module-source-sync': '同步模块源',
 }
 const MODE: Record<Board['mode'], string> = { unknown: '状态未知', normal: '已复位', resetting: '复位中', fastboot: 'fastboot 模式' }
 const KIND: Record<Proposal['kind'], string> = { 'new-board': '新板', 'replace-board': '换板', 'serial-moved': '串口', 'download-moved': '下载口', 'product-changed': '型号', 'slot-empty': '空槽位' }
@@ -85,16 +88,25 @@ function Section(props: { title: string, extra?: ReactNode, children: ReactNode 
   )
 }
 
-function Dialog(props: { title: string, children: ReactNode, onClose: () => void, actions: ReactNode }) {
+function Dialog(props: { title: string, subtitle?: string, size?: 'sm' | 'md' | 'lg', children: ReactNode, onClose: () => void, actions: ReactNode }) {
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => { if (event.key === 'Escape') props.onClose() }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [props.onClose])
+  const sizeClass = props.size ? `dialog-${props.size}` : ''
   return (
     <div className="overlay" onMouseDown={event => { if (event.target === event.currentTarget) props.onClose() }}>
-      <div className="dialog" role="dialog" aria-modal="true" aria-label={props.title}>
-        <h2>{props.title}</h2>
+      <div className={`dialog ${sizeClass}`} role="dialog" aria-modal="true" aria-label={props.title}>
+        <header className="dialog-head">
+          <div>
+            <h2>{props.title}</h2>
+            {props.subtitle && <p className="dialog-sub">{props.subtitle}</p>}
+          </div>
+          <button type="button" className="icon-btn" onClick={props.onClose} aria-label="关闭">
+            <IconX size={16} />
+          </button>
+        </header>
         <div className="dialog-body">{props.children}</div>
         <div className="dialog-actions">{props.actions}</div>
       </div>
@@ -389,271 +401,6 @@ function BoardsTab(props: { state: State, busy: boolean, onPrompt: (prompt: Prom
           : <div className="blank"><p>所有槽位均已安装板子。</p></div>)}
       </div>
     </>
-  )
-}
-
-// ---------- modules ----------
-
-function ModulesTab(props: { state: State, onPrompt: (prompt: Prompt) => void, onRun: Run, onError: (text: string) => void }) {
-  const [modules, setModules] = useState<ModuleInfo[]>([])
-  const [loading, setLoading] = useState(true)
-  const [selectedId, setSelectedId] = useState<string | null>(null)
-  const [categoryFilter, setCategoryFilter] = useState<string>('all')
-
-  const load = useCallback(async () => {
-    try {
-      const res = await api.modules()
-      setModules(res.modules)
-    } catch (e) {
-      props.onError((e as Error).message)
-    } finally {
-      setLoading(false)
-    }
-  }, [props])
-
-  useEffect(() => { void load() }, [load])
-
-  const categories = ['all', ...new Set(modules.map(m => m.manifest.category))]
-  const filtered = categoryFilter === 'all' ? modules : modules.filter(m => m.manifest.category === categoryFilter)
-  const selected = modules.find(m => m.manifest.id === selectedId)
-  const activeCount = modules.filter(m => m.enabled && m.running).length
-
-  if (selected) {
-    return (
-      <ModuleDetailView
-        module={selected}
-        state={props.state}
-        onPrompt={props.onPrompt}
-        onBack={() => { setSelectedId(null); void load() }}
-        onRun={props.onRun}
-        onError={props.onError}
-      />
-    )
-  }
-
-  return (
-    <div className="stack">
-      <div className="toolbar">
-        <SegTabs
-          label="模块分类"
-          value={categoryFilter}
-          onChange={setCategoryFilter}
-          items={categories.map(c => ({
-            key: c,
-            label: <>{c === 'all' ? '全部' : c}<span className="num">{c === 'all' ? modules.length : modules.filter(m => m.manifest.category === c).length}</span></>,
-          }))}
-        />
-        <div className="actions">
-          <span className="metric-chip"><b>{activeCount}/{modules.length}</b> 运行中</span>
-          <button onClick={() => void load()}><IconRefresh size={14} /> 刷新</button>
-        </div>
-      </div>
-
-      {loading ? <p className="muted">加载模块中…</p> : !filtered.length ? (
-        <div className="blank">
-          <p>当前分类下没有已加载的模块。</p>
-          <p className="muted">模块仓库位于 <code>~/repo/boardlab-modules</code>，按分类目录摆放并包含 <code>manifest.json</code> 即可自动发现。</p>
-        </div>
-      ) : (
-        <div className="grid">
-          {filtered.map(mod => {
-            const m = mod.manifest
-            return (
-              <article key={m.id} className="card module-card">
-                <header className="card-head">
-                  <div className="card-title-group">
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                      <span className="kind-badge">{m.category}</span>
-                      <span className="slot-tag">v{m.version}</span>
-                    </div>
-                    <h3 className="module-card-title" onClick={() => setSelectedId(m.id)}>{m.name}</h3>
-                    <p className="card-sub mono">{m.id}</p>
-                  </div>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={mod.enabled}
-                    aria-label={mod.enabled ? `关闭 ${m.name}` : `开启 ${m.name}`}
-                    className={`toggle-switch ${mod.enabled ? 'on' : ''}`}
-                    onClick={() => props.onRun(mod.enabled ? '已关闭模块' : '已开启模块', async () => {
-                      await api.toggleModule(m.id, !mod.enabled)
-                      await load()
-                    })}
-                  />
-                </header>
-
-                <p className="module-desc">{m.description || '无模块描述。'}</p>
-
-                <div className="contracts-row">
-                  <span className="label-inline">契约</span>
-                  {m.contracts.length
-                    ? m.contracts.map(c => <span key={c} className="tag">{c}</span>)
-                    : <span className="muted">无</span>}
-                </div>
-
-                <footer className="actions card-foot">
-                  <Pill tone={!mod.enabled ? 'warn' : mod.running ? 'ok' : 'err'}>
-                    {!mod.enabled ? '已关闭' : mod.running ? '运行中' : '启动中'}
-                  </Pill>
-                  {mod.pid && <span className="muted mono" style={{ fontSize: 12 }}>PID {mod.pid}</span>}
-                  <button className="push" onClick={() => setSelectedId(m.id)}>
-                    <IconSliders size={14} /> 设置
-                  </button>
-                </footer>
-              </article>
-            )
-          })}
-        </div>
-      )}
-    </div>
-  )
-}
-
-function ModuleDetailView(props: {
-  module: ModuleInfo
-  state: State
-  onPrompt: (prompt: Prompt) => void
-  onBack: () => void
-  onRun: Run
-  onError: (text: string) => void
-}) {
-  const m = props.module.manifest
-  const [config, setConfig] = useState<Record<string, unknown>>({})
-  const [loading, setLoading] = useState(true)
-  const [actionOutput, setActionOutput] = useState<string | null>(null)
-
-  useEffect(() => {
-    let mounted = true
-    api.moduleConfig(m.id)
-      .then(res => { if (mounted) setConfig(res.config) })
-      .catch(e => props.onError((e as Error).message))
-      .finally(() => { if (mounted) setLoading(false) })
-    return () => { mounted = false }
-  }, [m.id, props])
-
-  const fields = m.ui?.fields ?? []
-  const actions = m.ui?.actions ?? []
-
-  const handleSave = async (e: React.FormEvent) => {
-    e.preventDefault()
-    await props.onRun('已保存模块配置', async () => {
-      await api.saveModuleConfig(m.id, config)
-    })
-  }
-
-  const handleAction = async (actionId: string, label: string) => {
-    setActionOutput(null)
-    await props.onRun(`${label}完成`, async () => {
-      const res = await api.runModuleAction(m.id, actionId)
-      setActionOutput(JSON.stringify(res, null, 2))
-    })
-  }
-
-  return (
-    <div className="stack narrow">
-      <div className="module-detail-bar">
-        <button onClick={props.onBack}><IconArrowLeft size={14} /> 返回模块</button>
-        <span className="kind-badge">{m.category}</span>
-        <h2>{m.name}</h2>
-        <Pill tone={!props.module.enabled ? 'warn' : props.module.running ? 'ok' : 'err'}>
-          {!props.module.enabled ? '已关闭' : props.module.running ? '运行中' : '未就绪'}
-        </Pill>
-        <div className="actions" style={{ marginLeft: 'auto' }}>
-          <button
-            className={props.module.enabled ? 'danger' : 'primary'}
-            onClick={() => props.onRun(props.module.enabled ? '已关闭模块' : '已开启模块', async () => {
-              await api.toggleModule(m.id, !props.module.enabled)
-              props.onBack()
-            })}
-          >
-            {props.module.enabled ? '关闭模块' : '开启模块'}
-          </button>
-        </div>
-      </div>
-
-      {m.id === 'power-custom-slots' ? (
-        props.module.enabled
-          ? <ScriptSlots state={props.state} onPrompt={props.onPrompt} onRun={props.onRun} />
-          : <Section title={m.ui?.title || '自定义槽位'}><p className="muted">模块已关闭，启用后可管理自定义槽位并恢复对应槽位与板子显示。</p></Section>
-      ) : (
-        <Section title={m.ui?.title || '模块设置'}>
-          {m.ui?.description && <p className="muted" style={{ marginBottom: 14 }}>{m.ui.description}</p>}
-          {loading ? <p className="muted">加载配置中…</p> : (
-            <form className="form-grid" onSubmit={handleSave}>
-              {fields.map(f => (
-                <label key={f.key} className={f.type === 'text' ? 'span' : ''}>
-                  <span>{f.label}</span>
-                  {f.description && <small>{f.description}</small>}
-                  {f.type === 'password' ? (
-                    <input
-                      type="password"
-                      value={String(config[f.key] ?? '')}
-                      onChange={e => setConfig({ ...config, [f.key]: e.target.value })}
-                      placeholder={f.placeholder}
-                      autoComplete="off"
-                    />
-                  ) : f.type === 'boolean' ? (
-                    <input
-                      type="checkbox"
-                      checked={Boolean(config[f.key])}
-                      onChange={e => setConfig({ ...config, [f.key]: e.target.checked })}
-                    />
-                  ) : f.type === 'text' ? (
-                    <textarea
-                      rows={4}
-                      value={String(config[f.key] ?? '')}
-                      onChange={e => setConfig({ ...config, [f.key]: e.target.value })}
-                      placeholder={f.placeholder}
-                    />
-                  ) : (
-                    <input
-                      type={f.type === 'number' ? 'number' : 'text'}
-                      value={String(config[f.key] ?? '')}
-                      onChange={e => setConfig({ ...config, [f.key]: f.type === 'number' ? Number(e.target.value) : e.target.value })}
-                      placeholder={f.placeholder}
-                      required={f.required}
-                    />
-                  )}
-                </label>
-              ))}
-
-              <div className="actions span" style={{ paddingTop: 6 }}>
-                <button className="primary">保存配置</button>
-                {actions.map(a => (
-                  <button
-                    key={a.id}
-                    type="button"
-                    className={a.danger ? 'danger' : ''}
-                    onClick={() => handleAction(a.id, a.label)}
-                  >
-                    {a.label}
-                  </button>
-                ))}
-              </div>
-            </form>
-          )}
-
-          {actionOutput && (
-            <div style={{ marginTop: 16 }}>
-              <span className="label-inline">动作执行返回</span>
-              <pre>{actionOutput}</pre>
-            </div>
-          )}
-        </Section>
-      )}
-
-      <Section title="模块元数据">
-        <dl className="meta-grid">
-          <dt>模块 ID</dt><dd><code>{m.id}</code></dd>
-          <dt>版本</dt><dd><code>v{m.version}</code></dd>
-          <dt>进程 PID</dt><dd><code>{props.module.pid ?? '未运行'}</code></dd>
-          <dt>入口命令</dt><dd><code>{m.entry}</code></dd>
-          <dt>所在目录</dt><dd><code>{props.module.dir}</code></dd>
-          <dt>提供契约</dt>
-          <dd className="contracts-row">{m.contracts.map(c => <span key={c} className="tag">{c}</span>)}</dd>
-        </dl>
-      </Section>
-    </div>
   )
 }
 
@@ -1183,7 +930,7 @@ function App() {
           <div className="view" key={tab}>
             {!state ? <p className="muted">加载中…</p>
               : tab === 'boards' ? <BoardsTab state={state} busy={busy} onPrompt={setPrompt} onRun={run} onConsole={setConsoleBoard} onTab={setTab} />
-              : tab === 'modules' ? <ModulesTab state={state} onPrompt={setPrompt} onRun={run} onError={text => show(text, true)} />
+              : tab === 'modules' ? <ModulesTab state={state} onPrompt={setPrompt} onRun={run} onError={text => show(text, true)} ui={{ Pill, Section, Dialog, SegTabs, ScriptSlots, time }} />
               : tab === 'scan' ? <ScanTab state={state} onPrompt={setPrompt} onRun={run} />
               : tab === 'settings' ? <SettingsTab state={state} onPrompt={setPrompt} onRun={run} onError={text => show(text, true)} />
               : <HistoryTab refreshKey={refreshKey} />}
