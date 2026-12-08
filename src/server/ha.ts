@@ -138,13 +138,20 @@ export const homeAssistant: HaClient = {
   async discover(config) {
     const commands = ['config/device_registry/list', 'config/entity_registry/list']
     // Reading the registries is harmless, so one more try covers a stalled connection.
-    const [deviceList, entityList] = await websocketCommands(config, commands).catch(() => websocketCommands(config, commands)) as [
-      Array<{ id: string, name?: string, name_by_user?: string, manufacturer?: string }>,
-      Array<{ entity_id: string, device_id?: string | null, platform?: string }>,
-    ]
+    const [[deviceList, entityList], states] = await Promise.all([
+      websocketCommands(config, commands).catch(() => websocketCommands(config, commands)) as Promise<[
+        Array<{ id: string, name?: string, name_by_user?: string, manufacturer?: string }>,
+        Array<{ entity_id: string, device_id?: string | null, platform?: string }>,
+      ]>,
+      request(config, 'api/states') as Promise<Array<{ entity_id?: string }>>,
+    ])
+    const accessible = new Set(
+      Array.isArray(states) ? states.map(item => item.entity_id).filter((id): id is string => typeof id === 'string') : [],
+    )
+    const visibleEntities = entityList.filter(entity => accessible.has(entity.entity_id))
     const controllers = new Map(deviceList
-      .filter(device => entityList.some(entity => entity.device_id === device.id && entity.platform === 'esphome' && /board_\d+_(reset|fastboot_mode)$/.test(entity.entity_id)))
+      .filter(device => visibleEntities.some(entity => entity.device_id === device.id && entity.platform === 'esphome' && /board_\d+_(reset|fastboot_mode)$/.test(entity.entity_id)))
       .map(device => [device.id, device.name_by_user ?? device.name ?? device.id]))
-    return groupEntities(entityList.filter(entity => entity.device_id && controllers.has(entity.device_id)), controllers)
+    return groupEntities(visibleEntities.filter(entity => entity.device_id && controllers.has(entity.device_id)), controllers)
   },
 }

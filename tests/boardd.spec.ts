@@ -1167,6 +1167,86 @@ describe('Home Assistant setup', () => {
     expect(JSON.stringify(svc.history())).not.toMatch(/secret-token-value|wrong/)
   })
 
+  it('filters discovered entities by what GET /api/states returns', async () => {
+    const sendWs = (socket: NetSocket, payload: unknown) => {
+      const data = Buffer.from(JSON.stringify(payload))
+      const header = data.length < 126
+        ? Buffer.from([0x81, data.length])
+        : (() => { const h = Buffer.alloc(4); h[0] = 0x81; h[1] = 126; h.writeUInt16BE(data.length, 2); return h })()
+      socket.write(Buffer.concat([header, data]))
+    }
+    const server = createHttpServer((req, res) => {
+      if (req.headers.authorization !== 'Bearer good') { res.writeHead(401); return res.end('{}') }
+      if (req.url === '/api/states') {
+        res.setHeader('Content-Type', 'application/json')
+        res.end(JSON.stringify([
+          { entity_id: 'switch.troy_board_0_reset' },
+          { entity_id: 'button.troy_board_0_fastboot_mode' },
+        ]))
+        return
+      }
+      res.writeHead(404); res.end()
+    })
+    server.on('upgrade', (req, socket) => {
+      const accept = createHash('sha1').update(`${req.headers['sec-websocket-key']}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64')
+      socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`)
+      sendWs(socket as NetSocket, { type: 'auth_required' })
+      let buf = Buffer.alloc(0)
+      socket.on('data', (chunk: Buffer) => {
+        buf = Buffer.concat([buf, chunk])
+        while (buf.length >= 2) {
+          const opcode = buf[0]! & 0x0f
+          const masked = (buf[1]! & 0x80) !== 0
+          let len = buf[1]! & 0x7f, offset = 2
+          if (len === 126) { if (buf.length < 4) break; len = buf.readUInt16BE(2); offset = 4 }
+          const need = offset + (masked ? 4 : 0) + len
+          if (buf.length < need) break
+          const payload = Buffer.alloc(len)
+          if (masked) {
+            const mask = buf.subarray(offset, offset + 4)
+            for (let i = 0; i < len; i++) payload[i] = buf[offset + 4 + i]! ^ mask[i % 4]!
+          } else {
+            buf.copy(payload, 0, offset, offset + len)
+          }
+          buf = buf.subarray(need)
+          if (opcode === 0x8) { socket.end(); return }
+          if (opcode !== 0x1) continue
+          const msg = JSON.parse(payload.toString('utf8'))
+          if (msg.type === 'auth') sendWs(socket as NetSocket, { type: 'auth_ok' })
+          else if (msg.type === 'config/device_registry/list') {
+            sendWs(socket as NetSocket, {
+              id: msg.id, type: 'result', success: true,
+              result: [
+                { id: 'dev-troy', name: 'Troy Board Ctrl 001' },
+                { id: 'dev-other', name: 'Other Board Ctrl 001' },
+              ],
+            })
+          } else if (msg.type === 'config/entity_registry/list') {
+            sendWs(socket as NetSocket, {
+              id: msg.id, type: 'result', success: true,
+              result: [
+                { entity_id: 'switch.troy_board_0_reset', device_id: 'dev-troy', platform: 'esphome' },
+                { entity_id: 'button.troy_board_0_fastboot_mode', device_id: 'dev-troy', platform: 'esphome' },
+                { entity_id: 'switch.other_board_0_reset', device_id: 'dev-other', platform: 'esphome' },
+                { entity_id: 'button.other_board_0_fastboot_mode', device_id: 'dev-other', platform: 'esphome' },
+              ],
+            })
+          }
+        }
+      })
+    })
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    const url = `http://127.0.0.1:${(server.address() as { port: number }).port}`
+    try {
+      const found = await homeAssistant.discover({ url, token: 'good' })
+      expect(found).toEqual({
+        devices: [{ id: 'dev-troy', name: 'Troy Board Ctrl 001' }],
+        slots: [{ slot: 0, resetEntity: 'switch.troy_board_0_reset', fastbootEntity: 'button.troy_board_0_fastboot_mode', device: 'Troy Board Ctrl 001' }],
+        unassigned: [],
+      })
+    } finally { server.close() }
+  })
+
 })
 
 describe('scan', () => {
