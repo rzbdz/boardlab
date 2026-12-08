@@ -195,6 +195,50 @@ export interface TargetDetail extends TargetSummary {
   bindings: TargetBinding[]
 }
 
+export interface ModuleManifest {
+  id: string
+  name: string
+  category: string
+  version: string
+  description?: string
+  entry: string
+  contracts: string[]
+  ui?: {
+    title: string
+    description?: string
+    fields?: Array<{
+      key: string
+      label: string
+      type: 'string' | 'password' | 'number' | 'boolean' | 'text'
+      description?: string
+      placeholder?: string
+      required?: boolean
+      default?: unknown
+    }>
+    actions?: Array<{
+      id: string
+      label: string
+      description?: string
+      danger?: boolean
+    }>
+  }
+}
+
+export interface ModuleInfo {
+  manifest: ModuleManifest
+  dir: string
+  enabled: boolean
+  running: boolean
+  pid: number | null
+  status: 'active' | 'disabled' | 'error' | 'starting'
+  error?: string | null
+}
+
+export interface ModuleConfigState {
+  id: string
+  config: Record<string, unknown>
+}
+
 /** `gateToken` lets the holder type through serial-mux directly (`smtty --token`); boardd uses it for its own input. */
 export interface LockResult { lease: Lease | null, token: string | null, gateToken: string | null, queued: { position: number } | null }
 export interface SendResult { output: string, matched: boolean }

@@ -6,6 +6,7 @@ import { basename, isAbsolute } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import type {
   Action, Board, BoardDetail, BoardEvent, BoardMode, Chip, Firmware, HaDiscovery, HaSettings, LabSettings, Lease, LockResult,
+  ModuleConfigState, ModuleInfo,
   Proposal, ProposalKind, Scan, ScanRow, SendResult, Slot, State, TargetDetail, TargetSummary, Waiter,
 } from '../shared/types.ts'
 import { transaction } from './db.ts'
@@ -19,6 +20,7 @@ import { DEVICE_PATTERN, deviceFilter, JUMP, type LabConfig, type LabDevice, typ
 import { formatToml, type TomlTable } from './toml.ts'
 import { runScan, ScanCancelled, type ScanTiming } from './scan.ts'
 import type { MuxSession } from './serial-mux.ts'
+import { ModuleManager } from './modules/manager.ts'
 
 export class BoardError extends Error {
   constructor(readonly code: 'not-found' | 'invalid' | 'locked' | 'forbidden' | 'conflict' | 'hardware', message: string) { super(message) }
@@ -58,6 +60,8 @@ export interface ServiceOptions {
   firmwareDir?: string
   /** Remote labs boardd knows how to drive, by id; each is enabled and given access on the page. */
   labs?: Record<string, LabDriver>
+  /** Root directory for out-of-process modules, e.g. ~/repo/boardlab-modules */
+  modulesDir?: string | null
 }
 
 /**
@@ -100,12 +104,16 @@ export class BoardService {
   private readonly gateRuns = new Map<string, Promise<void>>()
   /** What each lab board's lab said about it at the last listing, by board name. */
   private readonly labDevices = new Map<string, LabDevice>()
+  private readonly modulesDir: string | null
+  readonly modulesManager: ModuleManager
 
   constructor(private readonly options: ServiceOptions) {
     this.db = options.db
     this.now = options.now ?? Date.now
     this.sleep = options.sleep ?? (ms => new Promise(resolve => setTimeout(resolve, ms)))
     const registry = new Registry()
+    this.modulesDir = options.modulesDir === undefined ? (process.env.BOARDS_MODULES_DIR ?? null) : options.modulesDir
+    this.modulesManager = new ModuleManager(this.modulesDir ?? '', options.db, registry)
     for (const provider of builtinProviders({
       ha: options.ha,
       scripts: options.hardware.scripts,
@@ -135,6 +143,7 @@ export class BoardService {
       lease: { authorize: (target, caller) => { const lease = this.authorize(target, caller); return { holder: lease.holder, purpose: lease.purpose } } },
     }))
     this.db.prepare(`UPDATE scans SET status='failed', finished_at=?, message='boardd 重启，扫描中断' WHERE status='running'`).run(this.iso())
+    this.syncCustomSlotsModuleConfig()
     this.events.setMaxListeners(100)
   }
 
@@ -145,14 +154,30 @@ export class BoardService {
   // ---------- reads ----------
 
   state(you: string): State {
+    const slots = this.slots()
+    const visibleSlots = new Set(slots.map(slot => slot.slot))
+    const proposals = this.db.prepare(`SELECT * FROM proposals WHERE status='pending' ORDER BY slot, rowid`).all()
+      .map(toProposal)
+      .filter(item => item.slot === null || visibleSlots.has(item.slot))
     return {
-      boards: this.boards(), slots: this.slots(), ha: this.haSettings(), labs: this.labSettings(), firmware: this.firmware(),
-      proposals: this.db.prepare(`SELECT * FROM proposals WHERE status='pending' ORDER BY slot, rowid`).all().map(toProposal),
+      boards: this.boards(), slots, ha: this.haSettings(), labs: this.labSettings(), firmware: this.firmware(),
+      proposals,
       scan: this.latestScan(), you, now: this.iso(),
     }
   }
 
   boards(): Board[] {
+    const haReady = this.haModuleEnabled()
+    const scriptReady = this.customSlotsModuleEnabled()
+    const disabledSlots = new Set<number>()
+    if (!haReady || !scriptReady) {
+      for (const row of this.db.prepare('SELECT slot, kind FROM slots').all()) {
+        const kind = row.kind === 'script' ? 'script' : 'ha'
+        if ((kind === 'ha' && !haReady) || (kind === 'script' && !scriptReady)) {
+          disabledSlots.add(Number(row.slot))
+        }
+      }
+    }
     const lab = new Set(this.db.prepare('SELECT name FROM boards WHERE lab IS NOT NULL').all().map(row => String(row.name)))
     // A lab board's console is the lab's serial reader, so it is usable while the lab has the port open.
     const online = (chip: ReturnType<typeof toChip>) => lab.has(chip.board) ? !!this.labDevices.get(chip.board)?.serialConnected : !!chip.alias && this.options.mux.online(chip.alias)
@@ -160,17 +185,19 @@ export class BoardService {
       .map(chip => ({ ...chip, online: online(chip), gateError: chip.alias ? this.gateErrors.get(chip.alias) ?? null : null }))
     const leases = new Map(this.db.prepare(`SELECT * FROM leases WHERE status='held'`).all().map(row => [String(row.board), toLease(row)]))
     const waiters = this.db.prepare('SELECT * FROM lease_waiters ORDER BY queued_at').all().map(toWaiter)
-    return this.db.prepare('SELECT * FROM boards ORDER BY slot IS NULL, slot, name').all().map(row => ({
-      name: String(row.name), slot: row.slot === null ? null : Number(row.slot), serial: str(row.serial), product: str(row.product),
-      baseMac: str(row.base_mac), soc: str(row.soc), notes: str(row.notes), source: row.source as Board['source'],
-      mode: row.mode as BoardMode, lastSeenAt: str(row.last_seen_at),
-      chips: chips.filter(chip => chip.board === row.name), lease: leases.get(String(row.name)) ?? null,
-      waiters: waiters.filter(waiter => waiter.board === row.name),
-      lab: row.lab ? {
-        id: String(row.lab), device: String(row.lab_device),
-        online: !!this.labDevices.get(String(row.name))?.online, ip: this.labDevices.get(String(row.name))?.ip ?? null,
-      } : null,
-    }))
+    return this.db.prepare('SELECT * FROM boards ORDER BY slot IS NULL, slot, name').all()
+      .filter(row => row.slot === null || !disabledSlots.has(Number(row.slot)))
+      .map(row => ({
+        name: String(row.name), slot: row.slot === null ? null : Number(row.slot), serial: str(row.serial), product: str(row.product),
+        baseMac: str(row.base_mac), soc: str(row.soc), notes: str(row.notes), source: row.source as Board['source'],
+        mode: row.mode as BoardMode, lastSeenAt: str(row.last_seen_at),
+        chips: chips.filter(chip => chip.board === row.name), lease: leases.get(String(row.name)) ?? null,
+        waiters: waiters.filter(waiter => waiter.board === row.name),
+        lab: row.lab ? {
+          id: String(row.lab), device: String(row.lab_device),
+          online: !!this.labDevices.get(String(row.name))?.online, ip: this.labDevices.get(String(row.name))?.ip ?? null,
+        } : null,
+      }))
   }
 
   board(name: string): Board {
@@ -196,17 +223,24 @@ export class BoardService {
   }
 
   slots(): Slot[] {
-    return this.db.prepare('SELECT * FROM slots ORDER BY slot').all().map(row => {
-      const kind = row.kind === 'script' ? 'script' : 'ha'
-      const resetScript = str(row.reset_script), fastbootScript = str(row.fastboot_script)
-      const resetEntity = str(row.reset_entity), fastbootEntity = str(row.fastboot_entity)
-      return {
-        slot: Number(row.slot), kind, label: str(row.label), resetEntity, fastbootEntity, resetScript, fastbootScript,
-        device: str(row.device), confirmedAt: str(row.confirmed_at),
-        canReset: kind === 'script' ? !!resetScript : !!resetEntity,
-        canFastboot: kind === 'script' ? !!fastbootScript : !!fastbootEntity,
-      }
-    })
+    const haReady = this.haModuleEnabled()
+    const scriptReady = this.customSlotsModuleEnabled()
+    return this.db.prepare('SELECT * FROM slots ORDER BY slot').all()
+      .filter(row => {
+        const kind = row.kind === 'script' ? 'script' : 'ha'
+        return kind === 'script' ? scriptReady : haReady
+      })
+      .map(row => {
+        const kind = row.kind === 'script' ? 'script' : 'ha'
+        const resetScript = str(row.reset_script), fastbootScript = str(row.fastboot_script)
+        const resetEntity = str(row.reset_entity), fastbootEntity = str(row.fastboot_entity)
+        return {
+          slot: Number(row.slot), kind, label: str(row.label), resetEntity, fastbootEntity, resetScript, fastbootScript,
+          device: str(row.device), confirmedAt: str(row.confirmed_at),
+          canReset: kind === 'script' ? !!resetScript : !!resetEntity,
+          canFastboot: kind === 'script' ? !!fastbootScript : !!fastbootEntity,
+        }
+      })
   }
 
   firmware(): Firmware[] {
@@ -224,8 +258,8 @@ export class BoardService {
   private assertTarget(target: string) {
     const slot = target.match(/^slot:(\d+)$/)
     if (slot) {
-      if (!this.db.prepare('SELECT 1 FROM slots WHERE slot=?').get(Number(slot[1]))) throw new BoardError('not-found', `没有槽位 ${slot[1]}`)
-    } else if (!this.db.prepare('SELECT 1 FROM boards WHERE name=?').get(target)) throw new BoardError('not-found', `没有这块板：${target}`)
+      if (!this.slots().some(item => item.slot === Number(slot[1]))) throw new BoardError('not-found', `没有槽位 ${slot[1]}`)
+    } else if (!this.boards().some(item => item.name === target)) throw new BoardError('not-found', `没有这块板：${target}`)
   }
 
   private heldLease(target: string): (Lease & { tokenHash: string, gateToken: string }) | null {
@@ -425,8 +459,19 @@ export class BoardService {
 
   /** Register every board, slot and configured lab boardd knows about, using `ensureTarget` as the single definition. */
   private hydrateTargets() {
-    for (const row of this.db.prepare('SELECT name FROM boards ORDER BY name').all()) this.ensureTarget(String(row.name))
-    for (const row of this.db.prepare('SELECT slot FROM slots ORDER BY slot').all()) this.ensureTarget(slotKey(Number(row.slot)))
+    const visibleBoards = this.boards()
+    const visibleSlots = this.slots()
+    const activeIds = new Set<string>([
+      'kernel',
+      ...visibleBoards.map(board => board.name),
+      ...visibleSlots.map(slot => slotKey(slot.slot)),
+      ...Object.keys(this.options.labs ?? {}).map(id => `lab:${id}`),
+    ])
+    for (const target of this.kernel.registry.targets()) {
+      if (!activeIds.has(target.id)) this.kernel.registry.removeTarget(target.id)
+    }
+    for (const board of visibleBoards) this.ensureTarget(board.name)
+    for (const slot of visibleSlots) this.ensureTarget(slotKey(slot.slot))
     for (const id of Object.keys(this.options.labs ?? {})) this.ensureTarget(`lab:${id}`)
   }
 
@@ -434,8 +479,8 @@ export class BoardService {
   private isKnownTarget(name: string): boolean {
     if (name.startsWith('lab:')) return Boolean(this.options.labs?.[name.slice(4)])
     const slot = name.match(/^slot:(\d+)$/)
-    if (slot) return Boolean(this.db.prepare('SELECT 1 FROM slots WHERE slot=?').get(Number(slot[1])))
-    return Boolean(this.db.prepare('SELECT 1 FROM boards WHERE name=?').get(name))
+    if (slot) return this.slots().some(item => item.slot === Number(slot[1]))
+    return this.boards().some(item => item.name === name)
   }
 
   async targets(): Promise<TargetSummary[]> {
@@ -448,6 +493,7 @@ export class BoardService {
 
   async target(name: string): Promise<TargetDetail> {
     if (this.isKnownTarget(name)) this.ensureTarget(name)
+    else this.kernel.registry.removeTarget(name)
     this.ensureKernelTarget()
     try {
       return await this.kernel.router.invoke({
@@ -466,6 +512,34 @@ export class BoardService {
     return await this.kernel.router.invoke({
       target: 'kernel', contract: 'lab.lease@1', method: 'held', input: { target: board }, caller: { holder: 'boardd' },
     }) as LeaseClaims | null
+  }
+
+  private haModule(): ModuleInfo | null {
+    return this.modulesManager.get('power-home-assistant')
+  }
+
+  haModuleEnabled(): boolean {
+    const mod = this.haModule()
+    return mod ? mod.enabled : true
+  }
+
+  private assertHaModuleEnabled(): void {
+    const mod = this.haModule()
+    if (mod && !mod.enabled) throw new BoardError('invalid', 'Home Assistant 模块已禁用，请先在「模块」中启用')
+  }
+
+  private customSlotsModule(): ModuleInfo | null {
+    return this.modulesManager.get('power-custom-slots')
+  }
+
+  customSlotsModuleEnabled(): boolean {
+    const mod = this.customSlotsModule()
+    return mod ? mod.enabled : true
+  }
+
+  private assertCustomSlotsModuleEnabled(): void {
+    const mod = this.customSlotsModule()
+    if (mod && !mod.enabled) throw new BoardError('invalid', '自定义槽位模块已禁用，请先在「模块」中启用')
   }
 
   /** Register a target the first time it is used, then give it a builtin provider only where nothing is bound. */
@@ -530,18 +604,56 @@ export class BoardService {
       config = { kind: 'lab', labId: lab.id, device: lab.device, driver: lab.driver, lab: lab.config }
     } else {
       const slot = this.slotOf(target)
+      if (slot.kind === 'ha') this.assertHaModuleEnabled()
+      if (slot.kind === 'script') this.assertCustomSlotsModuleEnabled()
       if (kind === 'fastboot' && !slot.canFastboot) {
         throw new BoardError('invalid', slot.kind === 'script' ? `槽位 ${slot.slot} 只能复位` : `槽位 ${slot.slot} 没有 fastboot 实体`)
       }
       if (kind === 'reset' && !slot.canReset) throw new BoardError('invalid', `槽位 ${slot.slot} 没有复位实体`)
       detail = slot.kind === 'script' ? `槽位 ${slot.slot} 的${kind === 'reset' ? '复位' : ' fastboot '}脚本` : (kind === 'reset' ? slot.resetEntity : slot.fastbootEntity)!
-      config = slot.kind === 'script'
-        ? { kind: 'script', slot, board }
-        : { kind: 'ha', slot, board, settle: kind === 'fastboot' && settle, ha: () => this.haConfig() }
+      if (slot.kind === 'script') {
+        config = { kind: 'script', slot, board }
+      } else {
+        const haConf = this.haConfig()
+        config = {
+          kind: 'ha',
+          slot,
+          board,
+          settle: kind === 'fastboot' && settle,
+          ha: () => haConf,
+          url: haConf.url,
+          token: haConf.token,
+          resetEntity: slot.resetEntity,
+          fastbootEntity: slot.fastbootEntity,
+          settleMs: kind === 'fastboot' && settle ? (this.options.bootTiming ?? BOOT_TIMING).fastbootSettleMs : 0,
+        } as PowerConfig
+      }
     }
     let message: string | null = null
     try {
-      const answer = await this.invoke<PowerAnswer>(target, 'lab.power@1', kind === 'reset' ? 'reset' : 'enter-download', config, caller)
+      const powerModuleId = !lab && config.kind === 'ha' && this.haModule()?.enabled
+        ? 'power-home-assistant'
+        : !lab && config.kind === 'script' && this.customSlotsModule()?.enabled
+          ? 'power-custom-slots'
+          : null
+      let answer: PowerAnswer
+      if (powerModuleId) {
+        // Prefer the external out-of-process module when installed & enabled, keeping kernel run tracking.
+        const provider = this.modulesManager.getProvider(powerModuleId)!
+        this.ensureTarget(target)
+        const prev = this.kernel.registry.bindings(target, 'lab.power@1')
+        const hadLocal = prev.some(b => b.provider.id === 'local')
+        const hadMod = prev.some(b => b.provider.id === provider.id)
+        if (!hadMod) this.kernel.registry.bind(target, 'lab.power@1', provider.id, { prefer: true })
+        try {
+          answer = await this.invoke<PowerAnswer>(target, 'lab.power@1', kind === 'reset' ? 'reset' : 'enter-download', config, caller)
+        } finally {
+          if (!hadMod) this.kernel.registry.unbind(target, 'lab.power@1', provider.id)
+          if (hadLocal && !this.kernel.registry.bindings(target, 'lab.power@1').length) this.kernel.registry.bind(target, 'lab.power@1', 'local')
+        }
+      } else {
+        answer = await this.invoke<PowerAnswer>(target, 'lab.power@1', kind === 'reset' ? 'reset' : 'enter-download', config, caller)
+      }
       message = answer?.message ?? null
       // A lab that tells the download port only once it appears hands it back here.
       if (answer?.downloadUsbPath) this.upsertChip(target, 'die0', { download_usb_path: answer.downloadUsbPath })
@@ -784,6 +896,101 @@ export class BoardService {
     if (after !== before) { this.record(actor, null, 'slots-sync', `${found.slots.length} 个槽位`, true); this.changed(null) }
   }
 
+  modules(): ModuleInfo[] {
+    return this.modulesManager.list()
+  }
+
+  module(id: string): ModuleInfo {
+    const mod = this.modulesManager.get(id)
+    if (!mod) throw new BoardError('not-found', `没有找到模块：${id}`)
+    return mod
+  }
+
+  private scriptSlotsSnapshot() {
+    return this.db.prepare(`SELECT slot, label, reset_script, fastboot_script FROM slots WHERE kind='script' ORDER BY slot`).all().map(row => ({
+      slot: Number(row.slot),
+      label: str(row.label),
+      resetScript: str(row.reset_script),
+      fastbootScript: str(row.fastboot_script),
+    }))
+  }
+
+  private syncCustomSlotsModuleConfig() {
+    if (this.customSlotsModule()) {
+      this.modulesManager.saveConfig('power-custom-slots', { slots: this.scriptSlotsSnapshot() })
+    }
+  }
+
+  moduleConfig(id: string): ModuleConfigState {
+    this.module(id)
+    const conf = this.modulesManager.getConfig(id)
+    // For HA module, seed url from settings if not set
+    if (id === 'power-home-assistant' && !conf.url && this.setting('ha.url')) {
+      conf.url = this.setting('ha.url')
+    }
+    if (id === 'power-custom-slots') {
+      conf.slots = this.scriptSlotsSnapshot()
+    }
+    return { id, config: conf }
+  }
+
+  saveModuleConfig(actor: string, id: string, patch: Record<string, unknown>): ModuleConfigState {
+    const mod = this.module(id)
+    const current = this.modulesManager.getConfig(id)
+    const updated = { ...current, ...patch }
+    this.modulesManager.saveConfig(id, updated)
+    if (id === 'power-home-assistant') {
+      if (typeof patch.url === 'string' && patch.url.trim()) {
+        try {
+          const url = new URL(patch.url.trim())
+          this.setSetting('ha.url', url.toString().replace(/\/$/, ''))
+        } catch {}
+      }
+      if (typeof patch.token === 'string' && patch.token.trim()) {
+        this.setSetting('ha.token', patch.token.trim())
+      }
+    }
+    this.record(actor, null, 'module-config', id, true, '已更新模块配置')
+    this.changed(null)
+    return { id, config: updated }
+  }
+
+  toggleModule(actor: string, id: string, enabled?: boolean): ModuleInfo {
+    const res = this.modulesManager.toggle(id, enabled)
+    this.hydrateTargets()
+    this.record(actor, null, res ? 'module-enable' : 'module-disable', id, true, res ? '已启用模块' : '已禁用模块')
+    this.changed(null)
+    return this.module(id)
+  }
+
+  async runModuleAction(actor: string, id: string, action: string, params: Record<string, unknown> = {}): Promise<unknown> {
+    const mod = this.module(id)
+    const config = { ...this.modulesManager.getConfig(id), ...params }
+    if (id === 'power-home-assistant') {
+      const ha = this.haConfig()
+      config.url ??= ha.url
+      config.token ??= ha.token
+    }
+    try {
+      const result = await this.modulesManager.runAction(id, action, { config, ...params }) as any
+      if (id === 'power-home-assistant' && action === 'discover' && Array.isArray(result?.slots)) {
+        transaction(this.db, () => {
+          for (const slot of result.slots) {
+            this.db.prepare(`INSERT INTO slots(slot, reset_entity, fastboot_entity, device, confirmed_at) VALUES(?,?,?,?,?)
+              ON CONFLICT(slot) DO UPDATE SET reset_entity=excluded.reset_entity, fastboot_entity=excluded.fastboot_entity, device=excluded.device WHERE slots.kind='ha'`)
+              .run(slot.slot, slot.resetEntity, slot.fastbootEntity, slot.device, this.iso())
+          }
+        })
+      }
+      this.record(actor, null, 'module-action', `${id}:${action}`, true)
+      this.changed(null)
+      return result
+    } catch (err) {
+      this.record(actor, null, 'module-action', `${id}:${action}`, false, (err as Error).message)
+      throw new BoardError('hardware', (err as Error).message)
+    }
+  }
+
   confirmSlots(actor: string, slots: Array<{ slot: number, resetEntity: string | null, fastbootEntity: string | null, device?: string | null }>) {
     transaction(this.db, () => {
       for (const slot of slots) {
@@ -805,6 +1012,7 @@ export class BoardService {
    * only reset its board. Numbers the Home Assistant controller uses are not available.
    */
   saveScriptSlot(actor: string, input: { slot: number, label?: string | null, resetScript: string, fastbootScript?: string | null }): Slot {
+    this.assertCustomSlotsModuleEnabled()
     const slot = input.slot
     if (!Number.isInteger(slot) || slot < 0 || slot > 9999) throw new BoardError('invalid', `槽位号不合法：${slot}`)
     const resetScript = input.resetScript.replace(/\r\n/g, '\n')
@@ -818,12 +1026,14 @@ export class BoardService {
     this.db.prepare(`INSERT INTO slots(slot, kind, label, reset_script, fastboot_script, confirmed_at) VALUES(?,'script',?,?,?,?)
       ON CONFLICT(slot) DO UPDATE SET label=excluded.label, reset_script=excluded.reset_script, fastboot_script=excluded.fastboot_script, confirmed_at=excluded.confirmed_at`)
       .run(slot, label, resetScript, fastbootScript.trim() ? fastbootScript : null, this.iso())
+    this.syncCustomSlotsModuleConfig()
     this.record(actor, null, 'slot-save', `槽位 ${slot}${label ? `（${label}）` : ''}${fastbootScript.trim() ? '' : '，只能复位'}`, true)
     this.changed(null)
     return this.slots().find(item => item.slot === slot)!
   }
 
   removeScriptSlot(actor: string, slot: number) {
+    this.assertCustomSlotsModuleEnabled()
     const row = this.db.prepare('SELECT kind FROM slots WHERE slot=?').get(slot)
     if (!row) throw new BoardError('not-found', `没有槽位 ${slot}`)
     if (row.kind !== 'script') throw new BoardError('invalid', `槽位 ${slot} 来自 Home Assistant，不能在这里删除`)
@@ -831,6 +1041,7 @@ export class BoardService {
     if (board) throw new BoardError('conflict', `槽位 ${slot} 上还有板子 ${board.name}，先移除板子`)
     if (this.heldLease(slotKey(slot))) throw new BoardError('locked', `槽位 ${slot} 正被使用`)
     this.db.prepare('DELETE FROM slots WHERE slot=?').run(slot)
+    this.syncCustomSlotsModuleConfig()
     this.record(actor, null, 'slot-remove', `槽位 ${slot}`, true)
     this.changed(null)
   }
@@ -1165,7 +1376,7 @@ export class BoardService {
   async startScan(holder: string, input: { slots?: number[], boards?: string[], confirmed: boolean }): Promise<Scan> {
     if (!input.confirmed) throw new BoardError('forbidden', '扫描会复位并切换板子，需要用户确认')
     if (this.scanAbort) throw new BoardError('conflict', '已有扫描在进行')
-    if (this.setting('ha.url') && this.setting('ha.token')) await this.syncSlots(holder).catch(() => {})
+    if (this.haModuleEnabled() && this.setting('ha.url') && this.setting('ha.token')) await this.syncSlots(holder).catch(() => {})
     const known = this.slots()
     let scope = input.slots?.length ? input.slots : known.map(slot => slot.slot)
     if (input.boards?.length) scope = input.boards.map(name => this.slotOf(name).slot)
@@ -1173,6 +1384,7 @@ export class BoardService {
     for (const slot of scope) {
       const found = known.find(item => item.slot === slot)
       if (!found) throw new BoardError('not-found', `没有槽位 ${slot}`)
+      if (found.kind === 'ha') this.assertHaModuleEnabled()
       if (!found.canFastboot && !found.canReset) throw new BoardError('invalid', `槽位 ${slot} 既不能复位也不能 fastboot`)
     }
     if (!scope.length) throw new BoardError('invalid', '没有可扫描的槽位')

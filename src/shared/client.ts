@@ -3,7 +3,7 @@ import { request } from 'node:http'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type {
-  BoardDetail, HaDiscovery, HaSettings, Lease, LockResult, Scan, SendResult, Slot, State, TargetDetail, TargetSummary,
+  BoardDetail, HaDiscovery, HaSettings, Lease, LockResult, ModuleConfigState, ModuleInfo, Scan, SendResult, Slot, State, TargetDetail, TargetSummary,
 } from './types.ts'
 import type { LeaseClaims } from '../kernel/provider.ts'
 import type { RunRecord } from '../kernel/runs.ts'
@@ -77,4 +77,10 @@ export class BoardsClient {
   testHa() { return this.call<HaSettings>('POST', '/api/ha/test') }
   removeBoard(name: string) { return this.call<{ ok: true }>('POST', '/api/boards/remove', { name }) }
   exportToml() { return this.call<string>('GET', '/api/export.toml') }
+  modules() { return this.call<{ modules: ModuleInfo[] }>('GET', '/api/modules') }
+  module(id: string) { return this.call<ModuleInfo>('GET', `/api/module?id=${encodeURIComponent(id)}`) }
+  toggleModule(id: string, enabled?: boolean) { return this.call<ModuleInfo>('POST', '/api/modules/toggle', { id, enabled }) }
+  moduleConfig(id: string) { return this.call<ModuleConfigState>('GET', `/api/modules/config?id=${encodeURIComponent(id)}`) }
+  saveModuleConfig(id: string, config: Record<string, unknown>) { return this.call<ModuleConfigState>('POST', '/api/modules/config', { id, config }) }
+  runModuleAction(id: string, action: string, params?: Record<string, unknown>) { return this.call<unknown>('POST', '/api/modules/action', { id, action, params }) }
 }

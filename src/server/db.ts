@@ -64,6 +64,9 @@ export function openDatabase(file: string): DatabaseSync {
       started_at TEXT NOT NULL, finished_at TEXT
     );
     CREATE INDEX IF NOT EXISTS run_target ON runs(target, started_at);
+    CREATE TABLE IF NOT EXISTS modules (
+      id TEXT PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 1, config TEXT NOT NULL DEFAULT '{}'
+    );
     -- Firmware used to be registered here; it now ships in firmware/.
     DROP TABLE IF EXISTS images;
   `)

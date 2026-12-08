@@ -69,6 +69,12 @@ export function createApi(service: BoardService): (request: IncomingMessage, res
     'POST /api/boards/add': ({ body, caller }) => { service.addBoard(caller.holder, body); return { ok: true } },
     'POST /api/boards/remove': ({ body, caller }) => { service.removeBoard(caller.holder, required(body.name, 'name')); return { ok: true } },
     'POST /api/board': ({ body, caller }) => { service.updateBoard(caller.holder, required(body.name, 'name'), { notes: body.notes, slot: body.slot }); return { ok: true } },
+    'GET /api/modules': () => ({ modules: service.modules() }),
+    'GET /api/module': ({ query }) => service.module(required(query.get('id'), 'id')),
+    'POST /api/modules/toggle': ({ body, caller }) => service.toggleModule(caller.holder, required(body.id, 'id'), typeof body.enabled === 'boolean' ? body.enabled : undefined),
+    'GET /api/modules/config': ({ query }) => service.moduleConfig(required(query.get('id'), 'id')),
+    'POST /api/modules/config': ({ body, caller }) => service.saveModuleConfig(caller.holder, required(body.id, 'id'), body.config ?? {}),
+    'POST /api/modules/action': ({ body, caller }) => service.runModuleAction(caller.holder, required(body.id, 'id'), required(body.action, 'action'), body.params ?? {}),
   }
 
   return async (request, response, caller) => {
