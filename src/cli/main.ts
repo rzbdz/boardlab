@@ -29,6 +29,9 @@ const USAGE = `用法：boards <命令> [参数] [--json] [--as <持有人>]
                                        自定义槽位；没有 fastboot 脚本就只能复位
   slot remove <n>
   firmware                             列出 boardd 自带的固件（仓库的 firmware/）
+  module list | sources | market [--refresh]
+  module link <目录> | import <目录|.tgz> | install <id> --source <源> [--version <版本>]
+  module reload <id> | uninstall <id>
   remove <board> | export
   serve [--port ${DEFAULT_PORT}] [--host <额外监听地址,…>] [--state-dir <dir>]
 
@@ -311,6 +314,64 @@ export async function main(argv: string[]) {
     case 'firmware': {
       const { firmware } = await client.state()
       return out(firmware, () => console.log(firmware.map(item => `${item.soc}\t${item.purpose}\t${item.path}\t${item.sha256.slice(0, 16)}…${item.note ? `\t${item.note}` : ''}`).join('\n') || '没有自带固件'))
+    }
+    case 'module': {
+      const sub = rest[0]
+      if (sub === 'list') {
+        const res = await client.modules()
+        return out(res, () => {
+          if (!res.modules.length) return console.log('没有已安装模块。')
+          for (const m of res.modules) {
+            const status = !m.enabled ? '已关闭' : m.running ? `运行中 (PID ${m.pid})` : '启动中'
+            const src = m.installKind === 'local-link' ? '本地链接' : m.installKind === 'local-copy' ? '本地导入' : (m.sourceName ?? '本地')
+            console.log(`${m.manifest.id.padEnd(26)} v${(m.installedVersion ?? m.manifest.version).padEnd(8)} ${status.padEnd(16)} [${src}]`)
+          }
+        })
+      }
+      if (sub === 'sources') {
+        const res = await client.moduleSources()
+        return out(res, () => {
+          for (const s of res.sources) {
+            console.log(`${s.id.padEnd(16)} ${(s.builtin ? '[内置]' : '[自定义]').padEnd(8)} ${(s.enabled ? '启用' : '禁用').padEnd(6)} ${s.name}  ${s.url}`)
+          }
+        })
+      }
+      if (sub === 'market') {
+        const res = await client.moduleMarket(flags.has('refresh'))
+        return out(res, () => {
+          if (!res.modules.length) return console.log('模块市场暂无可用模块。')
+          for (const m of res.modules) {
+            const srcs = m.sources.map(s => `${s.sourceId}@${s.latestVersion}`).join(', ')
+            console.log(`${m.id.padEnd(26)} v${m.latestVersion.padEnd(8)} ${m.category.padEnd(10)} 源: ${srcs}${m.installed ? ` [已装 v${m.installed.version}]` : ''}`)
+          }
+        })
+      }
+      if (sub === 'link' || sub === 'import') {
+        const targetPath = rest[1]
+        if (!targetPath) throw new Error(`用法：boards module ${sub} <本地路径>`)
+        const mod = await client.installModule({ localPath: resolve(targetPath), mode: sub === 'link' ? 'link' : 'copy' })
+        return out(mod, () => console.log(`已${sub === 'link' ? '链接挂载' : '本地导入'}模块 ${mod.manifest.id}@${mod.manifest.version}`))
+      }
+      if (sub === 'install') {
+        const id = rest[1]
+        const sourceId = flag('source')
+        if (!id || !sourceId) throw new Error('用法：boards module install <id> --source <sourceId> [--version <version>]')
+        const mod = await client.installModule({ id, sourceId, version: flag('version') })
+        return out(mod, () => console.log(`已从 ${sourceId} 安装 ${mod.manifest.id}@${mod.installedVersion ?? mod.manifest.version}`))
+      }
+      if (sub === 'reload') {
+        const id = rest[1]
+        if (!id) throw new Error('用法：boards module reload <id>')
+        const mod = await client.reloadModule(id)
+        return out(mod, () => console.log(`已重载模块 ${mod.manifest.id}@${mod.manifest.version}`))
+      }
+      if (sub === 'uninstall') {
+        const id = rest[1]
+        if (!id) throw new Error('用法：boards module uninstall <id>')
+        await client.uninstallModule(id)
+        return out({ ok: true }, () => console.log(`已卸载模块 ${id}`))
+      }
+      throw new Error('用法：boards module list | sources | market [--refresh] | link <目录> | import <路径> | install <id> --source <源> | reload <id> | uninstall <id>')
     }
     case 'remove': await client.removeBoard(need().board); return out({ ok: true }, () => console.log(`已移除 ${need().board}`))
     case 'export': return process.stdout.write(await client.exportToml())
