@@ -2,21 +2,28 @@
  * Module Manager: discovers, installs, links, reloads, enables/disables, configures,
  * and manages external out-of-process modules.
  */
+import { createHash } from 'node:crypto'
 import {
   cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync,
   rmSync, statSync, symlinkSync, writeFileSync,
 } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
+import { basename, dirname, extname, join, resolve } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import type { Registry } from '../../kernel/registry.ts'
 import type {
   LocalModulePreview,
   MarketModule,
   ModuleSource,
+  ModuleUiFileState,
 } from '../../shared/types.ts'
 import { ModuleMarketplace, validateManifest } from './marketplace.ts'
 import { ProcessProvider } from './process-provider.ts'
 import type { ModuleInfo, ModuleManifest } from './types.ts'
+
+const LEGACY_MODULE_ID_MAP: Record<string, string> = {
+  'power-home-assistant': 'control-home-assistant',
+  'power-custom-slots': 'control-custom-slots',
+}
 
 interface ManagedModuleRecord {
   manifest: ModuleManifest
@@ -48,6 +55,7 @@ export interface ModuleManagerOptions {
 export class ModuleManager {
   private readonly modules = new Map<string, ManagedModuleRecord>()
   private readonly enabledSet = new Set<string>()
+  private readonly shaCache = new Map<string, { mtimeMs: number, size: number, sha256: string }>()
   private readonly managedRoot: string | null
   private readonly installedDir: string | null
   readonly marketplace: ModuleMarketplace | null
@@ -67,6 +75,7 @@ export class ModuleManager {
       this.marketplace = null
     }
     this.initDb()
+    this.migrateRenamedModules()
     this.migrateLegacyModules()
     this.scanAndLoad()
   }
@@ -97,6 +106,64 @@ export class ModuleManager {
     const rows = this.db.prepare('SELECT id, enabled FROM modules').all() as Array<{ id: string, enabled: number }>
     for (const r of rows) {
       if (r.enabled === 1) this.enabledSet.add(r.id)
+    }
+  }
+
+  /** Migrate renamed module IDs (power-* -> control-*) in SQLite and installed/ links. */
+  private migrateRenamedModules(): void {
+    const discoveredById = new Map<string, string>()
+    if (this.modulesRoot && existsSync(this.modulesRoot)) {
+      for (const dir of this.discoverDirs(this.modulesRoot)) {
+        try {
+          const m = validateManifest(JSON.parse(readFileSync(join(dir, 'manifest.json'), 'utf8')), dir)
+          discoveredById.set(m.id, resolve(dir))
+        } catch {}
+      }
+    }
+
+    for (const [oldId, newId] of Object.entries(LEGACY_MODULE_ID_MAP)) {
+      const oldRow = this.db.prepare('SELECT * FROM modules WHERE id=?').get(oldId) as DbModuleRow | undefined
+      const newRow = this.db.prepare('SELECT * FROM modules WHERE id=?').get(newId) as DbModuleRow | undefined
+      const newDir = discoveredById.get(newId) ?? null
+      const hasOldOnDisk = this.installedDir ? (() => { try { lstatSync(join(this.installedDir!, oldId)); return true } catch { return false } })() : false
+
+      // Only migrate if the new module exists in modulesRoot or old link is broken / new row already exists.
+      const oldLinkBroken = this.installedDir && hasOldOnDisk && !existsSync(join(this.installedDir, oldId))
+      if (!newDir && !newRow && !oldLinkBroken) continue
+
+      if (oldRow && !newRow) {
+        this.db.prepare(`
+          INSERT INTO modules(id, enabled, config, source_id, install_kind, install_path, installed_version, sha256)
+          VALUES(?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(
+          newId,
+          oldRow.enabled,
+          oldRow.config,
+          oldRow.source_id ?? null,
+          oldRow.install_kind ?? 'local-link',
+          newDir ?? oldRow.install_path ?? null,
+          oldRow.installed_version ?? null,
+          oldRow.sha256 ?? null,
+        )
+        this.db.prepare('DELETE FROM modules WHERE id=?').run(oldId)
+        this.enabledSet.delete(oldId)
+        if (oldRow.enabled === 1) this.enabledSet.add(newId)
+      } else if (oldRow && newRow) {
+        if ((newRow.config === '{}' || !newRow.config) && oldRow.config && oldRow.config !== '{}') {
+          this.db.prepare('UPDATE modules SET config=? WHERE id=?').run(oldRow.config, newId)
+        }
+        this.db.prepare('DELETE FROM modules WHERE id=?').run(oldId)
+        this.enabledSet.delete(oldId)
+      }
+
+      if (this.installedDir && hasOldOnDisk) {
+        const oldDest = join(this.installedDir, oldId)
+        const newDest = join(this.installedDir, newId)
+        rmSync(oldDest, { recursive: true, force: true })
+        if (newDir && !existsSync(newDest)) {
+          try { symlinkSync(newDir, newDest, 'dir') } catch {}
+        }
+      }
     }
   }
 
@@ -227,10 +294,134 @@ export class ModuleManager {
     }
   }
 
+  private sha256File(filePath: string): { size: number, sha256: string, mtimeMs: number } | null {
+    if (!existsSync(filePath)) return null
+    try {
+      const st = statSync(filePath)
+      if (!st.isFile()) return null
+      const cached = this.shaCache.get(filePath)
+      if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
+        return { size: st.size, sha256: cached.sha256, mtimeMs: st.mtimeMs }
+      }
+      const sha256 = createHash('sha256').update(readFileSync(filePath)).digest('hex')
+      this.shaCache.set(filePath, { mtimeMs: st.mtimeMs, size: st.size, sha256 })
+      return { size: st.size, sha256, mtimeMs: st.mtimeMs }
+    } catch {
+      return null
+    }
+  }
+
+  private buildFileStates(id: string, item: ManagedModuleRecord): ModuleUiFileState[] {
+    const decls = item.manifest.ui?.files
+    if (!decls?.length) return []
+    const conf = this.getConfig(id)
+    const customFiles = (conf.__files && typeof conf.__files === 'object') ? conf.__files as Record<string, unknown> : {}
+    const customMeta = (conf.__filesMeta && typeof conf.__filesMeta === 'object') ? conf.__filesMeta as Record<string, { filename?: string, updatedAt?: string }> : {}
+    return decls.map(decl => {
+      const customRaw = customFiles[decl.key]
+      const customPath = typeof customRaw === 'string' && customRaw && existsSync(customRaw) ? customRaw : null
+      const defaultPath = resolve(item.dir, decl.defaultPath)
+      const activePath = customPath ?? defaultPath
+      const isCustom = Boolean(customPath)
+      const info = this.sha256File(activePath)
+      const meta = isCustom ? customMeta[decl.key] : undefined
+      return {
+        key: decl.key,
+        label: decl.label,
+        description: decl.description,
+        accept: decl.accept,
+        maxSizeMb: decl.maxSizeMb,
+        isCustom,
+        filename: meta?.filename || basename(activePath),
+        size: info?.size ?? null,
+        sha256: info?.sha256 ?? null,
+        updatedAt: meta?.updatedAt ?? (info ? new Date(info.mtimeMs).toISOString() : null),
+      }
+    })
+  }
+
+  resolveFile(id: string, key: string): { path: string, sha256: string, size: number, isCustom: boolean, filename: string } | null {
+    const item = this.modules.get(id)
+    if (!item || !this.enabledSet.has(id)) return null
+    const decl = item.manifest.ui?.files?.find(f => f.key === key)
+    if (!decl) return null
+    const conf = this.getConfig(id)
+    const customFiles = (conf.__files && typeof conf.__files === 'object') ? conf.__files as Record<string, unknown> : {}
+    const customMeta = (conf.__filesMeta && typeof conf.__filesMeta === 'object') ? conf.__filesMeta as Record<string, { filename?: string }> : {}
+    const customRaw = customFiles[key]
+    const customPath = typeof customRaw === 'string' && customRaw && existsSync(customRaw) ? customRaw : null
+    const defaultPath = resolve(item.dir, decl.defaultPath)
+    const activePath = customPath ?? defaultPath
+    const info = this.sha256File(activePath)
+    if (!info) return null
+    return {
+      path: activePath,
+      sha256: info.sha256,
+      size: info.size,
+      isCustom: Boolean(customPath),
+      filename: (customPath ? customMeta[key]?.filename : undefined) || basename(activePath),
+    }
+  }
+
+  uploadFile(id: string, key: string, filename: string, content: Buffer): ModuleUiFileState {
+    const item = this.modules.get(id)
+    if (!item) throw new Error(`没有找到模块：${id}`)
+    const decl = item.manifest.ui?.files?.find(f => f.key === key)
+    if (!decl) throw new Error(`模块 ${id} 未声明文件项：${key}`)
+    if (!content.length) throw new Error('上传的文件不能为空')
+    const maxBytes = (decl.maxSizeMb ?? 32) * 1024 * 1024
+    if (content.length > maxBytes) throw new Error(`文件超过大小限制（最大 ${decl.maxSizeMb ?? 32} MB）`)
+    const safeName = basename(filename.trim() || `${key}.bin`).replace(/[^A-Za-z0-9._-]/g, '_')
+    const ext = extname(safeName) || extname(decl.defaultPath) || '.bin'
+    if (decl.accept) {
+      const allowed = decl.accept.split(',').map(s => s.trim().toLowerCase()).filter(Boolean)
+      if (allowed.length && !allowed.includes(ext.toLowerCase())) {
+        throw new Error(`文件格式不支持：${ext}（允许 ${allowed.join(' / ')}）`)
+      }
+    }
+    const uploadsDir = join(item.dir, 'uploads')
+    mkdirSync(uploadsDir, { recursive: true })
+    const dest = join(uploadsDir, `${key}${ext}`)
+    const conf = this.getConfig(id)
+    const customFiles = (conf.__files && typeof conf.__files === 'object') ? { ...(conf.__files as Record<string, unknown>) } : {}
+    const customMeta = (conf.__filesMeta && typeof conf.__filesMeta === 'object') ? { ...(conf.__filesMeta as Record<string, unknown>) } : {}
+    const prevPath = customFiles[key]
+    if (typeof prevPath === 'string' && prevPath && prevPath !== dest && prevPath.startsWith(uploadsDir) && existsSync(prevPath)) {
+      try { rmSync(prevPath, { force: true }) } catch {}
+    }
+    writeFileSync(dest, content)
+    this.shaCache.delete(dest)
+    customFiles[key] = dest
+    customMeta[key] = { filename: safeName, updatedAt: new Date().toISOString() }
+    this.saveConfig(id, { ...conf, __files: customFiles, __filesMeta: customMeta })
+    return this.buildFileStates(id, item).find(f => f.key === key)!
+  }
+
+  restoreDefaultFile(id: string, key: string): ModuleUiFileState {
+    const item = this.modules.get(id)
+    if (!item) throw new Error(`没有找到模块：${id}`)
+    const decl = item.manifest.ui?.files?.find(f => f.key === key)
+    if (!decl) throw new Error(`模块 ${id} 未声明文件项：${key}`)
+    const conf = this.getConfig(id)
+    const customFiles = (conf.__files && typeof conf.__files === 'object') ? { ...(conf.__files as Record<string, unknown>) } : {}
+    const customMeta = (conf.__filesMeta && typeof conf.__filesMeta === 'object') ? { ...(conf.__filesMeta as Record<string, unknown>) } : {}
+    const prevPath = customFiles[key]
+    const uploadsDir = join(item.dir, 'uploads')
+    if (typeof prevPath === 'string' && prevPath && prevPath.startsWith(uploadsDir) && existsSync(prevPath)) {
+      try { rmSync(prevPath, { force: true }) } catch {}
+      this.shaCache.delete(prevPath)
+    }
+    delete customFiles[key]
+    delete customMeta[key]
+    this.saveConfig(id, { ...conf, __files: customFiles, __filesMeta: customMeta })
+    return this.buildFileStates(id, item).find(f => f.key === key)!
+  }
+
   private toInfo(id: string, item: ManagedModuleRecord): ModuleInfo {
     const enabled = this.enabledSet.has(id)
     const running = item.provider?.running ?? false
     const pid = item.provider?.pid ?? null
+    const files = this.buildFileStates(id, item)
     return {
       manifest: item.manifest,
       dir: item.installPath ?? item.dir,
@@ -243,6 +434,7 @@ export class ModuleManager {
       installKind: item.installKind,
       installedVersion: item.installedVersion ?? item.manifest.version,
       sha256: item.sha256,
+      ...(files.length ? { files } : {}),
     }
   }
 

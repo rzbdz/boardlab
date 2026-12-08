@@ -195,6 +195,37 @@ export interface TargetDetail extends TargetSummary {
   bindings: TargetBinding[]
 }
 
+export interface ModuleUiNavTab {
+  key: string
+  label: string
+  subtitle?: string
+  icon?: string
+  order?: number
+  when?: 'hasSlots' | 'always'
+}
+
+export interface ModuleUiFile {
+  key: string
+  label: string
+  description?: string
+  defaultPath: string
+  accept?: string
+  maxSizeMb?: number
+}
+
+export interface ModuleUiFileState {
+  key: string
+  label: string
+  description?: string
+  accept?: string
+  maxSizeMb?: number
+  isCustom: boolean
+  filename: string
+  size: number | null
+  sha256: string | null
+  updatedAt?: string | null
+}
+
 export interface ModuleManifest {
   id: string
   name: string
@@ -206,6 +237,9 @@ export interface ModuleManifest {
   ui?: {
     title: string
     description?: string
+    editMode?: boolean
+    navTabs?: ModuleUiNavTab[]
+    files?: ModuleUiFile[]
     fields?: Array<{
       key: string
       label: string
@@ -237,6 +271,7 @@ export interface ModuleInfo {
   installKind?: 'registry' | 'local-link' | 'local-copy' | 'legacy'
   installedVersion?: string | null
   sha256?: string | null
+  files?: ModuleUiFileState[]
 }
 
 export interface ModuleConfigState {
