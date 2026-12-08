@@ -1,5 +1,5 @@
 /** Browser access to boardd's loopback API. The page acts as the local user, so it never handles lease tokens. */
-import type { BoardDetail, HaDiscovery, HaSettings, LabSettings, LockResult, Scan, SendResult, Slot, State, Action, Lease } from '../shared/types.ts'
+import type { BoardDetail, HaDiscovery, HaSettings, LabSettings, LockResult, ModuleConfigState, ModuleInfo, Scan, SendResult, Slot, State, Action, Lease } from '../shared/types.ts'
 
 export class ApiError extends Error { constructor(readonly status: number, message: string) { super(message) } }
 
@@ -51,4 +51,10 @@ export const api = {
   testLab: (id: string) => call<LabSettings>('POST', '/api/labs/test', { id }),
   addLabBoard: (id: string, board: string) => call<LabSettings>('POST', '/api/labs/boards', { id, board }),
   removeLabBoard: (id: string, device: string) => call<LabSettings>('POST', '/api/labs/boards/remove', { id, device }),
+  modules: () => call<{ modules: ModuleInfo[] }>('GET', '/api/modules'),
+  module: (id: string) => call<ModuleInfo>('GET', `/api/module?id=${encodeURIComponent(id)}`),
+  toggleModule: (id: string, enabled?: boolean) => call<ModuleInfo>('POST', '/api/modules/toggle', { id, enabled }),
+  moduleConfig: (id: string) => call<ModuleConfigState>('GET', `/api/modules/config?id=${encodeURIComponent(id)}`),
+  saveModuleConfig: (id: string, config: Record<string, unknown>) => call<ModuleConfigState>('POST', '/api/modules/config', { id, config }),
+  runModuleAction: (id: string, action: string, params?: Record<string, unknown>) => call<unknown>('POST', '/api/modules/action', { id, action, params }),
 }

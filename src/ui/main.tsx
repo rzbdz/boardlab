@@ -1,35 +1,48 @@
-/** 开发板管理平台: board cards with locks and a FIFO queue, serial console, scan wizard, settings and history. */
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+/** BoardLab Web Workbench: boards, modules, scan wizard, settings, history and live serial console. */
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
-import type { Action, Board, Chip, LabSettings, Lease, Proposal, Scan, ScanRow, Slot, State } from '../shared/types.ts'
+import type { Action, Board, Chip, LabSettings, Lease, ModuleInfo, Proposal, Scan, ScanRow, Slot, State } from '../shared/types.ts'
 import { api, identity } from './api.ts'
+import {
+  IconArrowLeft, IconCpu, IconHistory, IconLock, IconModules, IconMoon, IconRadar,
+  IconRefresh, IconSettings, IconSliders, IconSun, IconTerminal, IconUnlock, IconX, IconZap,
+} from './icons.tsx'
 
-type Tab = 'boards' | 'scan' | 'settings' | 'history'
-const TABS: Array<[Tab, string]> = [['boards', '板子'], ['scan', '扫描'], ['settings', '设置'], ['history', '历史']]
+type Tab = 'boards' | 'modules' | 'scan' | 'settings' | 'history'
+type Theme = 'light' | 'dark'
+
+const THEME_KEY = 'boards.theme'
+
+const TABS: Array<{ key: Tab, label: string, subtitle: string, icon: ReactNode }> = [
+  { key: 'boards', label: '板子', subtitle: '查看实验台开发板、租约队列与实时串口控制台', icon: <IconCpu size={16} /> },
+  { key: 'modules', label: '模块', subtitle: '管理独立进程模块、启停状态与专属配置面板', icon: <IconModules size={16} /> },
+  { key: 'scan', label: '扫描', subtitle: '自动探测槽位上的串口、下载口与板卡型号', icon: <IconRadar size={16} /> },
+  { key: 'settings', label: '设置', subtitle: '管理远程实验室与内置固件', icon: <IconSettings size={16} /> },
+  { key: 'history', label: '历史', subtitle: '审计操作记录、租约流转与历史扫描结果', icon: <IconHistory size={16} /> },
+]
 
 const pad = (n: number) => String(n).padStart(2, '0')
-/** `10/29 09:40:05`, short enough to stay on one line. */
 function time(iso: string | null, withDate = true) {
   if (!iso) return '—'
   const d = new Date(iso)
   const clock = `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
   return withDate ? `${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${clock}` : clock
 }
-/** `/dev/serial/by-path/pci-…-usb-0:6.4.2:1.0-port0` → `USB 6.4.2`. */
 function shortLink(link: string) {
   const port = link.match(/-usb-\d+:([\d.]+):/)?.[1]
   return port ? `USB ${port}` : link.split('/').at(-1)!
 }
 const shortenLinks = (text: string) => text.replace(/\/dev\/serial\/by-path\/\S+/g, link => shortLink(link))
-/** `user:troy` → `troy`; other holder kinds keep their prefix so agents stay recognisable. */
 const who = (holder: string) => holder.startsWith('user:') ? holder.slice(5) : holder
 
 const ACTIONS: Record<string, string> = {
   lock: '拿锁', unlock: '放锁', queue: '排队', unqueue: '退出排队', steal: '抢锁', reset: '复位', fastboot: '进入 fastboot',
   send: '串口输入', stage: '加载镜像', boot: '内存启动', scan: '开始扫描', 'scan-end': '扫描结束',
   'scan-cancel': '取消扫描', 'proposal-apply': '应用建议', 'proposal-reject': '拒绝建议', 'ha-config': '配置 HA', 'ha-test': '验证 HA',
-  'slots-confirm': '确认槽位', 'slots-sync': '同步槽位', 'slot-save': '保存自定义槽位', 'slot-remove': '删除自定义槽位', image: '登记镜像', 'image-remove': '移除镜像', add: '登记板子', remove: '移除板子', edit: '编辑板子',
+  'slots-confirm': '确认槽位', 'slots-sync': '同步槽位', 'slot-save': '保存自定义槽位', 'slot-remove': '删除自定义槽位',
+  image: '登记镜像', 'image-remove': '移除镜像', add: '登记板子', remove: '移除板子', edit: '编辑板子',
   'lab-config': '配置实验室', 'lab-test': '验证实验室', 'lab-sync': '实验室板子变动', 'lab-add': '添加实验室板子', 'lab-remove': '去掉实验室板子',
+  'module-config': '配置模块', 'module-toggle': '切换模块', 'module-enable': '启用模块', 'module-disable': '禁用模块', 'module-action': '模块动作',
 }
 const MODE: Record<Board['mode'], string> = { unknown: '状态未知', normal: '已复位', resetting: '复位中', fastboot: 'fastboot 模式' }
 const KIND: Record<Proposal['kind'], string> = { 'new-board': '新板', 'replace-board': '换板', 'serial-moved': '串口', 'download-moved': '下载口', 'product-changed': '型号', 'slot-empty': '空槽位' }
@@ -44,10 +57,32 @@ type Prompt =
   | { kind: 'identity' }
   | { kind: 'confirm', title: string, body: string, action: string, danger?: boolean, run: () => Promise<unknown> }
 
-// ---------- small pieces ----------
+function useTheme(): [Theme, (next: Theme) => void] {
+  const [theme, setThemeState] = useState<Theme>(() => {
+    const current = document.documentElement.dataset.theme
+    return current === 'dark' ? 'dark' : 'light'
+  })
+  const setTheme = useCallback((next: Theme) => {
+    document.documentElement.dataset.theme = next
+    try { localStorage.setItem(THEME_KEY, next) } catch {}
+    setThemeState(next)
+  }, [])
+  return [theme, setTheme]
+}
+
+// ---------- shared primitives ----------
 
 function Pill({ tone, children }: { tone: 'ok' | 'warn' | 'mine' | 'err', children: ReactNode }) {
   return <span className={`pill pill-${tone}`}><i />{children}</span>
+}
+
+function Section(props: { title: string, extra?: ReactNode, children: ReactNode }) {
+  return (
+    <section className="panel">
+      <header className="panel-head"><h3>{props.title}</h3>{props.extra}</header>
+      {props.children}
+    </section>
+  )
 }
 
 function Dialog(props: { title: string, children: ReactNode, onClose: () => void, actions: ReactNode }) {
@@ -67,34 +102,19 @@ function Dialog(props: { title: string, children: ReactNode, onClose: () => void
   )
 }
 
-function Section(props: { title: string, extra?: ReactNode, children: ReactNode }) {
+function SegTabs<T extends string>(props: { items: Array<{ key: T, label: ReactNode }>, value: T, onChange: (key: T) => void, label: string }) {
   return (
-    <section className="panel">
-      <header className="panel-head"><h3>{props.title}</h3>{props.extra}</header>
-      {props.children}
-    </section>
-  )
-}
-
-/** Segmented tabs whose dark selection slides to the chosen item. */
-function Tabs<T extends string>(props: { items: Array<{ key: T, label: ReactNode }>, value: T, onChange: (key: T) => void, label: string, className?: string }) {
-  const root = useRef<HTMLDivElement>(null)
-  const [mark, setMark] = useState<{ left: number, width: number } | null>(null)
-  useLayoutEffect(() => {
-    const measure = () => {
-      const active = root.current?.querySelector<HTMLElement>('[aria-selected="true"]')
-      if (active) setMark({ left: active.offsetLeft, width: active.offsetWidth })
-    }
-    measure()
-    const observer = new ResizeObserver(measure)
-    observer.observe(root.current!)
-    return () => observer.disconnect()
-  }, [props.value, props.items.length])
-  return (
-    <div ref={root} className={`tabs ${props.className ?? ''}`} role="tablist" aria-label={props.label}>
-      {mark && <span className="tabs-mark" style={{ transform: `translateX(${mark.left}px)`, width: mark.width }} aria-hidden="true" />}
+    <div className="seg-tabs" role="tablist" aria-label={props.label}>
       {props.items.map(item => (
-        <button key={item.key} role="tab" aria-selected={props.value === item.key} className={props.value === item.key ? 'active' : ''} onClick={() => props.onChange(item.key)}>{item.label}</button>
+        <button
+          key={item.key}
+          role="tab"
+          aria-selected={props.value === item.key}
+          className={props.value === item.key ? 'active' : ''}
+          onClick={() => props.onChange(item.key)}
+        >
+          {item.label}
+        </button>
       ))}
     </div>
   )
@@ -103,20 +123,19 @@ function Tabs<T extends string>(props: { items: Array<{ key: T, label: ReactNode
 // ---------- boards ----------
 
 function ChipRow({ chip, many, lab }: { chip: Chip, many: boolean, lab: boolean }) {
-  // A lab board's ports are on the lab's side: the serial port its BMC reads, the download port on its jump host.
   const offline = lab ? '实验室那边的串口没有连上' : chip.alias ? '未绑定设备' : '没有登记串口'
   return (
     <li>
       {many && <b className="die">{chip.die}</b>}
       <span className="port">
         <span className={`dot ${chip.online ? 'dot-ok' : 'dot-off'}`} title={chip.online ? '串口在线' : offline} />
-        <span className="label">串口</span>
+        <span className="label-inline">串口</span>
         <code>{chip.serialPath ? (lab ? `BMC ${chip.serialPath}` : shortLink(chip.serialPath)) : '—'}</code>
-        {chip.alias && !chip.online && <em className="warn">未绑定设备</em>}
-        {chip.online && chip.gateError && <em className="warn" title={chip.gateError}>闸门未生效</em>}
+        {chip.alias && !chip.online && <em className="warn-text">未绑定设备</em>}
+        {chip.online && chip.gateError && <em className="warn-text" title={chip.gateError}>闸门未生效</em>}
       </span>
       <span className="port">
-        <span className="label">下载口</span>
+        <span className="label-inline">下载口</span>
         <code>{chip.downloadUsbPath ? `${lab ? '跳板机 ' : ''}${chip.downloadUsbPath}` : '—'}</code>
         {chip.usbId && <small>{chip.usbId}</small>}
       </span>
@@ -133,15 +152,43 @@ function BoardCard(props: { board: Board, state: State, busy: boolean, onPrompt:
   const next = board.waiters[0]
   const canReset = board.lab ? true : !!slot?.canReset
   const canFastboot = board.lab ? true : !!slot?.canFastboot
+
   return (
     <article className={`card ${mine ? 'card-mine' : ''}`} data-board={board.name}>
       <header className="card-head">
-        <div className="title">
-          <span className="slot-tag">{board.lab ? `实验室 ${board.lab.id} · ${board.lab.device}` : <>槽位 {board.slot ?? '—'}{slot?.label ? ` · ${slot.label}` : ''}</>}</span>
+        <div className="card-title-group">
+          <div>
+            <span className="slot-tag">
+              {board.lab ? `实验室 ${board.lab.id} · ${board.lab.device}` : <>槽位 {board.slot ?? '—'}{slot?.label ? ` · ${slot.label}` : ''}</>}
+            </span>
+          </div>
           <h3>{board.name}</h3>
-          <p className="sub">{board.product ?? '型号未知'}{board.soc ? ` · ${board.soc.toUpperCase()}` : ''} · {MODE[board.mode]}{board.lab?.online ? ` · 系统在线${board.lab.ip ? ` ${board.lab.ip}` : ''}` : ''}</p>
+          <p className="card-sub">
+            {board.product ?? '型号未知'}
+            {board.soc ? ` · ${board.soc.toUpperCase()}` : ''}
+            {' · '}{MODE[board.mode]}
+            {board.lab?.online ? ` · 系统在线${board.lab.ip ? ` ${board.lab.ip}` : ''}` : ''}
+          </p>
         </div>
-        {!board.lease ? <Pill tone="ok">空闲</Pill> : mine ? <Pill tone="mine">你在使用</Pill> : <Pill tone="warn">使用中</Pill>}
+        <div className="card-status-badges">
+          {!board.lease ? (
+            <Pill tone="ok">空闲</Pill>
+          ) : mine ? (
+            <Pill tone="mine">你在使用</Pill>
+          ) : (
+            <Pill tone="warn">使用中</Pill>
+          )}
+          {place >= 0 && (
+            <span className="pill pill-queue">
+              <time className="queue-clock">⏱</time> 排队第 {place + 1} 位
+            </span>
+          )}
+          {place < 0 && board.waiters.length > 0 && (
+            <span className="pill pill-queue-count">
+              {board.waiters.length} 人排队
+            </span>
+          )}
+        </div>
       </header>
 
       <ul className="chips">
@@ -151,32 +198,57 @@ function BoardCard(props: { board: Board, state: State, busy: boolean, onPrompt:
 
       {board.lease && (
         <div className="holder">
-          <div className="line"><span className="label">使用者</span><b>{who(board.lease.holder)}</b><span className="muted">自 {time(board.lease.startedAt)}</span></div>
+          <div className="line">
+            <span className="label-inline">使用者</span>
+            <b>{who(board.lease.holder)}</b>
+            <span className="muted">自 {time(board.lease.startedAt)}</span>
+          </div>
           <div className="purpose">{board.lease.purpose}</div>
         </div>
       )}
+
       {board.waiters.length > 0 && (
         <ol className="queue" aria-label="排队">
           {board.waiters.map((waiter, index) => (
             <li key={waiter.id} className={waiter.holder === state.you ? 'yours' : ''}>
-              <span className="pos">{index + 1}</span><b>{who(waiter.holder)}</b><span className="muted">{waiter.purpose}</span>
+              <span className="pos">{index + 1}</span>
+              <b>{who(waiter.holder)}</b>
+              <span className="muted">{waiter.purpose}</span>
             </li>
           ))}
         </ol>
       )}
 
-      <footer className="actions">
-        {!board.lease && <button className="primary" disabled={props.busy} onClick={() => props.onPrompt({ kind: 'lock', board })}>拿锁</button>}
-        {mine && <>
-          <button disabled={props.busy || !canReset} onClick={() => props.onPrompt({ kind: 'confirm', title: `复位 ${board.name}`, body: '板子会立即重启。', action: '复位', run: () => api.reset(board.name) })}>复位</button>
-          <button disabled={props.busy || !canFastboot} title={slot && !canFastboot ? '这个槽位只能复位' : undefined} onClick={() => props.onPrompt({ kind: 'confirm', title: `${board.name} 进入 fastboot`, body: '板子会重启进入 boot ROM 下载模式。', action: '进入 fastboot', run: () => api.fastboot(board.name) })}>fastboot</button>
-          <button disabled={props.busy} onClick={() => props.onRun(next ? `已放锁，交给 ${who(next.holder)}` : '已放锁', () => api.unlock(board.name))}>{next ? `放锁并交给 ${who(next.holder)}` : '放锁'}</button>
-        </>}
-        {board.lease && !mine && (place >= 0
-          ? <button disabled={props.busy} onClick={() => props.onRun('已退出排队', () => api.unqueue(board.name))}>退出排队 · 第 {place + 1} 位</button>
-          : <button className="primary" disabled={props.busy} onClick={() => props.onPrompt({ kind: 'queue', board })}>排队</button>)}
-        <button disabled={!online} title={online ? undefined : '没有在线的串口'} onClick={() => props.onConsole(board)}>控制台</button>
-        {board.lease && !mine && <button className="link danger push" disabled={props.busy} onClick={() => props.onPrompt({ kind: 'steal', board })}>抢锁</button>}
+      <footer className="actions card-foot">
+        {!board.lease && (
+          <button className="primary" disabled={props.busy} onClick={() => props.onPrompt({ kind: 'lock', board })}>
+            <IconLock size={14} /> 拿锁
+          </button>
+        )}
+        {mine && (
+          <>
+            <button disabled={props.busy || !canReset} title={!canReset && slot?.kind === 'ha' ? 'Home Assistant 模块已禁用或未配置复位实体' : undefined} onClick={() => props.onPrompt({ kind: 'confirm', title: `复位 ${board.name}`, body: '板子会立即重启。', action: '复位', run: () => api.reset(board.name) })}>
+              <IconRefresh size={14} /> 复位
+            </button>
+            <button disabled={props.busy || !canFastboot} title={!canFastboot ? (slot?.kind === 'ha' ? 'Home Assistant 模块已禁用或没有 fastboot 实体' : slot ? '这个槽位只能复位' : undefined) : undefined} onClick={() => props.onPrompt({ kind: 'confirm', title: `${board.name} 进入 fastboot`, body: '板子会重启进入 boot ROM 下载模式。', action: '进入 fastboot', run: () => api.fastboot(board.name) })}>
+              <IconZap size={14} /> fastboot
+            </button>
+            <button disabled={props.busy} onClick={() => props.onRun(next ? `已放锁，交给 ${who(next.holder)}` : '已放锁', () => api.unlock(board.name))}>
+              <IconUnlock size={14} /> {next ? `放锁给 ${who(next.holder)}` : '放锁'}
+            </button>
+          </>
+        )}
+        {board.lease && !mine && (
+          place >= 0
+            ? <button disabled={props.busy} onClick={() => props.onRun('已退出排队', () => api.unqueue(board.name))}>退出排队 · 第 {place + 1} 位</button>
+            : <button className="primary" disabled={props.busy} onClick={() => props.onPrompt({ kind: 'queue', board })}>排队</button>
+        )}
+        <button disabled={!online} title={online ? undefined : '没有在线的串口'} onClick={() => props.onConsole(board)}>
+          <IconTerminal size={14} /> 控制台
+        </button>
+        {board.lease && !mine && (
+          <button className="link danger push" disabled={props.busy} onClick={() => props.onPrompt({ kind: 'steal', board })}>抢锁</button>
+        )}
       </footer>
     </article>
   )
@@ -189,6 +261,7 @@ function Console({ board, state, onClose, onError }: { board: Board, state: Stat
   const [status, setStatus] = useState<'connecting' | 'live' | 'closed' | 'retry'>('connecting')
   const output = useRef<HTMLPreElement>(null)
   const mine = board.lease?.holder === state.you
+
   useEffect(() => {
     const pre = output.current!
     pre.textContent = ''
@@ -205,7 +278,7 @@ function Console({ board, state, onClose, onError }: { board: Board, state: Stat
     source.onerror = () => setStatus('retry')
     return () => source.close()
   }, [board.name, die])
-  // The input clears at once and lines go out in the order typed; the console stream shows the board's answer.
+
   const sending = useRef(Promise.resolve())
   const submit = () => {
     const line = text
@@ -215,25 +288,35 @@ function Console({ board, state, onClose, onError }: { board: Board, state: Stat
       setText(current => current || line)
     })
   }
+
   const label = { connecting: '连接中…', live: '实时', closed: '串口已关闭', retry: '连接中断，重试中…' }[status]
   return (
     <aside className="console" aria-label="串口控制台">
       <header>
         <div className="title">
+          <IconTerminal size={15} />
           <h3>{board.name}</h3>
-          <span className="muted" data-testid="console-status"><span className={`dot ${status === 'live' ? 'dot-ok' : 'dot-off'}`} />{label}{mine ? '' : ' · 只读'}</span>
+          <span className="muted" data-testid="console-status" style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
+            <span className={`dot ${status === 'live' ? 'dot-ok' : 'dot-off'}`} />
+            {label}{mine ? '' : ' · 只读'}
+          </span>
         </div>
         {dies.length > 1 && (
           <select value={die} onChange={event => setDie(event.target.value)} aria-label="芯片">
             {dies.map(chip => <option key={chip.die} value={chip.die}>{chip.die}</option>)}
           </select>
         )}
-        <button className="icon" onClick={onClose} aria-label="关闭控制台">×</button>
+        <button className="icon-btn" onClick={onClose} aria-label="关闭控制台"><IconX size={16} /></button>
       </header>
       <pre ref={output} className="terminal" data-testid="console-output" />
       <form onSubmit={event => { event.preventDefault(); submit() }}>
-        <input value={text} onChange={event => setText(event.target.value)} disabled={!mine}
-          placeholder={mine ? '输入命令，回车发送' : '拿到锁后才能输入'} aria-label="串口输入" />
+        <input
+          value={text}
+          onChange={event => setText(event.target.value)}
+          disabled={!mine}
+          placeholder={mine ? '输入命令，回车发送…' : '拿到锁后才能输入'}
+          aria-label="串口输入"
+        />
         <button className="primary" disabled={!mine}>发送</button>
       </form>
     </aside>
@@ -245,55 +328,332 @@ function BoardsTab(props: { state: State, busy: boolean, onPrompt: (prompt: Prom
   const [view, setView] = useState<string>('boards')
   const boards = state.boards.filter(board => !board.lab).sort((a, b) => (a.slot ?? Infinity) - (b.slot ?? Infinity))
   const labs = state.labs.filter(lab => lab.enabled || state.boards.some(board => board.lab?.id === lab.id))
-  const shown = view.startsWith('lab:') ? state.boards.filter(board => board.lab?.id === view.slice(4)) : boards
   const empty = state.slots.filter(slot => !state.boards.some(board => board.slot === slot.slot))
+  const tabItems = [
+    { key: 'boards', label: <>本地槽位<span className="num">{boards.length}</span></> },
+    ...labs.map(lab => ({ key: `lab:${lab.id}`, label: <>实验室 {lab.id}<span className="num">{state.boards.filter(board => board.lab?.id === lab.id).length}</span></> })),
+    ...(empty.length > 0 ? [{ key: 'empty', label: <>空槽位<span className="num">{empty.length}</span></> }] : []),
+  ]
+  const activeView = tabItems.some(item => item.key === view) ? view : 'boards'
+  const shown = activeView.startsWith('lab:') ? state.boards.filter(board => board.lab?.id === activeView.slice(4)) : boards
   const using = state.boards.filter(board => board.lease?.holder === state.you).length
   const queued = state.boards.filter(board => board.waiters.some(waiter => waiter.holder === state.you)).length
+  const free = state.boards.filter(board => !board.lease).length
+
   if (!state.slots.length && !state.boards.length) {
     return (
       <div className="blank">
-        <p>还没有槽位和板子。</p>
-        <p className="muted">先到「设置」填写 Home Assistant（槽位会自动读出），或者添加用脚本控制的自定义槽位，再到「扫描」发现板子。</p>
-        <button className="primary" onClick={() => props.onTab('settings')}>去设置</button>
+        <p><strong>还没有槽位和板子</strong></p>
+        <p className="muted">先到「模块」启用并配置 Home Assistant 或自定义槽位，再到「扫描」发现板子。</p>
+        <button className="primary" onClick={() => props.onTab('modules')}>去模块</button>
       </div>
     )
   }
+
   return (
     <>
       <div className="toolbar">
-        <Tabs label="槽位" value={view} onChange={setView} items={[
-          { key: 'boards', label: <>有效槽位<span className="num">{boards.length}</span></> },
-          ...labs.map(lab => ({ key: `lab:${lab.id}`, label: <>实验室 {lab.id}<span className="num">{state.boards.filter(board => board.lab?.id === lab.id).length}</span></> })),
-          { key: 'empty', label: <>空槽位<span className="num">{empty.length}</span></> },
-        ]} />
-        <div className="summary">
-          <span><b>{using}</b> 块你在使用</span>
-          <span><b>{queued}</b> 块你在排队</span>
-          {state.proposals.length > 0 && <button className="link" onClick={() => props.onTab('scan')}>{state.proposals.length} 条扫描建议待确认</button>}
+        <SegTabs label="槽位" value={activeView} onChange={setView} items={tabItems} />
+        <div className="metrics-strip">
+          <span className="metric-chip"><b>{free}</b> 空闲</span>
+          <span className="metric-chip"><b>{using}</b> 你在使用</span>
+          <span className="metric-chip"><b>{queued}</b> 排队中</span>
+          {state.proposals.length > 0 && (
+            <button className="link" onClick={() => props.onTab('scan')}>{state.proposals.length} 条扫描建议待确认</button>
+          )}
         </div>
       </div>
-      <div className="view" key={view}>
-        {view !== 'empty' && (shown.length
-          ? <div className="grid">{shown.map(board => <BoardCard key={board.name} board={board} state={state} busy={props.busy} onPrompt={props.onPrompt} onRun={props.onRun} onConsole={board => props.onConsole(board.name)} />)}</div>
-          : view === 'boards'
-            ? <div className="blank"><p>还没有发现板子。</p><button className="primary" onClick={() => props.onTab('scan')}>去扫描</button></div>
-            : <div className="blank"><p>这个实验室还没有列出板子。</p><button className="primary" onClick={() => props.onTab('settings')}>去设置</button></div>)}
-        {view === 'empty' && (empty.length
+
+      <div className="view" key={activeView}>
+        {activeView !== 'empty' && (shown.length
+          ? <div className="grid">{shown.map(board => <BoardCard key={board.name} board={board} state={state} busy={props.busy} onPrompt={props.onPrompt} onRun={props.onRun} onConsole={b => props.onConsole(b.name)} />)}</div>
+          : activeView === 'boards'
+            ? <div className="blank"><p>还没有发现本地板子。</p><button className="primary" onClick={() => props.onTab('scan')}>去扫描</button></div>
+            : <div className="blank"><p>这个实验室里还没有板子。</p><button className="primary" onClick={() => props.onTab('settings')}>去设置</button></div>)}
+        {activeView === 'empty' && (empty.length
           ? (
             <ul className="empty-list">
               {empty.map(slot => (
                 <li key={slot.slot}>
                   <span className="slot-tag">槽位 {slot.slot}</span>
                   {slot.kind === 'script' && <span className="tag">{slot.label ?? '自定义'}{slot.canFastboot ? '' : ' · 只能复位'}</span>}
-                  <span className="grow muted">扫描没有在这个槽位发现板子</span>
+                  <span className="grow muted">当前槽位未检测到板子</span>
                 </li>
               ))}
-              <li className="empty-foot"><span className="muted grow">接上板子后重新扫描即可登记。</span><button onClick={() => props.onTab('scan')}>去扫描</button></li>
+              <li className="empty-foot">
+                <span className="muted grow">接上板子后重新扫描即可登记。</span>
+                <button onClick={() => props.onTab('scan')}>去扫描</button>
+              </li>
             </ul>
           )
-          : <div className="blank"><p>所有槽位都有板子。</p></div>)}
+          : <div className="blank"><p>所有槽位均已安装板子。</p></div>)}
       </div>
     </>
+  )
+}
+
+// ---------- modules ----------
+
+function ModulesTab(props: { state: State, onPrompt: (prompt: Prompt) => void, onRun: Run, onError: (text: string) => void }) {
+  const [modules, setModules] = useState<ModuleInfo[]>([])
+  const [loading, setLoading] = useState(true)
+  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [categoryFilter, setCategoryFilter] = useState<string>('all')
+
+  const load = useCallback(async () => {
+    try {
+      const res = await api.modules()
+      setModules(res.modules)
+    } catch (e) {
+      props.onError((e as Error).message)
+    } finally {
+      setLoading(false)
+    }
+  }, [props])
+
+  useEffect(() => { void load() }, [load])
+
+  const categories = ['all', ...new Set(modules.map(m => m.manifest.category))]
+  const filtered = categoryFilter === 'all' ? modules : modules.filter(m => m.manifest.category === categoryFilter)
+  const selected = modules.find(m => m.manifest.id === selectedId)
+  const activeCount = modules.filter(m => m.enabled && m.running).length
+
+  if (selected) {
+    return (
+      <ModuleDetailView
+        module={selected}
+        state={props.state}
+        onPrompt={props.onPrompt}
+        onBack={() => { setSelectedId(null); void load() }}
+        onRun={props.onRun}
+        onError={props.onError}
+      />
+    )
+  }
+
+  return (
+    <div className="stack">
+      <div className="toolbar">
+        <SegTabs
+          label="模块分类"
+          value={categoryFilter}
+          onChange={setCategoryFilter}
+          items={categories.map(c => ({
+            key: c,
+            label: <>{c === 'all' ? '全部' : c}<span className="num">{c === 'all' ? modules.length : modules.filter(m => m.manifest.category === c).length}</span></>,
+          }))}
+        />
+        <div className="actions">
+          <span className="metric-chip"><b>{activeCount}/{modules.length}</b> 运行中</span>
+          <button onClick={() => void load()}><IconRefresh size={14} /> 刷新</button>
+        </div>
+      </div>
+
+      {loading ? <p className="muted">加载模块中…</p> : !filtered.length ? (
+        <div className="blank">
+          <p>当前分类下没有已加载的模块。</p>
+          <p className="muted">模块仓库位于 <code>~/repo/boardlab-modules</code>，按分类目录摆放并包含 <code>manifest.json</code> 即可自动发现。</p>
+        </div>
+      ) : (
+        <div className="grid">
+          {filtered.map(mod => {
+            const m = mod.manifest
+            return (
+              <article key={m.id} className="card module-card">
+                <header className="card-head">
+                  <div className="card-title-group">
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <span className="kind-badge">{m.category}</span>
+                      <span className="slot-tag">v{m.version}</span>
+                    </div>
+                    <h3 className="module-card-title" onClick={() => setSelectedId(m.id)}>{m.name}</h3>
+                    <p className="card-sub mono">{m.id}</p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={mod.enabled}
+                    aria-label={mod.enabled ? `关闭 ${m.name}` : `开启 ${m.name}`}
+                    className={`toggle-switch ${mod.enabled ? 'on' : ''}`}
+                    onClick={() => props.onRun(mod.enabled ? '已关闭模块' : '已开启模块', async () => {
+                      await api.toggleModule(m.id, !mod.enabled)
+                      await load()
+                    })}
+                  />
+                </header>
+
+                <p className="module-desc">{m.description || '无模块描述。'}</p>
+
+                <div className="contracts-row">
+                  <span className="label-inline">契约</span>
+                  {m.contracts.length
+                    ? m.contracts.map(c => <span key={c} className="tag">{c}</span>)
+                    : <span className="muted">无</span>}
+                </div>
+
+                <footer className="actions card-foot">
+                  <Pill tone={!mod.enabled ? 'warn' : mod.running ? 'ok' : 'err'}>
+                    {!mod.enabled ? '已关闭' : mod.running ? '运行中' : '启动中'}
+                  </Pill>
+                  {mod.pid && <span className="muted mono" style={{ fontSize: 12 }}>PID {mod.pid}</span>}
+                  <button className="push" onClick={() => setSelectedId(m.id)}>
+                    <IconSliders size={14} /> 设置
+                  </button>
+                </footer>
+              </article>
+            )
+          })}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function ModuleDetailView(props: {
+  module: ModuleInfo
+  state: State
+  onPrompt: (prompt: Prompt) => void
+  onBack: () => void
+  onRun: Run
+  onError: (text: string) => void
+}) {
+  const m = props.module.manifest
+  const [config, setConfig] = useState<Record<string, unknown>>({})
+  const [loading, setLoading] = useState(true)
+  const [actionOutput, setActionOutput] = useState<string | null>(null)
+
+  useEffect(() => {
+    let mounted = true
+    api.moduleConfig(m.id)
+      .then(res => { if (mounted) setConfig(res.config) })
+      .catch(e => props.onError((e as Error).message))
+      .finally(() => { if (mounted) setLoading(false) })
+    return () => { mounted = false }
+  }, [m.id, props])
+
+  const fields = m.ui?.fields ?? []
+  const actions = m.ui?.actions ?? []
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault()
+    await props.onRun('已保存模块配置', async () => {
+      await api.saveModuleConfig(m.id, config)
+    })
+  }
+
+  const handleAction = async (actionId: string, label: string) => {
+    setActionOutput(null)
+    await props.onRun(`${label}完成`, async () => {
+      const res = await api.runModuleAction(m.id, actionId)
+      setActionOutput(JSON.stringify(res, null, 2))
+    })
+  }
+
+  return (
+    <div className="stack narrow">
+      <div className="module-detail-bar">
+        <button onClick={props.onBack}><IconArrowLeft size={14} /> 返回模块</button>
+        <span className="kind-badge">{m.category}</span>
+        <h2>{m.name}</h2>
+        <Pill tone={!props.module.enabled ? 'warn' : props.module.running ? 'ok' : 'err'}>
+          {!props.module.enabled ? '已关闭' : props.module.running ? '运行中' : '未就绪'}
+        </Pill>
+        <div className="actions" style={{ marginLeft: 'auto' }}>
+          <button
+            className={props.module.enabled ? 'danger' : 'primary'}
+            onClick={() => props.onRun(props.module.enabled ? '已关闭模块' : '已开启模块', async () => {
+              await api.toggleModule(m.id, !props.module.enabled)
+              props.onBack()
+            })}
+          >
+            {props.module.enabled ? '关闭模块' : '开启模块'}
+          </button>
+        </div>
+      </div>
+
+      {m.id === 'power-custom-slots' ? (
+        props.module.enabled
+          ? <ScriptSlots state={props.state} onPrompt={props.onPrompt} onRun={props.onRun} />
+          : <Section title={m.ui?.title || '自定义槽位'}><p className="muted">模块已关闭，启用后可管理自定义槽位并恢复对应槽位与板子显示。</p></Section>
+      ) : (
+        <Section title={m.ui?.title || '模块设置'}>
+          {m.ui?.description && <p className="muted" style={{ marginBottom: 14 }}>{m.ui.description}</p>}
+          {loading ? <p className="muted">加载配置中…</p> : (
+            <form className="form-grid" onSubmit={handleSave}>
+              {fields.map(f => (
+                <label key={f.key} className={f.type === 'text' ? 'span' : ''}>
+                  <span>{f.label}</span>
+                  {f.description && <small>{f.description}</small>}
+                  {f.type === 'password' ? (
+                    <input
+                      type="password"
+                      value={String(config[f.key] ?? '')}
+                      onChange={e => setConfig({ ...config, [f.key]: e.target.value })}
+                      placeholder={f.placeholder}
+                      autoComplete="off"
+                    />
+                  ) : f.type === 'boolean' ? (
+                    <input
+                      type="checkbox"
+                      checked={Boolean(config[f.key])}
+                      onChange={e => setConfig({ ...config, [f.key]: e.target.checked })}
+                    />
+                  ) : f.type === 'text' ? (
+                    <textarea
+                      rows={4}
+                      value={String(config[f.key] ?? '')}
+                      onChange={e => setConfig({ ...config, [f.key]: e.target.value })}
+                      placeholder={f.placeholder}
+                    />
+                  ) : (
+                    <input
+                      type={f.type === 'number' ? 'number' : 'text'}
+                      value={String(config[f.key] ?? '')}
+                      onChange={e => setConfig({ ...config, [f.key]: f.type === 'number' ? Number(e.target.value) : e.target.value })}
+                      placeholder={f.placeholder}
+                      required={f.required}
+                    />
+                  )}
+                </label>
+              ))}
+
+              <div className="actions span" style={{ paddingTop: 6 }}>
+                <button className="primary">保存配置</button>
+                {actions.map(a => (
+                  <button
+                    key={a.id}
+                    type="button"
+                    className={a.danger ? 'danger' : ''}
+                    onClick={() => handleAction(a.id, a.label)}
+                  >
+                    {a.label}
+                  </button>
+                ))}
+              </div>
+            </form>
+          )}
+
+          {actionOutput && (
+            <div style={{ marginTop: 16 }}>
+              <span className="label-inline">动作执行返回</span>
+              <pre>{actionOutput}</pre>
+            </div>
+          )}
+        </Section>
+      )}
+
+      <Section title="模块元数据">
+        <dl className="meta-grid">
+          <dt>模块 ID</dt><dd><code>{m.id}</code></dd>
+          <dt>版本</dt><dd><code>v{m.version}</code></dd>
+          <dt>进程 PID</dt><dd><code>{props.module.pid ?? '未运行'}</code></dd>
+          <dt>入口命令</dt><dd><code>{m.entry}</code></dd>
+          <dt>所在目录</dt><dd><code>{props.module.dir}</code></dd>
+          <dt>提供契约</dt>
+          <dd className="contracts-row">{m.contracts.map(c => <span key={c} className="tag">{c}</span>)}</dd>
+        </dl>
+      </Section>
+    </div>
   )
 }
 
@@ -312,9 +672,9 @@ function ScanResult({ rows }: { rows: ScanRow[] }) {
           </div>
           {row.chips.map(chip => (
             <div key={chip.die} className="result-chip">
-              <span className="die">{chip.die}{chip.pending ? '（待确认）' : ''}</span>
-              <span><span className="label">串口</span><code>{chip.serialPath ? shortLink(chip.serialPath) : '—'}</code></span>
-              <span><span className="label">下载口</span><code>{chip.downloadUsbPath ?? '—'}</code>{chip.usbId && <small>{chip.usbId}</small>}</span>
+              <span className="mono">{chip.die}{chip.pending ? '（待确认）' : ''}</span>
+              <span><span className="label-inline">串口 </span><code>{chip.serialPath ? shortLink(chip.serialPath) : '—'}</code></span>
+              <span><span className="label-inline">下载口 </span><code>{chip.downloadUsbPath ?? '—'}</code>{chip.usbId && <small> {chip.usbId}</small>}</span>
             </div>
           ))}
           {row.flags.map((flag, index) => <p key={index} className="flag">{flag}</p>)}
@@ -328,38 +688,44 @@ function ScanTab(props: { state: State, onPrompt: (prompt: Prompt) => void, onRu
   const { state } = props
   const [selected, setSelected] = useState<number[]>(() => state.slots.map(slot => slot.slot))
   const [evidence, setEvidence] = useState<Array<{ slot: number | null, label: string, body: string }> | null>(null)
+  const availableSlots = state.slots.map(slot => slot.slot)
+  const activeSelected = selected.filter(slot => availableSlots.includes(slot))
   const scan = state.scan
   const running = scan?.status === 'running'
   const boardIn = (slot: number) => state.boards.find(board => board.slot === slot)
-  // boardd refuses a scan while any board is held, whoever holds it and whichever slot it is in.
   const blocked = state.boards.filter(board => !!board.lease)
-  const toggle = (slot: number) => setSelected(selected.includes(slot) ? selected.filter(item => item !== slot) : [...selected, slot].sort())
+  const toggle = (slot: number) => setSelected(activeSelected.includes(slot) ? activeSelected.filter(item => item !== slot) : [...activeSelected, slot].sort((a, b) => a - b))
   const minor = state.firmware.find(item => item.soc === 'k3' && item.purpose === 'minor-board-info')
   useEffect(() => setEvidence(null), [scan?.id])
+
   return (
     <div className="columns">
       <div className="stack">
         <Section title="一键扫描">
-          <p className="muted">逐个槽位按 fastboot，记录响应的串口和新出现的下载口；K3 板子往内存加载 minor-board-info 读型号，最后复位恢复正常启动。只能复位的槽位改按复位，靠启动输出认串口，读不到型号，应用建议时要填板名。扫描前会停掉所有 serial-mux 守护进程重新监听。不烧录、不擦除、不改板上配置。</p>
+          <p className="muted">逐个槽位按 fastboot，记录响应的串口和新出现的下载口；K3 板子往内存加载 minor-board-info 读型号，最后复位恢复正常启动。只能复位的槽位改按复位，靠启动输出认串口。不烧录、不擦除、不改板上配置。</p>
           <fieldset className="toggles" disabled={running} aria-label="扫描范围">
             {state.slots.map(slot => (
-              <label key={slot.slot} className={selected.includes(slot.slot) ? 'on' : ''}>
-                <input type="checkbox" checked={selected.includes(slot.slot)} onChange={() => toggle(slot.slot)} />
+              <label key={slot.slot} className={activeSelected.includes(slot.slot) ? 'on' : ''}>
+                <input type="checkbox" checked={activeSelected.includes(slot.slot)} onChange={() => toggle(slot.slot)} />
                 <span>槽位 {slot.slot}</span>
                 <small>{boardIn(slot.slot)?.name ?? '空'}{slot.canFastboot ? '' : ' · 只能复位'}</small>
               </label>
             ))}
           </fieldset>
-          {!state.slots.length && <p className="warn">还没有槽位：请先在「设置」里填写 Home Assistant（槽位会自动读出），或添加自定义槽位。</p>}
-          {!minor && <p className="warn">boardd 没有自带 K3 的 minor-board-info 固件，只能对应串口和下载口，读不到型号。</p>}
-          {blocked.length > 0 && <p className="warn">{blocked.map(board => board.lease!.holder === state.you ? `${board.name} 被你拿着锁` : `${board.name} 正被 ${who(board.lease!.holder)} 使用`).join('；')}。有板子被拿着锁时不能扫描，先放锁或等别人用完。</p>}
+          {!state.slots.length && <p className="warn-text">还没有槽位：请先在「模块」里启用并配置 Home Assistant 或自定义槽位。</p>}
+          {!minor && <p className="warn-text">boardd 没有自带 K3 的 minor-board-info 固件，只能对应串口和下载口，读不到型号。</p>}
+          {blocked.length > 0 && (
+            <p className="warn-text" style={{ marginBottom: 12 }}>
+              {blocked.map(board => board.lease!.holder === state.you ? `${board.name} 被你拿着锁` : `${board.name} 正被 ${who(board.lease!.holder)} 使用`).join('；')}。有板子被拿着锁时不能扫描，先放锁或等别人用完。
+            </p>
+          )}
           <div className="actions">
             {running
               ? <button className="danger" onClick={() => props.onRun('已请求取消', () => api.cancelScan(scan!.id))}>取消扫描</button>
-              : <button className="primary" disabled={!selected.length || blocked.length > 0} onClick={() => props.onPrompt({
+              : <button className="primary" disabled={!activeSelected.length || blocked.length > 0} onClick={() => props.onPrompt({
                   kind: 'confirm', title: '开始扫描', action: '开始扫描',
-                  body: `将锁住槽位 ${selected.join('、')}，停掉所有 serial-mux 守护进程，逐个切换到 fastboot、加载诊断镜像，结束后复位；只能复位的槽位会被复位两次。扫描期间别人不能使用这些板子。`,
-                  run: () => api.scan(selected),
+                  body: `将锁住槽位 ${activeSelected.join('、')}，停掉所有 serial-mux 守护进程，逐个切换到 fastboot、加载诊断镜像，结束后复位；只能复位的槽位会被复位两次。扫描期间别人不能使用这些板子。`,
+                  run: () => api.scan(activeSelected),
                 })}>开始扫描</button>}
           </div>
         </Section>
@@ -368,7 +734,7 @@ function ScanTab(props: { state: State, onPrompt: (prompt: Prompt) => void, onRu
       <div className="stack">
         {scan ? (
           <Section title={`扫描 · ${time(scan.startedAt)}`} extra={<Pill tone={scan.status === 'done' ? 'ok' : scan.status === 'running' ? 'mine' : 'err'}>{STATUS[scan.status]}</Pill>}>
-            {scan.message && <p className="warn">{scan.message}</p>}
+            {scan.message && <p className="warn-text" style={{ marginBottom: 10 }}>{scan.message}</p>}
             <ol className="steps" aria-live="polite">
               {scan.steps.map(step => (
                 <li key={step.seq}>
@@ -379,10 +745,19 @@ function ScanTab(props: { state: State, onPrompt: (prompt: Prompt) => void, onRu
               ))}
             </ol>
             <ScanResult rows={scan.result} />
-            {!running && !evidence && <button className="link" onClick={async () => setEvidence(await api.evidence(scan.id))}>查看原始证据</button>}
+            {!running && !evidence && (
+              <div style={{ marginTop: 12 }}>
+                <button className="link" onClick={async () => setEvidence(await api.evidence(scan.id))}>查看原始证据</button>
+              </div>
+            )}
             {evidence && (
               <div className="evidence">
-                {evidence.map((item, index) => <details key={index}><summary>{item.slot !== null ? `槽位 ${item.slot} · ` : ''}{shortenLinks(item.label)}</summary><pre>{item.body || '（空）'}</pre></details>)}
+                {evidence.map((item, index) => (
+                  <details key={index}>
+                    <summary>{item.slot !== null ? `槽位 ${item.slot} · ` : ''}{shortenLinks(item.label)}</summary>
+                    <pre>{item.body || '（空）'}</pre>
+                  </details>
+                ))}
               </div>
             )}
           </Section>
@@ -392,7 +767,6 @@ function ScanTab(props: { state: State, onPrompt: (prompt: Prompt) => void, onRu
   )
 }
 
-/** A new board on a slot that can only reset has no product to be named after, so the person names it. */
 const needsName = (item: Proposal) => item.kind === 'new-board' && !item.change.name
 
 function ProposalList({ proposals, onRun }: { proposals: Proposal[], onRun: Run }) {
@@ -410,7 +784,7 @@ function ProposalList({ proposals, onRun }: { proposals: Proposal[], onRun: Run 
       <ul className="proposals">
         {proposals.map(item => (
           <li key={item.id}>
-            <span className="kind">{KIND[item.kind]}</span>
+            <span className="kind-badge">{KIND[item.kind]}</span>
             <span className="grow">{shortenLinks(item.summary)}</span>
             {needsName(item) && (
               <input className="board-name" value={names[item.id] ?? ''} onChange={event => setNames({ ...names, [item.id]: event.target.value })}
@@ -432,46 +806,30 @@ function ProposalList({ proposals, onRun }: { proposals: Proposal[], onRun: Run 
 
 function SettingsTab(props: { state: State, onPrompt: (prompt: Prompt) => void, onRun: Run, onError: (text: string) => void }) {
   const { state } = props
-  const [url, setUrl] = useState(state.ha.url ?? '')
-  const [token, setToken] = useState('')
   return (
     <div className="stack narrow">
-      <Section title="Home Assistant" extra={state.ha.verifiedAt && <Pill tone={state.ha.verifyOk ? 'ok' : 'err'}>{state.ha.verifyOk ? '连接正常' : '连接失败'}</Pill>}>
-        <form className="form-grid" onSubmit={event => { event.preventDefault(); void props.onRun('已保存', async () => { await api.configureHa(url, token); setToken('') }) }}>
-          <label>地址<input value={url} onChange={event => setUrl(event.target.value)} placeholder="http://homeassistant.local:8123" required /></label>
-          <label>长期访问令牌
-            <input type="password" value={token} onChange={event => setToken(event.target.value)} autoComplete="off"
-              placeholder={state.ha.hasToken ? '已保存（不显示，留空则不修改）' : '粘贴令牌'} />
-          </label>
-          <div className="actions span">
-            <button className="primary">保存并验证</button>
-            <button type="button" disabled={!state.ha.hasToken} onClick={() => props.onRun('验证完成', () => api.testHa())}>重新验证</button>
-            {state.ha.verifiedAt && <span className={state.ha.verifyOk ? 'muted' : 'warn'} data-testid="ha-status">{state.ha.verifyOk ? '连接正常' : '连接失败'}：{state.ha.verifyMessage} · {time(state.ha.verifiedAt)}{state.ha.verifyOk ? ` · 控制器 ${state.slots.filter(slot => slot.kind === 'ha').length} 个槽位` : ''}</span>}
-          </div>
-        </form>
-      </Section>
-
       {state.labs.map(lab => <LabSection key={lab.id} lab={lab} boards={state.boards} onRun={props.onRun} />)}
 
-      <ScriptSlots state={state} onPrompt={props.onPrompt} onRun={props.onRun} />
-
       <Section title="自带固件">
-        <p className="muted">boardd 只加载仓库 <code>firmware/</code> 里 <code>firmware.json</code> 列出、且 sha256 仍然一致的固件；要换就改那里再提交。扫描固定用 minor-board-info，只改内核时 <code>boards boot</code> 用 fsbl 和 u-boot-opensbi。</p>
+        <p className="muted" style={{ marginBottom: 12 }}>boardd 只加载仓库 <code>firmware/</code> 里 <code>firmware.json</code> 列出、且 sha256 仍然一致的固件。</p>
         <ul className="images">
           {state.firmware.map(item => (
             <li key={`${item.soc}/${item.purpose}`}>
-              <span className="kind">{item.soc.toUpperCase()}</span>
-              <div className="grow"><b>{item.purpose}</b><code className="path">{item.path}</code><small>sha256 {item.sha256.slice(0, 16)}…{item.note ? ` · ${item.note}` : ''}</small></div>
+              <span className="kind-badge">{item.soc.toUpperCase()}</span>
+              <div className="grow">
+                <b>{item.purpose}</b>
+                <code className="path">{item.path}</code>
+                <small>sha256 {item.sha256.slice(0, 16)}…{item.note ? ` · ${item.note}` : ''}</small>
+              </div>
             </li>
           ))}
         </ul>
-        {!state.firmware.length && <p className="warn">没有找到 firmware.json。</p>}
+        {!state.firmware.length && <p className="warn-text">没有找到 firmware.json。</p>}
       </Section>
     </div>
   )
 }
 
-/** A remote lab: whether boardd uses it, the access its boards are reached with, and which of its boards to use. */
 function LabSection({ lab, boards, onRun }: { lab: LabSettings, boards: Board[], onRun: Run }) {
   const [enabled, setEnabled] = useState(lab.enabled)
   const [url, setUrl] = useState(lab.url ?? '')
@@ -481,15 +839,17 @@ function LabSection({ lab, boards, onRun }: { lab: LabSettings, boards: Board[],
   const [devices, setDevices] = useState(lab.devices ?? '')
   const [manual, setManual] = useState(lab.manual)
   const [target, setTarget] = useState('')
+
   const save = () => onRun(enabled ? '已保存，实验室的板子已列出' : lab.enabled ? '已关闭实验室' : '已保存', async () => {
     await api.configureLab({ id: lab.id, enabled, url, username, password, jump, devices, manual })
     setPassword('')
   })
   const boardOf = (device: string) => boards.find(board => board.lab?.id === lab.id && board.lab.device === device)
   const status = !lab.enabled ? <Pill tone="warn">未开启</Pill> : lab.verifiedAt ? <Pill tone={lab.verifyOk ? 'ok' : 'err'}>{lab.verifyOk ? '连接正常' : '连接失败'}</Pill> : null
+
   return (
     <Section title={`实验室 ${lab.id}`} extra={status}>
-      <p className="muted">{lab.kind}。开启后 boardd 从实验室后台列出板子，每分钟刷新一次。复位、fastboot 和串口走后台接口，boot、stage 在跳板机上跑 fastboot，命令和本地板子一样。</p>
+      <p className="muted" style={{ marginBottom: 14 }}>{lab.kind}。开启后 boardd 从实验室后台列出板子，每分钟刷新一次。</p>
       <form className="form-grid" onSubmit={event => { event.preventDefault(); void save() }}>
         <label className="switch span"><input type="checkbox" checked={enabled} onChange={event => setEnabled(event.target.checked)} />开启 {lab.id} 实验室</label>
         <label>后台地址<input value={url} onChange={event => setUrl(event.target.value)} placeholder="http://bmc.example:8080" required={enabled} /></label>
@@ -501,14 +861,14 @@ function LabSection({ lab, boards, onRun }: { lab: LabSettings, boards: Board[],
         <label>跳板机<input value={jump} onChange={event => setJump(event.target.value)} placeholder={lab.defaultJump ? `留空用 ${lab.defaultJump}` : 'user@host'} /></label>
         <label className="switch span"><input type="checkbox" checked={manual} onChange={event => setManual(event.target.checked)} />只用手动添加的板子</label>
         {manual
-          ? <p className="span muted">实验室里别的板子都不列出，每分钟的刷新只更新添加了的板子的状态。{lab.manual ? '' : '保存以后在下面添加。'}</p>
+          ? <p className="span muted" style={{ fontSize: 12.5 }}>实验室里别的板子都不列出，每分钟的刷新只更新添加了的板子的状态。{lab.manual ? '' : '保存以后在下面添加。'}</p>
           : <label className="span">只用这些板子<input value={devices} onChange={event => setDevices(event.target.value)} placeholder="留空列出全部；例如 sub0-* sub1-*" /></label>}
         <div className="actions span">
           <button className="primary">{enabled ? '保存并列出板子' : '保存'}</button>
           <button type="button" disabled={!lab.enabled} onClick={() => onRun('已重新验证', () => api.testLab(lab.id))}>重新验证并刷新</button>
         </div>
-        {lab.enabled && lab.verifiedAt && <p className={`span ${lab.verifyOk ? 'muted' : 'warn'}`} data-testid={`lab-${lab.id}-verify`}>{lab.verifyMessage} · {time(lab.verifiedAt)}</p>}
-        {lab.enabled && lab.syncedAt && <p className={`span ${lab.syncOk ? 'muted' : 'warn'}`} data-testid={`lab-${lab.id}-sync`}>{lab.syncMessage} · {time(lab.syncedAt)}</p>}
+        {lab.enabled && lab.verifiedAt && <p className={`span ${lab.verifyOk ? 'muted' : 'warn-text'}`} style={{ fontSize: 12.5 }} data-testid={`lab-${lab.id}-verify`}>{lab.verifyMessage} · {time(lab.verifiedAt)}</p>}
+        {lab.enabled && lab.syncedAt && <p className={`span ${lab.syncOk ? 'muted' : 'warn-text'}`} style={{ fontSize: 12.5 }} data-testid={`lab-${lab.id}-sync`}>{lab.syncMessage} · {time(lab.syncedAt)}</p>}
       </form>
       {lab.enabled && lab.manual && (
         <div className="lab-picked">
@@ -521,7 +881,7 @@ function LabSection({ lab, boards, onRun }: { lab: LabSettings, boards: Board[],
                     <span className="slot-tag">{device}</span>
                     <div className="grow">
                       <b>{board?.name ?? `${lab.id}-${device}`}</b>
-                      <small>{board ? [board.lab!.ip ?? 'IP 未知', board.lab!.online ? '系统在线' : '系统不在线', board.lease ? `${who(board.lease.holder)} 在用` : null].filter(Boolean).join(' · ') : '这次刷新实验室里没有它'}</small>
+                      <small>{board ? [board.lab!.ip ?? 'IP 未知', board.lab!.online ? '系统在线' : '系统不在线', board.lease ? `${who(board.lease.holder)} 在用` : null].filter(Boolean).join(' · ') : '尚未同步到该设备'}</small>
                     </div>
                     <button disabled={!!board?.lease} title={board?.lease ? '放锁以后才能去掉' : undefined} onClick={() => onRun(`已去掉 ${device}`, () => api.removeLabBoard(lab.id, device))}>去掉</button>
                   </li>
@@ -541,7 +901,6 @@ function LabSection({ lab, boards, onRun }: { lab: LabSettings, boards: Board[],
 
 const BLANK_SLOT = { slot: '', label: '', resetScript: '', fastbootScript: '' }
 
-/** Slots outside the Home Assistant controller, driven by scripts people paste here. */
 function ScriptSlots(props: { state: State, onPrompt: (prompt: Prompt) => void, onRun: Run }) {
   const { state } = props
   const [form, setForm] = useState(BLANK_SLOT)
@@ -555,11 +914,11 @@ function ScriptSlots(props: { state: State, onPrompt: (prompt: Prompt) => void, 
     setForm({ slot: String(slot.slot), label: slot.label ?? '', resetScript: slot.resetScript ?? '', fastbootScript: slot.fastbootScript ?? '' })
   }
   const reset = () => { setEditing(null); setForm(BLANK_SLOT) }
+
   return (
     <Section title="自定义槽位">
-      <p className="muted">
-        控制器以外的板子，用脚本复位，例如让米家插座断电再上电。脚本在 boardd 所在的机器上以它的用户身份运行：首行有 <code>#!</code> 就用指定的解释器，否则用 bash；
-        超过 2 分钟会被终止，退出码不是 0 算失败。脚本能读到 <code>BOARDS_SLOT</code>、<code>BOARDS_ACTION</code>（reset 或 fastboot）和 <code>BOARDS_BOARD</code>。fastboot 脚本留空，这个槽位就只能复位。
+      <p className="muted" style={{ marginBottom: 12 }}>
+        控制器以外的板子可用脚本复位（如智能插座断电重上电）。脚本可读取 <code>BOARDS_SLOT</code>、<code>BOARDS_ACTION</code> 和 <code>BOARDS_BOARD</code>。
       </p>
       {scripted.length > 0 && (
         <ul className="images script-slots">
@@ -581,8 +940,8 @@ function ScriptSlots(props: { state: State, onPrompt: (prompt: Prompt) => void, 
         <label>槽位号<input type="number" min={0} max={9999} step={1} required value={form.slot} disabled={editing !== null} onChange={event => setForm({ ...form, slot: event.target.value })} /></label>
         <label>名称<input value={form.label} maxLength={60} placeholder="米家插座 · 工位 3" onChange={event => setForm({ ...form, label: event.target.value })} /></label>
         <label className="span">复位脚本
-          <textarea required rows={6} spellCheck={false} value={form.resetScript} onChange={event => setForm({ ...form, resetScript: event.target.value })}
-            placeholder={'#!/bin/bash\n# 断电 3 秒再上电\nmiiocli plug --ip 192.168.1.50 --token "$TOKEN" off\nsleep 3\nmiiocli plug --ip 192.168.1.50 --token "$TOKEN" on'} />
+          <textarea required rows={5} spellCheck={false} value={form.resetScript} onChange={event => setForm({ ...form, resetScript: event.target.value })}
+            placeholder={'#!/bin/bash\n# 断电 3 秒再上电'} />
         </label>
         <label className="span">fastboot 脚本
           <textarea rows={3} spellCheck={false} value={form.fastbootScript} onChange={event => setForm({ ...form, fastbootScript: event.target.value })} placeholder="留空表示这个槽位只能复位" />
@@ -590,7 +949,7 @@ function ScriptSlots(props: { state: State, onPrompt: (prompt: Prompt) => void, 
         <div className="actions span">
           <button className="primary" disabled={!!clash}>{editing === null ? '添加槽位' : `保存槽位 ${editing}`}</button>
           {editing !== null && <button type="button" onClick={reset}>取消</button>}
-          {clash && <span className="warn">槽位 {number} 已存在{clash.kind === 'ha' ? '（属于 Home Assistant 控制器）' : '，点它的「编辑」修改'}</span>}
+          {clash && <span className="warn-text">槽位 {number} 已存在{clash.kind === 'ha' ? '（属于 Home Assistant 控制器）' : '，点它的「编辑」修改'}</span>}
         </div>
       </form>
     </Section>
@@ -624,12 +983,16 @@ function HistoryTab({ refreshKey }: { refreshKey: number }) {
                 <b>{ACTIONS[action.kind] ?? action.kind}</b>
                 {action.board && <span className="tag">{action.board}</span>}
                 {action.detail && <span className="muted detail">{shortenLinks(action.detail)}</span>}
-                {!action.ok && <span className="warn detail">失败：{action.message}</span>}
+                {!action.ok && <span className="warn-text detail">失败：{action.message}</span>}
               </span>
             </li>
           ))}
         </ul>
-        {actions.length > limit && <button className="link" onClick={() => setLimit(limit + 80)}>显示更多（还有 {actions.length - limit} 条）</button>}
+        {actions.length > limit && (
+          <div style={{ marginTop: 10 }}>
+            <button className="link" onClick={() => setLimit(limit + 80)}>显示更多（还有 {actions.length - limit} 条）</button>
+          </div>
+        )}
       </Section>
       <Section title="锁记录">
         <ul className="log">
@@ -640,7 +1003,9 @@ function HistoryTab({ refreshKey }: { refreshKey: number }) {
               <span className="what">
                 <span className="tag">{lease.board}</span>
                 <span className="muted detail">{lease.purpose}</span>
-                <span className={lease.status === 'stolen' ? 'warn detail' : 'detail'}>{LEASE[lease.status]}{lease.status !== 'held' ? ` · ${time(lease.endedAt)}` : ''}{lease.status === 'stolen' && lease.endReason ? ` · ${lease.endReason}` : ''}</span>
+                <span className={lease.status === 'stolen' ? 'warn-text detail' : 'detail'}>
+                  {LEASE[lease.status]}{lease.status !== 'held' ? ` · ${time(lease.endedAt)}` : ''}{lease.status === 'stolen' && lease.endReason ? ` · ${lease.endReason}` : ''}
+                </span>
               </span>
             </li>
           ))}
@@ -649,7 +1014,12 @@ function HistoryTab({ refreshKey }: { refreshKey: number }) {
       <Section title="扫描记录">
         {history.scans.map(scan => (
           <details key={scan.id} className="scan-record">
-            <summary><time>{time(scan.startedAt)}</time><span>{who(scan.holder)}</span><span className="muted">槽位 {scan.scope.join('、')}</span><Pill tone={scan.status === 'done' ? 'ok' : 'err'}>{STATUS[scan.status]}</Pill></summary>
+            <summary>
+              <time>{time(scan.startedAt)}</time>
+              <span>{who(scan.holder)}</span>
+              <span className="muted">槽位 {scan.scope.join('、')}</span>
+              <Pill tone={scan.status === 'done' ? 'ok' : 'err'}>{STATUS[scan.status]}</Pill>
+            </summary>
             <ScanResult rows={scan.result} />
           </details>
         ))}
@@ -672,8 +1042,9 @@ function useToasts() {
 }
 
 function App() {
+  const [theme, setTheme] = useTheme()
   const [state, setState] = useState<State | null>(null)
-  const [tab, setTab] = useState<Tab>(() => (TABS.find(([key]) => `#${key}` === location.hash)?.[0]) ?? 'boards')
+  const [tab, setTab] = useState<Tab>(() => (TABS.find(t => `#${t.key}` === location.hash)?.key) ?? 'boards')
   const [prompt, setPrompt] = useState<Prompt | null>(null)
   const [busy, setBusy] = useState(false)
   const [refreshKey, setRefreshKey] = useState(0)
@@ -720,27 +1091,106 @@ function App() {
 
   const current = state?.boards.find(board => board.name === consoleBoard)
   const consoleOpen = !!current
+  const activeTabMeta = TABS.find(t => t.key === tab)!
+
   return (
-    <div className="app">
-      <header className="top">
-        <div className="brand"><span className="logo" aria-hidden="true" /><h1>开发板管理平台</h1></div>
-        <Tabs label="页面" className="nav" value={tab} onChange={setTab} items={TABS.map(([key, label]) => ({
-          key, label: <>{label}{key === 'scan' && state?.proposals.length ? <span className="count">{state.proposals.length}</span> : null}</>,
-        }))} />
-        <button className="me" onClick={() => setPrompt({ kind: 'identity' })} title="修改我的名字" data-testid="identity">
-          <span className="avatar">{(state ? who(state.you) : '?').slice(0, 1).toUpperCase()}</span><span>{state ? who(state.you) : ''}</span>
-        </button>
-      </header>
-      {!connected && <p className="banner">与 boardd 的连接中断，正在重试…</p>}
-      <main className={consoleOpen ? 'with-console' : ''}>
-        <div className="view" key={tab}>
-          {!state ? <p className="muted">加载中…</p>
-            : tab === 'boards' ? <BoardsTab state={state} busy={busy} onPrompt={setPrompt} onRun={run} onConsole={setConsoleBoard} onTab={setTab} />
-            : tab === 'scan' ? <ScanTab state={state} onPrompt={setPrompt} onRun={run} />
-            : tab === 'settings' ? <SettingsTab state={state} onPrompt={setPrompt} onRun={run} onError={text => show(text, true)} />
-            : <HistoryTab refreshKey={refreshKey} />}
+    <div className="shell">
+      <aside className="sidebar" aria-label="主导航">
+        <div className="brand">
+          <span className="brand-mark"><IconCpu size={16} /></span>
+          <div className="brand-text">
+            <strong>BoardLab</strong>
+            <span>开发板实验台</span>
+          </div>
         </div>
-      </main>
+
+        <nav className="nav-list" role="tablist" aria-label="页面">
+          {TABS.map(item => (
+            <button
+              key={item.key}
+              role="tab"
+              aria-selected={tab === item.key}
+              className={`nav-item ${tab === item.key ? 'active' : ''}`}
+              onClick={() => setTab(item.key)}
+            >
+              {item.icon}
+              <span>{item.label}</span>
+              {item.key === 'scan' && state?.proposals.length ? <span className="nav-badge">{state.proposals.length}</span> : null}
+            </button>
+          ))}
+        </nav>
+      </aside>
+
+      <div className="workspace">
+        <header className="topbar" aria-label="全局状态与操作">
+          <div className="topbar-utils">
+            <div className={`daemon-status ${connected ? 'online' : 'offline'}`} title={connected ? 'boardd 守护进程已连接' : '与 boardd 的连接已断开'}>
+              <span className={`status-dot ${connected ? 'ok' : 'err'}`} />
+              <span>{connected ? 'boardd 在线' : 'boardd 断开'}</span>
+            </div>
+
+            <span className="topbar-sep" aria-hidden="true" />
+
+            <div className="theme-switch" role="group" aria-label="外观主题">
+              <button
+                type="button"
+                className={theme === 'light' ? 'active' : ''}
+                onClick={() => setTheme('light')}
+                aria-pressed={theme === 'light'}
+                aria-label="纯白主题"
+                title="纯白主题"
+                data-testid="theme-light"
+              >
+                <IconSun size={14} />
+              </button>
+              <button
+                type="button"
+                className={theme === 'dark' ? 'active' : ''}
+                onClick={() => setTheme('dark')}
+                aria-pressed={theme === 'dark'}
+                aria-label="黑暗主题"
+                title="黑暗主题"
+                data-testid="theme-dark"
+              >
+                <IconMoon size={14} />
+              </button>
+            </div>
+
+            <span className="topbar-sep" aria-hidden="true" />
+
+            <button
+              type="button"
+              className="user-btn"
+              onClick={() => setPrompt({ kind: 'identity' })}
+              title="当前操作者 · 点击修改名字"
+              data-testid="identity"
+            >
+              <span className="avatar">{(state ? who(state.you) : '?').slice(0, 1).toUpperCase()}</span>
+              <span className="user-name">{state ? who(state.you) : '…'}</span>
+            </button>
+          </div>
+        </header>
+
+        {!connected && <p className="banner">与 boardd 的连接中断，正在重试…</p>}
+        <main className={`main-content ${consoleOpen ? 'with-console' : ''}`}>
+          <header className="page-head">
+            <div>
+              <h1>{activeTabMeta.label}</h1>
+              <p>{activeTabMeta.subtitle}</p>
+            </div>
+          </header>
+
+          <div className="view" key={tab}>
+            {!state ? <p className="muted">加载中…</p>
+              : tab === 'boards' ? <BoardsTab state={state} busy={busy} onPrompt={setPrompt} onRun={run} onConsole={setConsoleBoard} onTab={setTab} />
+              : tab === 'modules' ? <ModulesTab state={state} onPrompt={setPrompt} onRun={run} onError={text => show(text, true)} />
+              : tab === 'scan' ? <ScanTab state={state} onPrompt={setPrompt} onRun={run} />
+              : tab === 'settings' ? <SettingsTab state={state} onPrompt={setPrompt} onRun={run} onError={text => show(text, true)} />
+              : <HistoryTab refreshKey={refreshKey} />}
+          </div>
+        </main>
+      </div>
+
       {state && current && <Console key={current.name} board={current} state={state} onClose={() => setConsoleBoard(null)} onError={text => show(text, true)} />}
       {prompt && <PromptDialog prompt={prompt} onClose={() => setPrompt(null)} onRun={run} onIdentity={() => void refresh()} />}
       <div className="toasts" role="status">{toasts.map(toast => <div key={toast.id} className={`toast ${toast.error ? 'error' : ''}`}>{toast.text}</div>)}</div>
