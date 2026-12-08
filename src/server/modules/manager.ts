@@ -1,23 +1,73 @@
 /**
- * Module Manager: discovers, enables/disables, configures and manages external out-of-process modules.
+ * Module Manager: discovers, installs, links, reloads, enables/disables, configures,
+ * and manages external out-of-process modules.
  */
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
-import { join } from 'node:path'
+import {
+  cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync,
+  rmSync, statSync, symlinkSync, writeFileSync,
+} from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import type { Registry } from '../../kernel/registry.ts'
+import type {
+  LocalModulePreview,
+  MarketModule,
+  ModuleSource,
+} from '../../shared/types.ts'
+import { ModuleMarketplace, validateManifest } from './marketplace.ts'
 import { ProcessProvider } from './process-provider.ts'
 import type { ModuleInfo, ModuleManifest } from './types.ts'
 
+interface ManagedModuleRecord {
+  manifest: ModuleManifest
+  dir: string
+  provider: ProcessProvider | null
+  sourceId: string | null
+  installKind: 'registry' | 'local-link' | 'local-copy' | 'legacy'
+  installPath: string | null
+  installedVersion: string | null
+  sha256: string | null
+}
+
+interface DbModuleRow {
+  id: string
+  enabled: number
+  config: string
+  source_id?: string | null
+  install_kind?: string | null
+  install_path?: string | null
+  installed_version?: string | null
+  sha256?: string | null
+}
+
+export interface ModuleManagerOptions {
+  /** Managed state root for installed modules, cache and staging (e.g. ~/.local/state/troy-boards/modules). */
+  managedRoot?: string | null
+}
+
 export class ModuleManager {
-  private readonly modules = new Map<string, { manifest: ModuleManifest, dir: string, provider: ProcessProvider | null }>()
+  private readonly modules = new Map<string, ManagedModuleRecord>()
   private readonly enabledSet = new Set<string>()
+  private readonly managedRoot: string | null
+  private readonly installedDir: string | null
+  readonly marketplace: ModuleMarketplace | null
 
   constructor(
     private readonly modulesRoot: string,
     private readonly db: DatabaseSync,
     private readonly registry: Registry,
+    options: ModuleManagerOptions = {},
   ) {
+    this.managedRoot = options.managedRoot ?? null
+    this.installedDir = this.managedRoot ? join(this.managedRoot, 'installed') : null
+    if (this.managedRoot && this.installedDir) {
+      mkdirSync(this.installedDir, { recursive: true })
+      this.marketplace = new ModuleMarketplace(db, this.managedRoot, modulesRoot || null)
+    } else {
+      this.marketplace = null
+    }
     this.initDb()
+    this.migrateLegacyModules()
     this.scanAndLoad()
   }
 
@@ -26,47 +76,126 @@ export class ModuleManager {
       CREATE TABLE IF NOT EXISTS modules (
         id TEXT PRIMARY KEY,
         enabled INTEGER NOT NULL DEFAULT 1,
-        config TEXT NOT NULL DEFAULT '{}'
+        config TEXT NOT NULL DEFAULT '{}',
+        source_id TEXT,
+        install_kind TEXT NOT NULL DEFAULT 'legacy',
+        install_path TEXT,
+        installed_version TEXT,
+        sha256 TEXT
       );
     `)
+    const cols = this.db.prepare('PRAGMA table_info(modules)').all().map(r => String(r.name))
+    const ensureCol = (col: string, decl: string) => {
+      if (!cols.includes(col)) this.db.exec(`ALTER TABLE modules ADD COLUMN ${col} ${decl}`)
+    }
+    ensureCol('source_id', 'TEXT')
+    ensureCol('install_kind', "TEXT NOT NULL DEFAULT 'legacy'")
+    ensureCol('install_path', 'TEXT')
+    ensureCol('installed_version', 'TEXT')
+    ensureCol('sha256', 'TEXT')
+
     const rows = this.db.prepare('SELECT id, enabled FROM modules').all() as Array<{ id: string, enabled: number }>
     for (const r of rows) {
       if (r.enabled === 1) this.enabledSet.add(r.id)
     }
   }
 
-  scanAndLoad(): void {
-    if (!existsSync(this.modulesRoot)) return
-    const entries = readdirSync(this.modulesRoot)
-    for (const entry of entries) {
-      const catDir = join(this.modulesRoot, entry)
-      if (!statSync(catDir).isDirectory() || entry.startsWith('.')) continue
-      // Either category directory (e.g. power/home-assistant) or direct module directory
-      const subEntries = readdirSync(catDir)
-      if (existsSync(join(catDir, 'manifest.json'))) {
-        this.loadModuleDir(catDir)
+  /** On first run with managedRoot, symlink existing legacy modules into installed/ so they can be reloaded or uninstalled cleanly. */
+  private migrateLegacyModules(): void {
+    if (!this.managedRoot || !this.installedDir || !this.modulesRoot || !existsSync(this.modulesRoot)) return
+    const marker = join(this.managedRoot, '.legacy-migrated')
+    if (existsSync(marker)) return
+    const dirs = this.discoverDirs(this.modulesRoot)
+    for (const dir of dirs) {
+      try {
+        const manifest = validateManifest(JSON.parse(readFileSync(join(dir, 'manifest.json'), 'utf8')), dir)
+        const linkTarget = join(this.installedDir, manifest.id)
+        if (!existsSync(linkTarget)) {
+          symlinkSync(resolve(dir), linkTarget, 'dir')
+        }
+        const existing = this.db.prepare('SELECT id FROM modules WHERE id=?').get(manifest.id)
+        if (!existing) {
+          this.db.prepare(`
+            INSERT INTO modules(id, enabled, config, source_id, install_kind, install_path, installed_version)
+            VALUES(?, 1, '{}', NULL, 'local-link', ?, ?)
+          `).run(manifest.id, resolve(dir), manifest.version)
+          this.enabledSet.add(manifest.id)
+        } else {
+          this.db.prepare(`
+            UPDATE modules SET install_kind=COALESCE(NULLIF(install_kind, 'legacy'), 'local-link'),
+              install_path=COALESCE(install_path, ?), installed_version=COALESCE(installed_version, ?)
+            WHERE id=?
+          `).run(resolve(dir), manifest.version, manifest.id)
+        }
+      } catch {
+        // skip invalid dirs
+      }
+    }
+    writeFileSync(marker, new Date().toISOString() + '\n')
+  }
+
+  private discoverDirs(root: string): string[] {
+    if (!root || !existsSync(root)) return []
+    const found: string[] = []
+    for (const entry of readdirSync(root)) {
+      if (entry.startsWith('.') || entry === 'dist' || entry === 'scripts' || entry === 'node_modules') continue
+      const full = join(root, entry)
+      let st
+      try { st = statSync(full) } catch { continue }
+      if (!st.isDirectory()) continue
+      if (existsSync(join(full, 'manifest.json'))) {
+        found.push(full)
       } else {
-        for (const sub of subEntries) {
-          const modDir = join(catDir, sub)
-          if (statSync(modDir).isDirectory() && existsSync(join(modDir, 'manifest.json'))) {
-            this.loadModuleDir(modDir)
+        for (const sub of readdirSync(full)) {
+          if (sub.startsWith('.')) continue
+          const modDir = join(full, sub)
+          let subSt
+          try { subSt = statSync(modDir) } catch { continue }
+          if (subSt.isDirectory() && existsSync(join(modDir, 'manifest.json'))) {
+            found.push(modDir)
           }
         }
       }
     }
+    return found
   }
 
-  private loadModuleDir(dir: string): void {
+  scanAndLoad(): void {
+    if (this.installedDir && existsSync(this.installedDir)) {
+      for (const entry of readdirSync(this.installedDir)) {
+        if (entry.startsWith('.')) continue
+        const modDir = join(this.installedDir, entry)
+        let st
+        try { st = statSync(modDir) } catch { continue }
+        if (st.isDirectory() && existsSync(join(modDir, 'manifest.json'))) {
+          this.loadModuleDir(modDir)
+        }
+      }
+      return
+    }
+    if (!this.modulesRoot || !existsSync(this.modulesRoot)) return
+    for (const dir of this.discoverDirs(this.modulesRoot)) {
+      this.loadModuleDir(dir)
+    }
+  }
+
+  private loadModuleDir(dir: string): ManagedModuleRecord | null {
     try {
       const raw = readFileSync(join(dir, 'manifest.json'), 'utf8')
-      const manifest = JSON.parse(raw) as ModuleManifest
-      if (!manifest.id || !manifest.entry || !manifest.contracts) return
+      const manifest = validateManifest(JSON.parse(raw), dir)
 
-      // Default is enabled if not recorded in DB
-      const dbRow = this.db.prepare('SELECT enabled FROM modules WHERE id=?').get(manifest.id) as { enabled: number } | undefined
+      const dbRow = this.db.prepare('SELECT * FROM modules WHERE id=?').get(manifest.id) as DbModuleRow | undefined
       const isEnabled = dbRow !== undefined ? dbRow.enabled === 1 : true
+      const isSymlink = (() => { try { return lstatSync(dir).isSymbolicLink() } catch { return false } })()
+      const defaultKind: ManagedModuleRecord['installKind'] = isSymlink ? 'local-link' : (this.installedDir ? 'registry' : 'legacy')
+      const installKind = (dbRow?.install_kind as ManagedModuleRecord['installKind']) || defaultKind
+      const installPath = dbRow?.install_path ?? (isSymlink ? realpathSync(dir) : dir)
+
       if (dbRow === undefined) {
-        this.db.prepare("INSERT INTO modules(id, enabled, config) VALUES(?, 1, '{}')").run(manifest.id)
+        this.db.prepare(`
+          INSERT INTO modules(id, enabled, config, source_id, install_kind, install_path, installed_version)
+          VALUES(?, 1, '{}', NULL, ?, ?, ?)
+        `).run(manifest.id, installKind, installPath, manifest.version)
         this.enabledSet.add(manifest.id)
       } else if (isEnabled) {
         this.enabledSet.add(manifest.id)
@@ -75,46 +204,59 @@ export class ModuleManager {
       let provider: ProcessProvider | null = null
       if (isEnabled) {
         provider = new ProcessProvider(manifest, dir)
+        this.registry.removeProvider(manifest.id)
         this.registry.addProvider(provider)
         provider.start()
       }
 
-      this.modules.set(manifest.id, { manifest, dir, provider })
+      const rec: ManagedModuleRecord = {
+        manifest,
+        dir,
+        provider,
+        sourceId: dbRow?.source_id ?? null,
+        installKind,
+        installPath,
+        installedVersion: dbRow?.installed_version ?? manifest.version,
+        sha256: dbRow?.sha256 ?? null,
+      }
+      this.modules.set(manifest.id, rec)
+      return rec
     } catch (err) {
       console.error(`Failed to load module in ${dir}:`, err)
+      return null
+    }
+  }
+
+  private toInfo(id: string, item: ManagedModuleRecord): ModuleInfo {
+    const enabled = this.enabledSet.has(id)
+    const running = item.provider?.running ?? false
+    const pid = item.provider?.pid ?? null
+    return {
+      manifest: item.manifest,
+      dir: item.installPath ?? item.dir,
+      enabled,
+      running,
+      pid,
+      status: !enabled ? 'disabled' : running ? 'active' : 'starting',
+      sourceId: item.sourceId,
+      sourceName: this.marketplace?.sourceName(item.sourceId) ?? item.sourceId,
+      installKind: item.installKind,
+      installedVersion: item.installedVersion ?? item.manifest.version,
+      sha256: item.sha256,
     }
   }
 
   list(): ModuleInfo[] {
     const list: ModuleInfo[] = []
     for (const [id, item] of this.modules.entries()) {
-      const enabled = this.enabledSet.has(id)
-      const running = item.provider?.running ?? false
-      const pid = item.provider?.pid ?? null
-      list.push({
-        manifest: item.manifest,
-        dir: item.dir,
-        enabled,
-        running,
-        pid,
-        status: !enabled ? 'disabled' : running ? 'active' : 'starting',
-      })
+      list.push(this.toInfo(id, item))
     }
-    return list
+    return list.sort((a, b) => a.manifest.category.localeCompare(b.manifest.category) || a.manifest.name.localeCompare(b.manifest.name))
   }
 
   get(id: string): ModuleInfo | null {
     const item = this.modules.get(id)
-    if (!item) return null
-    const enabled = this.enabledSet.has(id)
-    return {
-      manifest: item.manifest,
-      dir: item.dir,
-      enabled,
-      running: item.provider?.running ?? false,
-      pid: item.provider?.pid ?? null,
-      status: !enabled ? 'disabled' : item.provider?.running ? 'active' : 'starting',
-    }
+    return item ? this.toInfo(id, item) : null
   }
 
   getConfig(id: string): Record<string, unknown> {
@@ -146,11 +288,8 @@ export class ModuleManager {
       this.db.prepare('UPDATE modules SET enabled=1 WHERE id=?').run(id)
       if (!item.provider) {
         item.provider = new ProcessProvider(item.manifest, item.dir)
-        try {
-          this.registry.addProvider(item.provider)
-        } catch {
-          // Provider might already be registered in kernel
-        }
+        this.registry.removeProvider(id)
+        this.registry.addProvider(item.provider)
         item.provider.start()
       } else {
         item.provider.start()
@@ -163,6 +302,196 @@ export class ModuleManager {
       }
     }
     return target
+  }
+
+  reload(id: string): ModuleInfo {
+    const item = this.modules.get(id)
+    if (!item) throw new Error(`没有找到模块：${id}`)
+    if (item.provider) {
+      item.provider.stop()
+      this.registry.removeProvider(id)
+      item.provider = null
+    }
+    const manifest = validateManifest(JSON.parse(readFileSync(join(item.dir, 'manifest.json'), 'utf8')), item.dir)
+    item.manifest = manifest
+    item.installedVersion = manifest.version
+    this.db.prepare('UPDATE modules SET installed_version=? WHERE id=?').run(manifest.version, id)
+    if (this.enabledSet.has(id)) {
+      item.provider = new ProcessProvider(manifest, item.dir)
+      this.registry.addProvider(item.provider)
+      item.provider.start()
+    }
+    return this.toInfo(id, item)
+  }
+
+  private requireMarketplace(): ModuleMarketplace {
+    if (!this.marketplace || !this.installedDir) {
+      throw new Error('当前实例未启用受管模块目录，无法使用模块市场或安装功能')
+    }
+    return this.marketplace
+  }
+
+  listSources(): ModuleSource[] {
+    return this.requireMarketplace().listSources()
+  }
+
+  saveSource(input: { id?: string, name: string, url: string, token?: string | null, enabled?: boolean, insecureTls?: boolean }): ModuleSource {
+    return this.requireMarketplace().saveSource(input)
+  }
+
+  removeSource(id: string): void {
+    this.requireMarketplace().removeSource(id)
+  }
+
+  syncSource(id: string) {
+    return this.requireMarketplace().syncSource(id)
+  }
+
+  syncAllSources() {
+    return this.requireMarketplace().syncAllSources()
+  }
+
+  listMarket(options: { refresh?: boolean } = {}): Promise<MarketModule[]> {
+    return this.requireMarketplace().listMarket(this.list(), options)
+  }
+
+  inspectLocal(localPath: string): LocalModulePreview {
+    return this.requireMarketplace().inspectLocal(localPath, new Set(this.modules.keys()))
+  }
+
+  private replaceInstalledDir(id: string, prepare: (dest: string) => void): string {
+    const dest = join(this.installedDir!, id)
+    const existing = this.modules.get(id)
+    if (existing?.provider) {
+      existing.provider.stop()
+      this.registry.removeProvider(id)
+      existing.provider = null
+    }
+    if (existsSync(dest) || (() => { try { lstatSync(dest); return true } catch { return false } })()) {
+      rmSync(dest, { recursive: true, force: true })
+    }
+    mkdirSync(dirname(dest), { recursive: true })
+    prepare(dest)
+    return dest
+  }
+
+  async installFromSource(moduleId: string, sourceId: string, version?: string): Promise<ModuleInfo> {
+    const market = this.requireMarketplace()
+    const staged = await market.stageFromSource(moduleId, sourceId, version)
+    try {
+      const dest = this.replaceInstalledDir(staged.manifest.id, target => {
+        cpSync(staged.extractedRoot, target, { recursive: true })
+        writeFileSync(join(target, '.install.json'), JSON.stringify({
+          sourceId: staged.source.id,
+          version: staged.version,
+          installKind: 'registry',
+          sha256: staged.sha256,
+          installedAt: new Date().toISOString(),
+        }, null, 2) + '\n')
+      })
+
+      const prevConfig = this.getConfig(staged.manifest.id)
+      this.db.prepare(`
+        INSERT INTO modules(id, enabled, config, source_id, install_kind, install_path, installed_version, sha256)
+        VALUES(?, 1, ?, ?, 'registry', ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          enabled=1,
+          source_id=excluded.source_id,
+          install_kind=excluded.install_kind,
+          install_path=excluded.install_path,
+          installed_version=excluded.installed_version,
+          sha256=excluded.sha256
+      `).run(staged.manifest.id, JSON.stringify(prevConfig), staged.source.id, dest, staged.version, staged.sha256)
+      this.enabledSet.add(staged.manifest.id)
+      const rec = this.loadModuleDir(dest)
+      if (!rec) throw new Error(`安装后加载模块 ${staged.manifest.id} 失败`)
+      return this.toInfo(staged.manifest.id, rec)
+    } finally {
+      rmSync(staged.stageDir, { recursive: true, force: true })
+    }
+  }
+
+  installLocal(localPath: string, mode: 'link' | 'copy' = 'link'): ModuleInfo {
+    const market = this.requireMarketplace()
+    const absPath = resolve(localPath.trim())
+    if (!existsSync(absPath)) throw new Error(`路径不存在：${absPath}`)
+
+    if (mode === 'link') {
+      if (!statSync(absPath).isDirectory()) {
+        throw new Error('开发链接模式（Link）需要指向本地模块目录，压缩包请使用「本地包导入」模式')
+      }
+      const manifest = validateManifest(JSON.parse(readFileSync(join(absPath, 'manifest.json'), 'utf8')), absPath)
+      const dest = this.replaceInstalledDir(manifest.id, target => {
+        symlinkSync(absPath, target, 'dir')
+      })
+      const prevConfig = this.getConfig(manifest.id)
+      this.db.prepare(`
+        INSERT INTO modules(id, enabled, config, source_id, install_kind, install_path, installed_version, sha256)
+        VALUES(?, 1, ?, NULL, 'local-link', ?, ?, NULL)
+        ON CONFLICT(id) DO UPDATE SET
+          enabled=1,
+          source_id=NULL,
+          install_kind='local-link',
+          install_path=excluded.install_path,
+          installed_version=excluded.installed_version,
+          sha256=NULL
+      `).run(manifest.id, JSON.stringify(prevConfig), absPath, manifest.version)
+      this.enabledSet.add(manifest.id)
+      const rec = this.loadModuleDir(dest)
+      if (!rec) throw new Error(`挂载本地模块 ${manifest.id} 失败`)
+      return this.toInfo(manifest.id, rec)
+    }
+
+    const staged = market.stageFromLocal(absPath)
+    try {
+      const dest = this.replaceInstalledDir(staged.manifest.id, target => {
+        cpSync(staged.extractedRoot, target, { recursive: true })
+        writeFileSync(join(target, '.install.json'), JSON.stringify({
+          sourceId: null,
+          version: staged.manifest.version,
+          installKind: 'local-copy',
+          sha256: staged.sha256,
+          installedAt: new Date().toISOString(),
+        }, null, 2) + '\n')
+      })
+      const prevConfig = this.getConfig(staged.manifest.id)
+      this.db.prepare(`
+        INSERT INTO modules(id, enabled, config, source_id, install_kind, install_path, installed_version, sha256)
+        VALUES(?, 1, ?, NULL, 'local-copy', ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          enabled=1,
+          source_id=NULL,
+          install_kind='local-copy',
+          install_path=excluded.install_path,
+          installed_version=excluded.installed_version,
+          sha256=excluded.sha256
+      `).run(staged.manifest.id, JSON.stringify(prevConfig), dest, staged.manifest.version, staged.sha256)
+      this.enabledSet.add(staged.manifest.id)
+      const rec = this.loadModuleDir(dest)
+      if (!rec) throw new Error(`导入本地模块 ${staged.manifest.id} 失败`)
+      return this.toInfo(staged.manifest.id, rec)
+    } finally {
+      rmSync(staged.stageDir, { recursive: true, force: true })
+    }
+  }
+
+  uninstall(id: string): void {
+    this.requireMarketplace()
+    const item = this.modules.get(id)
+    if (!item) throw new Error(`没有找到模块：${id}`)
+    if (item.provider) {
+      item.provider.stop()
+      this.registry.removeProvider(id)
+      item.provider = null
+    }
+    this.modules.delete(id)
+    this.enabledSet.delete(id)
+    const dest = join(this.installedDir!, id)
+    if (existsSync(dest) || (() => { try { lstatSync(dest); return true } catch { return false } })()) {
+      // rmSync on a symlink removes only the symlink, preserving the developer's source directory.
+      rmSync(dest, { recursive: true, force: true })
+    }
+    this.db.prepare('DELETE FROM modules WHERE id=?').run(id)
   }
 
   async runAction(id: string, action: string, params: Record<string, unknown> = {}): Promise<unknown> {

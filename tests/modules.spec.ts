@@ -526,4 +526,144 @@ rl.on('line', (line) => {
       db.close()
     }
   })
+
+  it('syncs and installs real modules from GitLab hub, aggregates multi-source packages, and supports local link/reload/uninstall', async () => {
+    const { execFileSync } = await import('node:child_process')
+    const { existsSync } = await import('node:fs')
+    const { BoardService } = await import('../src/server/service.ts')
+    const { serve } = await import('../src/server/http.ts')
+    const { BoardsClient } = await import('../src/shared/client.ts')
+
+    const db = openDatabase(join(tempDir, 'market.sqlite'))
+    const managedDir = join(tempDir, 'managed-modules')
+    const sock = join(tempDir, 'market.sock')
+    const svc = new BoardService({
+      db,
+      modulesDir: null,
+      managedModulesDir: managedDir,
+      ha: { verify: async () => 'ok', call: async () => {}, discover: async () => ({ devices: [], slots: [], unassigned: [] }) },
+      mux: { open: async () => { throw new Error('unused') }, gate: async () => {}, online: () => false, stopAll: async () => [], start: async (_a, a) => a, stop: async () => {} },
+      hardware: { usb: () => [], serialAdapters: () => [], fastboot: { run: async () => '' }, scripts: { run: async () => ({ code: 0, output: '', timedOut: false }) } },
+    })
+    const server = await serve(svc, { port: 0, socketPath: sock, uiDir: null })
+    const client = new BoardsClient(sock, 'user:troy')
+
+    try {
+      // 1. Built-in official source points to real GitLab :8443 and cannot be deleted
+      const initialSources = (await client.moduleSources()).sources
+      const official = initialSources.find(s => s.id === 'official' && s.builtin)
+      expect(official).toBeDefined()
+      expect(official?.url).toBe('https://gitlab.dc.com:8443/troy/boardlab-hub/-/raw/main/dist/registry.json')
+      expect(official?.insecureTls).toBe(true)
+      await expect(client.removeModuleSource('official')).rejects.toThrow(/内置官方源不可删除/)
+      await expect(client.saveModuleSource({ id: 'official', name: 'Modified Official', url: 'https://gitlab.dc.com:8443/troy/boardlab-hub.git' })).rejects.toThrow(/内置官方源不可编辑/)
+
+      // 2. Sync built-in official source directly from real GitLab (modulesDir is null, so no local fallback)
+      const officialSync = await client.syncModuleSources('official') as { source: { lastError: string | null }, moduleCount: number }
+      expect(officialSync.source.lastError).toBeNull()
+      expect(officialSync.moduleCount).toBeGreaterThanOrEqual(2)
+
+      // 3. Add a custom source using the .git URL (auto-normalized to /-/raw/main/dist/registry.json)
+      const mirror = await client.saveModuleSource({
+        id: 'gitlab-mirror',
+        name: 'GitLab Custom Mirror',
+        url: 'https://gitlab.dc.com:8443/troy/boardlab-hub.git',
+        insecureTls: true,
+      })
+      expect(mirror.url).toBe('https://gitlab.dc.com:8443/troy/boardlab-hub/-/raw/main/dist/registry.json')
+      const mirrorSync = await client.syncModuleSources('gitlab-mirror') as { source: { lastError: string | null }, moduleCount: number }
+      expect(mirrorSync.source.lastError).toBeNull()
+      expect(mirrorSync.moduleCount).toBeGreaterThanOrEqual(2)
+
+      // 4. Market aggregates both real GitLab modules across official + gitlab-mirror
+      const market = (await client.moduleMarket()).modules
+      const haEntry = market.find(m => m.id === 'power-home-assistant')!
+      const customSlotsEntry = market.find(m => m.id === 'power-custom-slots')!
+      expect(haEntry).toBeDefined()
+      expect(customSlotsEntry).toBeDefined()
+      expect(haEntry.sources.map(s => s.sourceId)).toEqual(['official', 'gitlab-mirror'])
+      expect(customSlotsEntry.sources.map(s => s.sourceId)).toEqual(['official', 'gitlab-mirror'])
+
+      // 5. Install power-custom-slots from real GitLab official source (downloads .tgz + verifies sha256)
+      const installedSlots = await client.installModule({ id: 'power-custom-slots', sourceId: 'official' })
+      expect(installedSlots.sourceId).toBe('official')
+      expect(installedSlots.installKind).toBe('registry')
+      expect(installedSlots.running).toBe(true)
+
+      // 6. Install power-home-assistant from custom GitLab source, then switch source to official
+      const installedHaMirror = await client.installModule({ id: 'power-home-assistant', sourceId: 'gitlab-mirror' })
+      expect(installedHaMirror.sourceId).toBe('gitlab-mirror')
+      expect(installedHaMirror.running).toBe(true)
+
+      const installedHaOfficial = await client.installModule({ id: 'power-home-assistant', sourceId: 'official' })
+      expect(installedHaOfficial.sourceId).toBe('official')
+      expect(installedHaOfficial.running).toBe(true)
+
+      // 7. Local developer Link + Reload + Uninstall (without deleting developer source dir)
+      const devDir = join(tempDir, 'dev-mod')
+      mkdirSync(devDir, { recursive: true })
+      writeFileSync(join(devDir, 'manifest.json'), JSON.stringify({
+        id: 'dev-power',
+        name: 'Dev Power',
+        category: 'power',
+        version: '0.1.0',
+        entry: 'node index.mjs',
+        contracts: ['lab.power@1'],
+      }))
+      writeFileSync(join(devDir, 'index.mjs'), `
+import { createInterface } from 'node:readline';
+createInterface({ input: process.stdin }).on('line', (l) => {
+  const m = JSON.parse(l.trim());
+  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { rev: 1 } }) + '\\n');
+});
+`)
+      const preview = await client.inspectLocalModule(devDir)
+      expect(preview.manifest.id).toBe('dev-power')
+      expect(preview.alreadyInstalled).toBe(false)
+
+      const linked = await client.installModule({ localPath: devDir, mode: 'link' })
+      expect(linked.installKind).toBe('local-link')
+      expect(await client.runModuleAction('dev-power', 'ping')).toEqual({ rev: 1 })
+
+      // Edit local module in place and reload
+      writeFileSync(join(devDir, 'manifest.json'), JSON.stringify({
+        id: 'dev-power',
+        name: 'Dev Power',
+        category: 'power',
+        version: '0.2.0',
+        entry: 'node index.mjs',
+        contracts: ['lab.power@1'],
+      }))
+      writeFileSync(join(devDir, 'index.mjs'), `
+import { createInterface } from 'node:readline';
+createInterface({ input: process.stdin }).on('line', (l) => {
+  const m = JSON.parse(l.trim());
+  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { rev: 2 } }) + '\\n');
+});
+`)
+      const reloaded = await client.reloadModule('dev-power')
+      expect(reloaded.manifest.version).toBe('0.2.0')
+      expect(await client.runModuleAction('dev-power', 'ping')).toEqual({ rev: 2 })
+
+      // Uninstall dev-power: module removed from boardd, original devDir preserved intact
+      await client.uninstallModule('dev-power')
+      expect((await client.modules()).modules.some(m => m.manifest.id === 'dev-power')).toBe(false)
+      expect(existsSync(join(devDir, 'manifest.json'))).toBe(true)
+
+      // 8. Local .tgz import (copy mode)
+      const localTgz = join(tempDir, 'dev-power.tgz')
+      execFileSync('tar', ['-czf', localTgz, '-C', devDir, '.'])
+      const imported = await client.installModule({ localPath: localTgz, mode: 'copy' })
+      expect(imported.installKind).toBe('local-copy')
+      expect(imported.manifest.id).toBe('dev-power')
+
+      // 9. Remove custom source succeeds
+      await client.removeModuleSource('gitlab-mirror')
+      expect((await client.moduleSources()).sources.some(s => s.id === 'gitlab-mirror')).toBe(false)
+    } finally {
+      await server.close()
+      svc.modulesManager.stopAll()
+      db.close()
+    }
+  }, 30_000)
 })

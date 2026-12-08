@@ -75,6 +75,28 @@ export function createApi(service: BoardService): (request: IncomingMessage, res
     'GET /api/modules/config': ({ query }) => service.moduleConfig(required(query.get('id'), 'id')),
     'POST /api/modules/config': ({ body, caller }) => service.saveModuleConfig(caller.holder, required(body.id, 'id'), body.config ?? {}),
     'POST /api/modules/action': ({ body, caller }) => service.runModuleAction(caller.holder, required(body.id, 'id'), required(body.action, 'action'), body.params ?? {}),
+    'GET /api/modules/sources': () => ({ sources: service.moduleSources() }),
+    'POST /api/modules/sources': ({ body, caller }) => service.saveModuleSource(caller.holder, {
+      id: typeof body.id === 'string' ? body.id : undefined,
+      name: required(body.name, 'name'),
+      url: required(body.url, 'url'),
+      token: typeof body.token === 'string' ? body.token : (body.token === null ? null : undefined),
+      enabled: typeof body.enabled === 'boolean' ? body.enabled : undefined,
+      insecureTls: typeof body.insecureTls === 'boolean' ? body.insecureTls : undefined,
+    }),
+    'POST /api/modules/sources/remove': ({ body, caller }) => { service.removeModuleSource(caller.holder, required(body.id, 'id')); return { ok: true } },
+    'POST /api/modules/sources/sync': ({ body, caller }) => service.syncModuleSources(caller.holder, typeof body.id === 'string' && body.id ? body.id : undefined),
+    'GET /api/modules/market': async ({ query }) => ({ modules: await service.moduleMarket(query.get('refresh') === '1') }),
+    'POST /api/modules/local/inspect': ({ body }) => service.inspectLocalModule(required(body.path, 'path')),
+    'POST /api/modules/install': ({ body, caller }) => service.installModule(caller.holder, {
+      id: typeof body.id === 'string' ? body.id : undefined,
+      sourceId: typeof body.sourceId === 'string' ? body.sourceId : undefined,
+      version: typeof body.version === 'string' ? body.version : undefined,
+      localPath: typeof body.localPath === 'string' ? body.localPath : undefined,
+      mode: body.mode === 'copy' ? 'copy' : 'link',
+    }),
+    'POST /api/modules/uninstall': ({ body, caller }) => { service.uninstallModule(caller.holder, required(body.id, 'id')); return { ok: true } },
+    'POST /api/modules/reload': ({ body, caller }) => service.reloadModule(caller.holder, required(body.id, 'id')),
   }
 
   return async (request, response, caller) => {

@@ -5,8 +5,8 @@ import { readFileSync } from 'node:fs'
 import { basename, isAbsolute } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import type {
-  Action, Board, BoardDetail, BoardEvent, BoardMode, Chip, Firmware, HaDiscovery, HaSettings, LabSettings, Lease, LockResult,
-  ModuleConfigState, ModuleInfo,
+  Action, Board, BoardDetail, BoardEvent, BoardMode, Chip, Firmware, HaDiscovery, HaSettings, LabSettings, Lease,
+  LocalModulePreview, LockResult, MarketModule, ModuleConfigState, ModuleInfo, ModuleSource,
   Proposal, ProposalKind, Scan, ScanRow, SendResult, Slot, State, TargetDetail, TargetSummary, Waiter,
 } from '../shared/types.ts'
 import { transaction } from './db.ts'
@@ -58,6 +58,8 @@ export interface ServiceOptions {
   bootTiming?: BootTiming
   /** firmware/: firmware.json and the files it lists. */
   firmwareDir?: string
+  /** Managed directory for installed modules, registry caches, and staging. */
+  managedModulesDir?: string | null
   /** Remote labs boardd knows how to drive, by id; each is enabled and given access on the page. */
   labs?: Record<string, LabDriver>
   /** Root directory for out-of-process modules, e.g. ~/repo/boardlab-modules */
@@ -113,7 +115,9 @@ export class BoardService {
     this.sleep = options.sleep ?? (ms => new Promise(resolve => setTimeout(resolve, ms)))
     const registry = new Registry()
     this.modulesDir = options.modulesDir === undefined ? (process.env.BOARDS_MODULES_DIR ?? null) : options.modulesDir
-    this.modulesManager = new ModuleManager(this.modulesDir ?? '', options.db, registry)
+    this.modulesManager = new ModuleManager(this.modulesDir ?? '', options.db, registry, {
+      managedRoot: options.managedModulesDir ?? null,
+    })
     for (const provider of builtinProviders({
       ha: options.ha,
       scripts: options.hardware.scripts,
@@ -520,12 +524,14 @@ export class BoardService {
 
   haModuleEnabled(): boolean {
     const mod = this.haModule()
-    return mod ? mod.enabled : true
+    if (mod) return mod.enabled
+    return !this.modulesManager.marketplace
   }
 
   private assertHaModuleEnabled(): void {
     const mod = this.haModule()
     if (mod && !mod.enabled) throw new BoardError('invalid', 'Home Assistant 模块已禁用，请先在「模块」中启用')
+    if (!mod && this.modulesManager.marketplace) throw new BoardError('invalid', '未安装 Home Assistant 模块，请先在「模块市场」安装')
   }
 
   private customSlotsModule(): ModuleInfo | null {
@@ -534,12 +540,14 @@ export class BoardService {
 
   customSlotsModuleEnabled(): boolean {
     const mod = this.customSlotsModule()
-    return mod ? mod.enabled : true
+    if (mod) return mod.enabled
+    return !this.modulesManager.marketplace
   }
 
   private assertCustomSlotsModuleEnabled(): void {
     const mod = this.customSlotsModule()
     if (mod && !mod.enabled) throw new BoardError('invalid', '自定义槽位模块已禁用，请先在「模块」中启用')
+    if (!mod && this.modulesManager.marketplace) throw new BoardError('invalid', '未安装自定义槽位模块，请先在「模块市场」安装')
   }
 
   /** Register a target the first time it is used, then give it a builtin provider only where nothing is bound. */
@@ -988,6 +996,117 @@ export class BoardService {
     } catch (err) {
       this.record(actor, null, 'module-action', `${id}:${action}`, false, (err as Error).message)
       throw new BoardError('hardware', (err as Error).message)
+    }
+  }
+
+  moduleSources(): ModuleSource[] {
+    try { return this.modulesManager.listSources() }
+    catch (err) { throw new BoardError('invalid', (err as Error).message) }
+  }
+
+  saveModuleSource(actor: string, input: { id?: string, name: string, url: string, token?: string | null, enabled?: boolean, insecureTls?: boolean }): ModuleSource {
+    try {
+      const saved = this.modulesManager.saveSource(input)
+      this.record(actor, null, 'module-source-save', `${saved.id} (${saved.url})`, true)
+      this.changed(null)
+      return saved
+    } catch (err) {
+      const msg = (err as Error).message
+      if (msg.includes('不可编辑')) throw new BoardError('forbidden', msg)
+      throw new BoardError('invalid', msg)
+    }
+  }
+
+  removeModuleSource(actor: string, id: string): void {
+    try {
+      this.modulesManager.removeSource(id)
+      this.record(actor, null, 'module-source-remove', id, true)
+      this.changed(null)
+    } catch (err) {
+      const msg = (err as Error).message
+      if (msg.includes('不可删除')) throw new BoardError('forbidden', msg)
+      if (msg.includes('没有找到')) throw new BoardError('not-found', msg)
+      throw new BoardError('invalid', msg)
+    }
+  }
+
+  async syncModuleSources(actor: string, id?: string) {
+    if (id) {
+      try {
+        const res = await this.modulesManager.syncSource(id)
+        this.record(actor, null, 'module-source-sync', `${id} (${res.moduleCount} 个模块)`, true)
+        this.changed(null)
+        return res
+      } catch (err) {
+        this.record(actor, null, 'module-source-sync', id, false, (err as Error).message)
+        throw new BoardError('hardware', (err as Error).message)
+      }
+    }
+    const results = await this.modulesManager.syncAllSources()
+    const okCount = results.filter(r => r.ok).length
+    this.record(actor, null, 'module-source-sync', `全部源 (${okCount}/${results.length})`, okCount > 0 || results.length === 0)
+    this.changed(null)
+    return { results }
+  }
+
+  async moduleMarket(refresh = false): Promise<MarketModule[]> {
+    try { return await this.modulesManager.listMarket({ refresh }) }
+    catch (err) { throw new BoardError('hardware', (err as Error).message) }
+  }
+
+  inspectLocalModule(localPath: string): LocalModulePreview {
+    try { return this.modulesManager.inspectLocal(localPath) }
+    catch (err) { throw new BoardError('invalid', (err as Error).message) }
+  }
+
+  async installModule(actor: string, input: { id?: string, sourceId?: string, version?: string, localPath?: string, mode?: 'link' | 'copy' }): Promise<ModuleInfo> {
+    try {
+      let mod: ModuleInfo
+      if (input.localPath) {
+        const mode = input.mode === 'copy' ? 'copy' : 'link'
+        mod = this.modulesManager.installLocal(input.localPath, mode)
+        this.record(actor, null, 'module-install', `${mod.manifest.id} (${mode === 'link' ? '本地链接' : '本地导入'})`, true)
+      } else if (input.id && input.sourceId) {
+        mod = await this.modulesManager.installFromSource(input.id, input.sourceId, input.version)
+        this.record(actor, null, 'module-install', `${input.id}@${mod.installedVersion ?? mod.manifest.version} ← ${input.sourceId}`, true)
+      } else {
+        throw new BoardError('invalid', '安装模块需要提供 (id + sourceId) 或 localPath')
+      }
+      if (mod.manifest.id === 'power-custom-slots') this.syncCustomSlotsModuleConfig()
+      this.hydrateTargets()
+      this.changed(null)
+      return mod
+    } catch (err) {
+      this.record(actor, null, 'module-install', input.id ?? input.localPath ?? 'unknown', false, (err as Error).message)
+      if (err instanceof BoardError) throw err
+      throw new BoardError('hardware', (err as Error).message)
+    }
+  }
+
+  uninstallModule(actor: string, id: string): void {
+    try {
+      this.modulesManager.uninstall(id)
+      this.hydrateTargets()
+      this.record(actor, null, 'module-uninstall', id, true)
+      this.changed(null)
+    } catch (err) {
+      const msg = (err as Error).message
+      if (msg.includes('没有找到')) throw new BoardError('not-found', msg)
+      throw new BoardError('invalid', msg)
+    }
+  }
+
+  reloadModule(actor: string, id: string): ModuleInfo {
+    try {
+      const mod = this.modulesManager.reload(id)
+      this.hydrateTargets()
+      this.record(actor, null, 'module-reload', `${id}@${mod.manifest.version}`, true)
+      this.changed(null)
+      return mod
+    } catch (err) {
+      const msg = (err as Error).message
+      if (msg.includes('没有找到')) throw new BoardError('not-found', msg)
+      throw new BoardError('hardware', msg)
     }
   }
 

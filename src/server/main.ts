@@ -21,6 +21,7 @@ export async function startBoardd(options: { stateDir: string, port?: number, ho
     hardware: { usb: () => listUsb(), serialAdapters: () => listSerialAdapters(), fastboot: fastbootTool, scripts: scriptRunner },
     firmwareDir: options.firmwareDir,
     modulesDir: options.modulesDir === undefined ? (process.env.BOARDS_MODULES_DIR || '/home/troy/repo/boardlab-modules') : options.modulesDir,
+    managedModulesDir: join(options.stateDir, 'modules'),
     labs: {},
   })
   // Pick up controller changes made in HA while boardd was down (only when HA module is enabled).

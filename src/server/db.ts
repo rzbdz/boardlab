@@ -3,7 +3,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { chmodSync, mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 
-const SCHEMA_VERSION = 5
+const SCHEMA_VERSION = 7
 
 export function openDatabase(file: string): DatabaseSync {
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
@@ -65,7 +65,15 @@ export function openDatabase(file: string): DatabaseSync {
     );
     CREATE INDEX IF NOT EXISTS run_target ON runs(target, started_at);
     CREATE TABLE IF NOT EXISTS modules (
-      id TEXT PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 1, config TEXT NOT NULL DEFAULT '{}'
+      id TEXT PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 1, config TEXT NOT NULL DEFAULT '{}',
+      source_id TEXT, install_kind TEXT NOT NULL DEFAULT 'legacy', install_path TEXT,
+      installed_version TEXT, sha256 TEXT
+    );
+    CREATE TABLE IF NOT EXISTS module_sources (
+      id TEXT PRIMARY KEY, name TEXT NOT NULL, url TEXT NOT NULL, auth_token TEXT,
+      builtin INTEGER NOT NULL DEFAULT 0, enabled INTEGER NOT NULL DEFAULT 1,
+      insecure_tls INTEGER NOT NULL DEFAULT 0,
+      last_sync_at TEXT, last_error TEXT, created_at TEXT NOT NULL
     );
     -- Firmware used to be registered here; it now ships in firmware/.
     DROP TABLE IF EXISTS images;
@@ -84,6 +92,18 @@ export function openDatabase(file: string): DatabaseSync {
   // Version 4 adds boards listed from remote labs, with the lab's own name for each.
   addColumn('boards', 'lab', 'TEXT')
   addColumn('boards', 'lab_device', 'TEXT')
+  // Version 6 adds module marketplace metadata (sources, install kind/path/version/checksum).
+  addColumn('modules', 'source_id', 'TEXT')
+  addColumn('modules', 'install_kind', "TEXT NOT NULL DEFAULT 'legacy'")
+  addColumn('modules', 'install_path', 'TEXT')
+  addColumn('modules', 'installed_version', 'TEXT')
+  addColumn('modules', 'sha256', 'TEXT')
+  // Version 7 adds per-source TLS certificate verification toggle (enabled for internal official GitLab hub).
+  const sourceCols = db.prepare('PRAGMA table_info(module_sources)').all().map(row => String(row.name))
+  if (!sourceCols.includes('insecure_tls')) {
+    db.exec('ALTER TABLE module_sources ADD COLUMN insecure_tls INTEGER NOT NULL DEFAULT 0')
+    db.exec("UPDATE module_sources SET insecure_tls=1 WHERE id='official'")
+  }
   db.exec(`PRAGMA user_version=${SCHEMA_VERSION}`)
   return db
 }

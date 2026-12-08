@@ -49,6 +49,15 @@ export class Registry {
     return this.providers.get(id) ?? null
   }
 
+  removeProvider(id: string): void {
+    if (!this.providers.delete(id)) return
+    for (const [key, list] of [...this.bindingsByKey.entries()]) {
+      const kept = list.filter(item => item.provider.id !== id)
+      if (!kept.length) this.bindingsByKey.delete(key)
+      else this.bindingsByKey.set(key, kept)
+    }
+  }
+
   providerList(): Provider[] {
     return [...this.providers.values()]
   }

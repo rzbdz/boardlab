@@ -232,11 +232,86 @@ export interface ModuleInfo {
   pid: number | null
   status: 'active' | 'disabled' | 'error' | 'starting'
   error?: string | null
+  sourceId?: string | null
+  sourceName?: string | null
+  installKind?: 'registry' | 'local-link' | 'local-copy' | 'legacy'
+  installedVersion?: string | null
+  sha256?: string | null
 }
 
 export interface ModuleConfigState {
   id: string
   config: Record<string, unknown>
+}
+
+export interface ModuleSource {
+  id: string
+  name: string
+  url: string
+  hasToken: boolean
+  builtin: boolean
+  enabled: boolean
+  insecureTls: boolean
+  lastSyncAt: string | null
+  lastError: string | null
+  createdAt: string
+}
+
+export interface RegistryModuleVersion {
+  version: string
+  minBoardlabVersion?: string
+  downloadUrl: string
+  sha256?: string
+  publishedAt?: string
+}
+
+export interface RegistryModuleEntry {
+  id: string
+  name: string
+  category: string
+  description?: string
+  author?: string
+  contracts: string[]
+  versions: RegistryModuleVersion[]
+}
+
+export interface RegistryDocument {
+  schemaVersion: number
+  name?: string
+  updatedAt?: string
+  modules: RegistryModuleEntry[]
+}
+
+export interface MarketModuleSourceOffer {
+  sourceId: string
+  sourceName: string
+  builtin: boolean
+  latestVersion: string
+  versions: RegistryModuleVersion[]
+}
+
+export interface MarketModule {
+  id: string
+  name: string
+  category: string
+  description?: string
+  author?: string
+  contracts: string[]
+  latestVersion: string
+  sources: MarketModuleSourceOffer[]
+  installed: {
+    version: string
+    sourceId: string | null
+    sourceName: string | null
+    installKind: 'registry' | 'local-link' | 'local-copy' | 'legacy'
+    enabled: boolean
+  } | null
+}
+
+export interface LocalModulePreview {
+  path: string
+  manifest: ModuleManifest
+  alreadyInstalled: boolean
 }
 
 /** `gateToken` lets the holder type through serial-mux directly (`smtty --token`); boardd uses it for its own input. */

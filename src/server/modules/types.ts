@@ -46,6 +46,11 @@ export interface ModuleInfo {
   pid: number | null
   status: 'active' | 'disabled' | 'error' | 'starting'
   error?: string | null
+  sourceId?: string | null
+  sourceName?: string | null
+  installKind?: 'registry' | 'local-link' | 'local-copy' | 'legacy'
+  installedVersion?: string | null
+  sha256?: string | null
 }
 
 /** JSON-RPC 2.0 message structures */
