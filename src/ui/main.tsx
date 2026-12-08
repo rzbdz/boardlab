@@ -1,26 +1,42 @@
-/** BoardLab Web Workbench: boards, modules, scan wizard, settings, history and live serial console. */
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+/** BoardLab Web Workbench: boards, modules, dynamic module tabs, history audit center and live serial console. */
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
-import type { Action, Board, Chip, LabSettings, Lease, Proposal, Scan, ScanRow, Slot, State } from '../shared/types.ts'
+import type { Board, Chip, LabSettings, Lease, ModuleInfo, Proposal, Scan, ScanRow, Slot, State } from '../shared/types.ts'
 import { api, identity } from './api.ts'
+import { HistoryTab } from './history.tsx'
 import {
   IconCpu, IconHistory, IconLock, IconModules, IconMoon, IconRadar,
-  IconRefresh, IconSettings, IconSun, IconTerminal, IconUnlock, IconX, IconZap,
+  IconRefresh, IconSun, IconTerminal, IconUnlock, IconX, IconZap,
 } from './icons.tsx'
 import { ModulesTab } from './modules.tsx'
 
-type Tab = 'boards' | 'modules' | 'scan' | 'settings' | 'history'
+type Tab = 'boards' | 'modules' | 'scan' | 'history'
 type Theme = 'light' | 'dark'
 
 const THEME_KEY = 'boards.theme'
 
-const TABS: Array<{ key: Tab, label: string, subtitle: string, icon: ReactNode }> = [
-  { key: 'boards', label: '板子', subtitle: '查看实验台开发板、租约队列与实时串口控制台', icon: <IconCpu size={16} /> },
-  { key: 'modules', label: '模块', subtitle: '管理已安装模块、多源模块市场、自定义源与本地开发挂载', icon: <IconModules size={16} /> },
-  { key: 'scan', label: '扫描', subtitle: '自动探测槽位上的串口、下载口与板卡型号', icon: <IconRadar size={16} /> },
-  { key: 'settings', label: '设置', subtitle: '管理远程实验室与内置固件', icon: <IconSettings size={16} /> },
-  { key: 'history', label: '历史', subtitle: '审计操作记录、租约流转与历史扫描结果', icon: <IconHistory size={16} /> },
+interface NavTabItem {
+  key: Tab
+  label: string
+  subtitle: string
+  icon: ReactNode
+  order: number
+}
+
+const BASE_TABS: NavTabItem[] = [
+  { key: 'boards', label: '板子', subtitle: '查看实验台开发板、租约队列与实时串口控制台', icon: <IconCpu size={16} />, order: 10 },
+  { key: 'modules', label: '模块', subtitle: '管理已安装模块、多源模块市场、自定义源与本地开发挂载', icon: <IconModules size={16} />, order: 30 },
+  { key: 'history', label: '历史', subtitle: '按功能分组审计操作记录、租约流转与历史扫描结果', icon: <IconHistory size={16} />, order: 40 },
 ]
+
+function navIcon(name?: string): ReactNode {
+  switch (name) {
+    case 'radar': return <IconRadar size={16} />
+    case 'cpu': return <IconCpu size={16} />
+    case 'history': return <IconHistory size={16} />
+    default: return <IconModules size={16} />
+  }
+}
 
 const pad = (n: number) => String(n).padStart(2, '0')
 function time(iso: string | null, withDate = true) {
@@ -45,6 +61,7 @@ const ACTIONS: Record<string, string> = {
   'lab-config': '配置实验室', 'lab-test': '验证实验室', 'lab-sync': '实验室板子变动', 'lab-add': '添加实验室板子', 'lab-remove': '去掉实验室板子',
   'module-config': '配置模块', 'module-toggle': '切换模块', 'module-enable': '启用模块', 'module-disable': '禁用模块', 'module-action': '模块动作',
   'module-install': '安装模块', 'module-uninstall': '卸载模块', 'module-reload': '重载模块',
+  'module-file-upload': '上传模块文件', 'module-file-restore': '恢复默认文件',
   'module-source-save': '保存模块源', 'module-source-remove': '删除模块源', 'module-source-sync': '同步模块源',
 }
 const MODE: Record<Board['mode'], string> = { unknown: '状态未知', normal: '已复位', resetting: '复位中', fastboot: 'fastboot 模式' }
@@ -381,7 +398,7 @@ function BoardsTab(props: { state: State, busy: boolean, onPrompt: (prompt: Prom
           ? <div className="grid">{shown.map(board => <BoardCard key={board.name} board={board} state={state} busy={props.busy} onPrompt={props.onPrompt} onRun={props.onRun} onConsole={b => props.onConsole(b.name)} />)}</div>
           : activeView === 'boards'
             ? <div className="blank"><p>还没有发现本地板子。</p><button className="primary" onClick={() => props.onTab('scan')}>去扫描</button></div>
-            : <div className="blank"><p>这个实验室里还没有板子。</p><button className="primary" onClick={() => props.onTab('settings')}>去设置</button></div>)}
+            : <div className="blank"><p>这个实验室里还没有板子。</p><button className="primary" onClick={() => props.onTab('modules')}>去模块</button></div>)}
         {activeView === 'empty' && (empty.length
           ? (
             <ul className="empty-list">
@@ -703,79 +720,6 @@ function ScriptSlots(props: { state: State, onPrompt: (prompt: Prompt) => void, 
   )
 }
 
-// ---------- history ----------
-
-function HistoryTab({ refreshKey }: { refreshKey: number }) {
-  const [history, setHistory] = useState<{ actions: Action[], leases: Lease[], scans: Scan[] } | null>(null)
-  const [board, setBoard] = useState('')
-  const [limit, setLimit] = useState(40)
-  useEffect(() => { void api.history().then(setHistory) }, [refreshKey])
-  if (!history) return <p className="muted">加载中…</p>
-  const boards = [...new Set(history.actions.map(action => action.board).filter((name): name is string => !!name))].sort()
-  const actions = history.actions.filter(action => !board || action.board === board)
-  return (
-    <div className="stack narrow">
-      <Section title="操作记录" extra={
-        <select value={board} onChange={event => { setBoard(event.target.value); setLimit(40) }} aria-label="按板子筛选">
-          <option value="">全部板子</option>
-          {boards.map(name => <option key={name} value={name}>{name}</option>)}
-        </select>
-      }>
-        <ul className="log">
-          {actions.slice(0, limit).map(action => (
-            <li key={action.id} className={action.ok ? '' : 'failed'}>
-              <time>{time(action.at)}</time>
-              <span className="actor">{who(action.actor)}</span>
-              <span className="what">
-                <b>{ACTIONS[action.kind] ?? action.kind}</b>
-                {action.board && <span className="tag">{action.board}</span>}
-                {action.detail && <span className="muted detail">{shortenLinks(action.detail)}</span>}
-                {!action.ok && <span className="warn-text detail">失败：{action.message}</span>}
-              </span>
-            </li>
-          ))}
-        </ul>
-        {actions.length > limit && (
-          <div style={{ marginTop: 10 }}>
-            <button className="link" onClick={() => setLimit(limit + 80)}>显示更多（还有 {actions.length - limit} 条）</button>
-          </div>
-        )}
-      </Section>
-      <Section title="锁记录">
-        <ul className="log">
-          {history.leases.slice(0, 40).map(lease => (
-            <li key={lease.id}>
-              <time>{time(lease.startedAt)}</time>
-              <span className="actor">{who(lease.holder)}</span>
-              <span className="what">
-                <span className="tag">{lease.board}</span>
-                <span className="muted detail">{lease.purpose}</span>
-                <span className={lease.status === 'stolen' ? 'warn-text detail' : 'detail'}>
-                  {LEASE[lease.status]}{lease.status !== 'held' ? ` · ${time(lease.endedAt)}` : ''}{lease.status === 'stolen' && lease.endReason ? ` · ${lease.endReason}` : ''}
-                </span>
-              </span>
-            </li>
-          ))}
-        </ul>
-      </Section>
-      <Section title="扫描记录">
-        {history.scans.map(scan => (
-          <details key={scan.id} className="scan-record">
-            <summary>
-              <time>{time(scan.startedAt)}</time>
-              <span>{who(scan.holder)}</span>
-              <span className="muted">槽位 {scan.scope.join('、')}</span>
-              <Pill tone={scan.status === 'done' ? 'ok' : 'err'}>{STATUS[scan.status]}</Pill>
-            </summary>
-            <ScanResult rows={scan.result} />
-          </details>
-        ))}
-        {!history.scans.length && <p className="muted">还没有扫描过。</p>}
-      </Section>
-    </div>
-  )
-}
-
 // ---------- shell ----------
 
 function useToasts() {
@@ -791,7 +735,11 @@ function useToasts() {
 function App() {
   const [theme, setTheme] = useTheme()
   const [state, setState] = useState<State | null>(null)
-  const [tab, setTab] = useState<Tab>(() => (TABS.find(t => `#${t.key}` === location.hash)?.key) ?? 'boards')
+  const [modules, setModules] = useState<ModuleInfo[]>([])
+  const [tab, setTab] = useState<Tab>(() => {
+    const hash = location.hash.slice(1)
+    return hash === 'boards' || hash === 'modules' || hash === 'scan' || hash === 'history' ? hash : 'boards'
+  })
   const [prompt, setPrompt] = useState<Prompt | null>(null)
   const [busy, setBusy] = useState(false)
   const [refreshKey, setRefreshKey] = useState(0)
@@ -801,7 +749,13 @@ function App() {
   const [consoleBoard, setConsoleBoard] = useState<string | null>(null)
 
   const refresh = useCallback(async () => {
-    try { const next = await api.state(); you.current = next.you; setState(next); setConnected(true) } catch { setConnected(false) }
+    try {
+      const [next, mods] = await Promise.all([api.state(), api.modules().catch(() => ({ modules: [] }))])
+      you.current = next.you
+      setState(next)
+      setModules(mods.modules)
+      setConnected(true)
+    } catch { setConnected(false) }
     setRefreshKey(key => key + 1)
   }, [])
 
@@ -836,9 +790,36 @@ function App() {
     finally { setBusy(false); void refresh() }
   }, [refresh, show])
 
+  const visibleTabs = useMemo<NavTabItem[]>(() => {
+    const hasSlots = (state?.slots.length ?? 0) > 0
+    const injected: NavTabItem[] = []
+    for (const mod of modules) {
+      if (!mod.enabled) continue
+      for (const nt of mod.manifest.ui?.navTabs ?? []) {
+        if (nt.when === 'hasSlots' && !hasSlots) continue
+        if (nt.key !== 'scan') continue
+        if (injected.some(item => item.key === nt.key)) continue
+        injected.push({
+          key: nt.key,
+          label: nt.label,
+          subtitle: nt.subtitle ?? '',
+          icon: navIcon(nt.icon),
+          order: nt.order ?? 25,
+        })
+      }
+    }
+    return [...BASE_TABS, ...injected].sort((a, b) => a.order - b.order)
+  }, [modules, state?.slots.length])
+
+  useEffect(() => {
+    if (state && !visibleTabs.some(t => t.key === tab)) {
+      setTab('boards')
+    }
+  }, [state, visibleTabs, tab])
+
   const current = state?.boards.find(board => board.name === consoleBoard)
   const consoleOpen = !!current
-  const activeTabMeta = TABS.find(t => t.key === tab)!
+  const activeTabMeta = visibleTabs.find(t => t.key === tab) ?? BASE_TABS[0]!
 
   return (
     <div className="shell">
@@ -852,7 +833,7 @@ function App() {
         </div>
 
         <nav className="nav-list" role="tablist" aria-label="页面">
-          {TABS.map(item => (
+          {visibleTabs.map(item => (
             <button
               key={item.key}
               role="tab"
@@ -932,8 +913,7 @@ function App() {
               : tab === 'boards' ? <BoardsTab state={state} busy={busy} onPrompt={setPrompt} onRun={run} onConsole={setConsoleBoard} onTab={setTab} />
               : tab === 'modules' ? <ModulesTab state={state} onPrompt={setPrompt} onRun={run} onError={text => show(text, true)} ui={{ Pill, Section, Dialog, SegTabs, ScriptSlots, time }} />
               : tab === 'scan' ? <ScanTab state={state} onPrompt={setPrompt} onRun={run} />
-              : tab === 'settings' ? <SettingsTab state={state} onPrompt={setPrompt} onRun={run} onError={text => show(text, true)} />
-              : <HistoryTab refreshKey={refreshKey} />}
+              : <HistoryTab refreshKey={refreshKey} ui={{ Pill, SegTabs, ScanResult, time, who, shortenLinks, ACTIONS, STATUS, LEASE }} />}
           </div>
         </main>
       </div>

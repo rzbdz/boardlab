@@ -91,6 +91,7 @@ export function ModulesTab(props: {
         state={props.state}
         onPrompt={props.onPrompt}
         onBack={() => { setSelectedId(null); void reloadAll(false) }}
+        onRefresh={() => reloadAll(false)}
         onRun={props.onRun}
         onError={props.onError}
         ui={props.ui}
@@ -797,38 +798,93 @@ function LocalInstallModal(props: {
   )
 }
 
+function formatBytes(size: number | null): string {
+  if (size === null || !Number.isFinite(size)) return '未知大小'
+  if (size < 1024) return `${size} B`
+  if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`
+  return `${(size / (1024 * 1024)).toFixed(2)} MB`
+}
+
+function arrayBufferToBase64(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer)
+  const chunk = 0x8000
+  let binary = ''
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk))
+  }
+  return btoa(binary)
+}
+
 function ModuleDetailView(props: {
   module: ModuleInfo
   state: State
   onPrompt: (prompt: any) => void
   onBack: () => void
+  onRefresh: () => Promise<void>
   onRun: Run
   onError: (text: string) => void
   ui: ModulesUiPrimitives
 }) {
-  const { Pill, Section, ScriptSlots } = props.ui
+  const { Pill, Section, ScriptSlots, time } = props.ui
   const m = props.module.manifest
-  const [config, setConfig] = useState<Record<string, unknown>>({})
+  const fields = m.ui?.fields ?? []
+  const actions = m.ui?.actions ?? []
+  const files = props.module.files ?? []
+  const editMode = Boolean(m.ui?.editMode && fields.length > 0)
+
+  const buildInitialConfig = (raw: Record<string, unknown>) => {
+    const next: Record<string, unknown> = { ...raw }
+    for (const f of fields) {
+      if ((next[f.key] === undefined || next[f.key] === null || next[f.key] === '') && f.default !== undefined) {
+        next[f.key] = f.default
+      }
+    }
+    return next
+  }
+
+  const [config, setConfig] = useState<Record<string, unknown>>(() => buildInitialConfig({}))
+  const [savedConfig, setSavedConfig] = useState<Record<string, unknown>>(() => buildInitialConfig({}))
+  const [editing, setEditing] = useState(!editMode)
   const [loading, setLoading] = useState(true)
   const [actionOutput, setActionOutput] = useState<string | null>(null)
+  const [uploadingKey, setUploadingKey] = useState<string | null>(null)
 
   useEffect(() => {
     let mounted = true
+    setEditing(!editMode)
     api.moduleConfig(m.id)
-      .then(res => { if (mounted) setConfig(res.config) })
+      .then(res => {
+        if (!mounted) return
+        const merged = buildInitialConfig(res.config)
+        setConfig(merged)
+        setSavedConfig(merged)
+      })
       .catch(e => props.onError((e as Error).message))
       .finally(() => { if (mounted) setLoading(false) })
     return () => { mounted = false }
-  }, [m.id, props.onError])
-
-  const fields = m.ui?.fields ?? []
-  const actions = m.ui?.actions ?? []
+  }, [m.id, editMode, props.onError])
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault()
+    const patch: Record<string, unknown> = {}
+    for (const f of fields) {
+      patch[f.key] = config[f.key]
+    }
     await props.onRun('已保存模块配置', async () => {
-      await api.saveModuleConfig(m.id, config)
+      const res = await api.saveModuleConfig(m.id, patch)
+      const merged = buildInitialConfig(res.config)
+      setConfig(merged)
+      setSavedConfig(merged)
+      if (editMode) setEditing(false)
     })
+  }
+
+  const handleRestoreDefaults = () => {
+    const defaults: Record<string, unknown> = { ...config }
+    for (const f of fields) {
+      if (f.default !== undefined) defaults[f.key] = f.default
+    }
+    setConfig(defaults)
   }
 
   const handleAction = async (actionId: string, label: string) => {
@@ -836,6 +892,29 @@ function ModuleDetailView(props: {
     await props.onRun(`${label}完成`, async () => {
       const res = await api.runModuleAction(m.id, actionId)
       setActionOutput(JSON.stringify(res, null, 2))
+    })
+  }
+
+  const handleFileUpload = async (key: string, label: string, file: File) => {
+    setUploadingKey(key)
+    try {
+      const buf = await file.arrayBuffer()
+      const contentBase64 = arrayBufferToBase64(buf)
+      await props.onRun(`已上传 ${label}`, async () => {
+        await api.uploadModuleFile(m.id, key, file.name, contentBase64)
+        await props.onRefresh()
+      })
+    } catch (e) {
+      props.onError((e as Error).message)
+    } finally {
+      setUploadingKey(null)
+    }
+  }
+
+  const handleFileRestore = async (key: string, label: string) => {
+    await props.onRun(`已恢复 ${label} 为内置默认`, async () => {
+      await api.restoreModuleFile(m.id, key)
+      await props.onRefresh()
     })
   }
 
@@ -871,12 +950,64 @@ function ModuleDetailView(props: {
         </div>
       </div>
 
-      {m.id === 'power-custom-slots' ? (
+      {files.length > 0 && (
+        <Section title="模块内置固件与文件">
+          <p className="muted" style={{ marginBottom: 12 }}>文件存放在当前模块目录内；上传替换后立即生效，也可随时恢复模块内置默认版本。</p>
+          <div className="mod-files-list">
+            {files.map(f => (
+              <div key={f.key} className="mod-file-row">
+                <div className="mod-file-main">
+                  <div className="mod-file-head">
+                    <strong>{f.label}</strong>
+                    <span className={`source-chip ${f.isCustom ? 'dev' : 'official'}`}>
+                      {f.isCustom ? '已上传自定义' : '模块内置默认'}
+                    </span>
+                  </div>
+                  {f.description && <p className="muted" style={{ fontSize: 12.5 }}>{f.description}</p>}
+                  <div className="mod-file-meta">
+                    <code>{f.filename}</code>
+                    <span>{formatBytes(f.size)}</span>
+                    {f.sha256 && <code title={f.sha256}>sha256 {f.sha256.slice(0, 12)}…</code>}
+                    {f.updatedAt && <span>更新于 {time(f.updatedAt)}</span>}
+                  </div>
+                </div>
+                <div className="actions">
+                  <label className="file-upload-btn">
+                    <span>{uploadingKey === f.key ? '上传中…' : '上传替换'}</span>
+                    <input
+                      type="file"
+                      accept={f.accept}
+                      disabled={uploadingKey === f.key}
+                      onChange={e => {
+                        const picked = e.target.files?.[0]
+                        e.target.value = ''
+                        if (picked) void handleFileUpload(f.key, f.label, picked)
+                      }}
+                    />
+                  </label>
+                  {f.isCustom && (
+                    <button type="button" onClick={() => void handleFileRestore(f.key, f.label)}>
+                      恢复默认
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        </Section>
+      )}
+
+      {(m.id === 'control-custom-slots' || m.id === 'power-custom-slots') ? (
         props.module.enabled
           ? <ScriptSlots state={props.state} onPrompt={props.onPrompt} onRun={props.onRun} />
           : <Section title={m.ui?.title || '自定义槽位'}><p className="muted">模块已关闭，启用后可管理自定义槽位并恢复对应槽位与板子显示。</p></Section>
       ) : (
-        <Section title={m.ui?.title || '模块设置'}>
+        <Section
+          title={m.ui?.title || '模块设置'}
+          extra={editMode && !editing ? (
+            <button type="button" onClick={() => setEditing(true)}>编辑</button>
+          ) : undefined}
+        >
           {m.ui?.description && <p className="muted" style={{ marginBottom: 14 }}>{m.ui.description}</p>}
           {loading ? <p className="muted">加载配置中…</p> : (
             <form className="form-grid" onSubmit={handleSave}>
@@ -887,6 +1018,7 @@ function ModuleDetailView(props: {
                   {f.type === 'password' ? (
                     <input
                       type="password"
+                      disabled={editMode && !editing}
                       value={String(config[f.key] ?? '')}
                       onChange={e => setConfig({ ...config, [f.key]: e.target.value })}
                       placeholder={f.placeholder}
@@ -895,12 +1027,14 @@ function ModuleDetailView(props: {
                   ) : f.type === 'boolean' ? (
                     <input
                       type="checkbox"
+                      disabled={editMode && !editing}
                       checked={Boolean(config[f.key])}
                       onChange={e => setConfig({ ...config, [f.key]: e.target.checked })}
                     />
                   ) : f.type === 'text' ? (
                     <textarea
                       rows={4}
+                      disabled={editMode && !editing}
                       value={String(config[f.key] ?? '')}
                       onChange={e => setConfig({ ...config, [f.key]: e.target.value })}
                       placeholder={f.placeholder}
@@ -908,6 +1042,7 @@ function ModuleDetailView(props: {
                   ) : (
                     <input
                       type={f.type === 'number' ? 'number' : 'text'}
+                      disabled={editMode && !editing}
                       value={String(config[f.key] ?? '')}
                       onChange={e => setConfig({ ...config, [f.key]: f.type === 'number' ? Number(e.target.value) : e.target.value })}
                       placeholder={f.placeholder}
@@ -918,7 +1053,13 @@ function ModuleDetailView(props: {
               ))}
 
               <div className="actions span" style={{ paddingTop: 6 }}>
-                {fields.length > 0 && <button className="primary">保存配置</button>}
+                {fields.length > 0 && (!editMode || editing) && <button className="primary">保存配置</button>}
+                {editMode && editing && (
+                  <>
+                    <button type="button" onClick={handleRestoreDefaults}>恢复默认参数</button>
+                    <button type="button" onClick={() => { setConfig(savedConfig); setEditing(false) }}>取消</button>
+                  </>
+                )}
                 {actions.map(a => (
                   <button
                     key={a.id}
