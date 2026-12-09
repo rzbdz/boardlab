@@ -1,0 +1,238 @@
+/* Temporary scoped styles for legacy History, Scan and Modules pages until redesigned. */
+
+.legacy-scope {
+  --bg: var(--surface);
+  --bg-subtle: var(--surface-subtle);
+  --bg-inset: var(--surface-subtle);
+  --border: var(--hairline);
+  --ok: var(--free);
+  --ok-soft: var(--free-soft);
+  --err: var(--danger);
+  --err-soft: var(--danger-soft);
+  --radius: var(--radius-panel);
+  --radius-lg: var(--radius-panel);
+  --shadow-sm: var(--panel-shadow);
+  --shadow-md: var(--menu-shadow);
+  --shadow-lg: var(--sheet-shadow);
+}
+
+.legacy-scope .muted { color: var(--fg-3); }
+.legacy-scope .warn-text { color: var(--warn); }
+.legacy-scope .err-text { color: var(--err); }
+.legacy-scope .ok-text { color: var(--ok); }
+.legacy-scope .grow { flex: 1 1 auto; min-width: 0; }
+.legacy-scope .label-inline { font-size: var(--text-xs); color: var(--fg-3); white-space: nowrap; }
+.legacy-scope code { font-size: var(--text-xs); overflow-wrap: anywhere; }
+.legacy-scope time { font-size: var(--text-xs); color: var(--fg-3); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.legacy-scope small { font-size: var(--text-xs); color: var(--fg-3); }
+
+/* Controls */
+.legacy-scope button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  height: 32px; padding: 0 var(--space-3); border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong); background: var(--surface); color: var(--fg);
+  font-size: var(--text-sm); font-weight: 500; cursor: pointer; white-space: nowrap;
+}
+.legacy-scope button:hover:not(:disabled) { background: var(--surface-hover); }
+.legacy-scope button:disabled { opacity: 0.45; cursor: not-allowed; }
+.legacy-scope button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
+.legacy-scope button.primary:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
+.legacy-scope button.danger { color: var(--err); border-color: var(--err-border); background: var(--surface); }
+.legacy-scope button.danger:hover:not(:disabled) { background: var(--err-soft); border-color: var(--err); }
+.legacy-scope button.link { border: none; background: none; padding: 0 var(--space-1); height: auto; color: var(--accent); }
+.legacy-scope button.link:hover:not(:disabled) { background: none; text-decoration: underline; }
+
+.legacy-scope input,
+.legacy-scope select,
+.legacy-scope textarea {
+  color: var(--fg); background: var(--surface); border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm); font-size: var(--text-sm);
+}
+.legacy-scope input, .legacy-scope select { height: 34px; padding: 0 10px; width: 100%; min-width: 0; }
+.legacy-scope select { width: auto; padding-right: 26px; }
+.legacy-scope textarea { width: 100%; padding: var(--space-2) 10px; font: var(--text-xs)/1.5 var(--mono); resize: vertical; }
+
+.legacy-scope .toggle-switch {
+  position: relative; width: 38px; height: 22px; padding: 0; border-radius: var(--radius-pill);
+  border: 1px solid var(--border-strong); background: var(--surface-subtle); flex: none;
+}
+.legacy-scope .toggle-switch::after {
+  content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px;
+  border-radius: 50%; background: var(--fg-3); transition: transform 0.16s ease;
+}
+.legacy-scope .toggle-switch.on { background: var(--accent); border-color: var(--accent); }
+.legacy-scope .toggle-switch.on::after { transform: translateX(16px); background: var(--accent-fg); }
+
+/* Pills, dots, tags */
+.legacy-scope .pill {
+  display: inline-flex; align-items: center; gap: 6px; height: 22px; padding: 0 9px;
+  border-radius: var(--radius-pill); font-size: var(--text-xs); font-weight: 500; white-space: nowrap;
+  border: 1px solid transparent;
+}
+.legacy-scope .pill i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.legacy-scope .pill-ok { background: var(--ok-soft); color: var(--ok); border-color: var(--ok-border); }
+.legacy-scope .pill-warn { background: var(--warn-soft); color: var(--warn); border-color: var(--warn-border); }
+.legacy-scope .pill-mine { background: var(--accent-soft); color: var(--accent); }
+.legacy-scope .pill-err { background: var(--err-soft); color: var(--err); border-color: var(--err-border); }
+
+.legacy-scope .dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; flex: none; }
+.legacy-scope .dot-ok { background: var(--ok); }
+.legacy-scope .dot-off { background: var(--border-strong); }
+.legacy-scope .dot-err { background: var(--err); }
+.legacy-scope .status-dot.ok { background: var(--ok); }
+.legacy-scope .status-dot.err { background: var(--err); }
+
+.legacy-scope .tag, .legacy-scope .slot-tag {
+  display: inline-flex; align-items: center; font-family: var(--mono); font-size: var(--text-xs);
+  color: var(--fg-2); background: var(--surface-subtle); border: 1px solid var(--hairline);
+  border-radius: var(--radius-xs); padding: 1px 7px; white-space: nowrap;
+}
+.legacy-scope .slot-tag.ghost { background: transparent; border-color: transparent; color: var(--fg-3); }
+.legacy-scope .kind-badge {
+  display: inline-flex; align-items: center; font-size: var(--text-xs); font-weight: 600;
+  color: var(--accent); background: var(--accent-soft); border-radius: var(--radius-xs);
+  padding: 2px 8px; white-space: nowrap;
+}
+
+/* Layout & Panels */
+.legacy-scope .stack { display: flex; flex-direction: column; gap: var(--space-4); min-width: 0; }
+.legacy-scope .stack.narrow { max-width: 920px; }
+.legacy-scope .actions { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
+.legacy-scope .columns { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: var(--space-4); align-items: start; }
+@media (max-width: 960px) { .legacy-scope .columns { grid-template-columns: minmax(0, 1fr); } }
+.legacy-scope .panel { padding: var(--space-5); }
+.legacy-scope .panel-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); flex-wrap: wrap; margin-bottom: var(--space-3); }
+.legacy-scope .panel-head h3 { font-size: var(--text-md); font-weight: 600; }
+.legacy-scope .blank {
+  padding: var(--space-8) var(--space-5); text-align: center; background: var(--surface);
+  border: 1px dashed var(--border-strong); border-radius: var(--radius-panel);
+  display: flex; flex-direction: column; align-items: center; gap: var(--space-3);
+}
+.legacy-scope .seg-tabs {
+  display: inline-flex; align-items: center; gap: 2px; padding: 3px;
+  background: var(--surface-subtle); border: 1px solid var(--hairline); border-radius: var(--radius-control);
+}
+.legacy-scope .seg-tabs button { height: 28px; padding: 0 var(--space-3); border: none; border-radius: var(--radius-xs); background: transparent; color: var(--fg-2); }
+.legacy-scope .seg-tabs button.active { background: var(--surface); color: var(--fg); box-shadow: var(--control-shadow); font-weight: 600; }
+.legacy-scope .seg-tabs .num { margin-left: 4px; font-family: var(--mono); font-size: var(--text-xs); color: var(--fg-3); }
+
+/* Scan */
+.legacy-scope .toggles { border: none; padding: 0; margin: var(--space-3) 0; display: flex; flex-wrap: wrap; gap: var(--space-2); }
+.legacy-scope .toggles label { display: inline-flex; align-items: center; gap: var(--space-2); padding: 6px var(--space-3); border-radius: var(--radius-sm); border: 1px solid var(--hairline); background: var(--surface-subtle); cursor: pointer; font-size: var(--text-sm); }
+.legacy-scope .toggles label.on { border-color: var(--accent); background: var(--accent-soft); }
+.legacy-scope .toggles input[type="checkbox"] { width: 15px; height: 15px; padding: 0; accent-color: var(--accent); }
+.legacy-scope .steps, .legacy-scope .result, .legacy-scope .proposals, .legacy-scope .images { list-style: none; padding: 0; display: flex; flex-direction: column; gap: var(--space-2); }
+.legacy-scope .steps li { display: flex; align-items: baseline; gap: 10px; padding: var(--space-1) 0; border-bottom: 1px solid var(--hairline-soft); font-size: var(--text-sm); }
+.legacy-scope .result li, .legacy-scope .proposals li, .legacy-scope .images li {
+  padding: var(--space-3); border-radius: var(--radius-sm); background: var(--surface-subtle);
+  border: 1px solid var(--hairline); display: flex; flex-direction: column; gap: 6px;
+}
+.legacy-scope .proposals li, .legacy-scope .images li { flex-direction: row; align-items: center; flex-wrap: wrap; }
+.legacy-scope .proposals .board-name { width: 180px; height: 32px; }
+.legacy-scope .result-head, .legacy-scope .result-chip { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; font-size: var(--text-sm); }
+.legacy-scope .flag { font-size: var(--text-xs); color: var(--warn); }
+.legacy-scope .evidence { margin-top: var(--space-3); border-top: 1px solid var(--hairline); }
+.legacy-scope .evidence details { border-bottom: 1px solid var(--hairline-soft); padding: var(--space-2) 0; }
+.legacy-scope .evidence summary { cursor: pointer; font-size: var(--text-sm); color: var(--fg-2); }
+.legacy-scope pre { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--surface-subtle); border: 1px solid var(--hairline); padding: var(--space-3); border-radius: var(--radius-sm); font-size: var(--text-xs); max-height: 280px; overflow: auto; margin: var(--space-2) 0 0; }
+
+/* Forms */
+.legacy-scope .form { display: flex; flex-direction: column; gap: var(--space-3); }
+.legacy-scope .form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3); }
+.legacy-scope .form-grid .span { grid-column: 1 / -1; }
+.legacy-scope .form label, .legacy-scope .form-grid label { display: flex; flex-direction: column; gap: 5px; font-size: var(--text-xs); font-weight: 500; color: var(--fg-2); }
+.legacy-scope .image-form { margin-top: var(--space-3); padding-top: var(--space-3); border-top: 1px solid var(--hairline); }
+
+/* Modules */
+.legacy-scope .mod-shell, .legacy-scope .hist-shell { display: flex; flex-direction: column; gap: var(--space-4); }
+.legacy-scope .mod-bar { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); flex-wrap: wrap; border-bottom: 1px solid var(--hairline); padding-bottom: var(--space-3); }
+.legacy-scope .mod-tabs { display: inline-flex; align-items: center; gap: var(--space-1); }
+.legacy-scope .mod-tab { border-color: transparent; background: transparent; color: var(--fg-2); }
+.legacy-scope .mod-tab.active { background: var(--surface); border-color: var(--hairline); color: var(--fg); font-weight: 600; }
+.legacy-scope .mod-tab-count { font-family: var(--mono); font-size: var(--text-xs); color: var(--fg-3); }
+.legacy-scope .mod-tab-alert { width: 6px; height: 6px; border-radius: 50%; background: var(--warn); }
+.legacy-scope .mod-filter-bar { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); flex-wrap: wrap; }
+.legacy-scope .mod-filter-pills { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.legacy-scope .filter-pill { height: 28px; padding: 0 10px; border-radius: var(--radius-pill); border: 1px solid var(--hairline); background: var(--surface); color: var(--fg-2); font-size: var(--text-xs); }
+.legacy-scope .filter-pill.active { background: var(--fg); border-color: var(--fg); color: var(--fg-inv); }
+.legacy-scope .mod-summary-stat { display: inline-flex; align-items: center; gap: 6px; font-size: var(--text-xs); color: var(--fg-2); }
+.legacy-scope .mod-search { width: min(280px, 100%); }
+.legacy-scope .mod-source-select { margin-left: auto; }
+.legacy-scope .mod-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 360px), 1fr)); gap: var(--space-4); }
+.legacy-scope .mod-card { display: flex; flex-direction: column; gap: var(--space-3); padding: var(--space-5); background: var(--surface); border: 1px solid var(--hairline); border-radius: var(--radius-panel); box-shadow: var(--panel-shadow); }
+.legacy-scope .mod-card.is-disabled { opacity: 0.78; }
+.legacy-scope .mod-card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-3); }
+.legacy-scope .mod-card-title-row { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
+.legacy-scope .module-card-title { cursor: pointer; font-size: var(--text-md); font-weight: 600; }
+.legacy-scope .mod-ver { font-size: var(--text-xs); color: var(--fg-3); background: var(--surface-subtle); border-radius: var(--radius-xs); padding: 1px 6px; }
+.legacy-scope .mod-update-tag { font-family: var(--mono); font-size: var(--text-xs); font-weight: 600; color: var(--ok); background: var(--ok-soft); border: 1px solid var(--ok-border); border-radius: var(--radius-xs); padding: 1px 6px; }
+.legacy-scope .mod-card-sub { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: var(--text-xs); color: var(--fg-3); }
+.legacy-scope .mod-origin-dev { color: var(--warn); font-weight: 500; }
+.legacy-scope .mod-card-desc { font-size: var(--text-sm); color: var(--fg-2); line-height: 1.5; }
+.legacy-scope .mod-meta-strip { display: flex; flex-direction: column; gap: var(--space-1); padding: var(--space-2) var(--space-3); border-radius: var(--radius-sm); background: var(--surface-subtle); border: 1px solid var(--hairline); font-size: var(--text-xs); }
+.legacy-scope .mod-meta-pair { display: flex; justify-content: space-between; gap: var(--space-3); color: var(--fg-2); }
+.legacy-scope .mod-card-foot { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); flex-wrap: wrap; padding-top: var(--space-3); border-top: 1px solid var(--hairline-soft); margin-top: auto; }
+.legacy-scope .mod-card-status { display: inline-flex; align-items: center; gap: 6px; font-size: var(--text-xs); color: var(--fg-2); flex-wrap: wrap; }
+.legacy-scope .mod-contract-inline { font-size: var(--text-xs); color: var(--fg-3); background: var(--surface-subtle); padding: 1px 6px; border-radius: var(--radius-xs); }
+.legacy-scope .source-table { display: flex; flex-direction: column; border: 1px solid var(--hairline); border-radius: var(--radius-panel); background: var(--surface); overflow: hidden; }
+.legacy-scope .source-card { display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-4) var(--space-5); border-top: 1px solid var(--hairline-soft); }
+.legacy-scope .source-card:first-child { border-top: none; }
+.legacy-scope .source-card-top, .legacy-scope .source-card-meta { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); flex-wrap: wrap; }
+.legacy-scope .source-card-title { display: inline-flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
+.legacy-scope .source-card-url { font-size: var(--text-xs); color: var(--fg-2); background: var(--surface-subtle); border: 1px solid var(--hairline); border-radius: var(--radius-xs); padding: 2px 8px; }
+.legacy-scope .source-card-notice { display: flex; align-items: baseline; gap: var(--space-2); padding: var(--space-2) var(--space-3); border-radius: var(--radius-sm); background: var(--warn-soft); border: 1px solid var(--warn-border); color: var(--warn); font-size: var(--text-xs); }
+.legacy-scope .module-detail-bar { display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap; padding-bottom: var(--space-4); border-bottom: 1px solid var(--hairline); }
+.legacy-scope .meta-grid { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: var(--space-2) var(--space-4); font-size: var(--text-sm); }
+.legacy-scope .meta-grid dt { color: var(--fg-3); }
+.legacy-scope .meta-grid dd { margin: 0; }
+.legacy-scope .contracts-row, .legacy-scope .badge-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.legacy-scope .mod-files-list { display: flex; flex-direction: column; gap: var(--space-2); }
+.legacy-scope .mod-file-row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); flex-wrap: wrap; padding: var(--space-3); border: 1px solid var(--hairline); border-radius: var(--radius-sm); background: var(--surface-subtle); }
+.legacy-scope .mod-file-head, .legacy-scope .mod-file-meta { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; font-size: var(--text-xs); color: var(--fg-3); }
+.legacy-scope .source-chip { font-size: var(--text-xs); padding: 1px 7px; border-radius: var(--radius-pill); background: var(--accent-soft); color: var(--accent); }
+.legacy-scope .file-upload-btn { display: inline-flex; align-items: center; height: 32px; padding: 0 var(--space-3); border-radius: var(--radius-sm); border: 1px solid var(--border-strong); background: var(--surface); font-size: var(--text-sm); cursor: pointer; }
+.legacy-scope .file-upload-btn input { display: none; }
+.legacy-scope .source-picker-list { display: flex; flex-direction: column; gap: var(--space-2); }
+.legacy-scope .source-picker-item { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-3); border: 1px solid var(--hairline); border-radius: var(--radius-sm); background: var(--surface-subtle); cursor: pointer; }
+.legacy-scope .source-picker-item.selected { border-color: var(--accent); background: var(--accent-soft); }
+.legacy-scope .source-picker-item input { width: auto; height: auto; }
+.legacy-scope .local-preview { padding: var(--space-3); border: 1px solid var(--hairline); border-radius: var(--radius-sm); background: var(--surface-subtle); }
+
+/* History */
+.legacy-scope .hist-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-3); }
+@media (max-width: 820px) { .legacy-scope .hist-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.legacy-scope .hist-kpi { display: flex; flex-direction: column; gap: 2px; padding: var(--space-4); background: var(--surface); border: 1px solid var(--hairline); border-radius: var(--radius-panel); }
+.legacy-scope .hist-kpi-label, .legacy-scope .hist-kpi-sub { font-size: var(--text-xs); color: var(--fg-3); }
+.legacy-scope .hist-kpi-val { font-size: var(--text-lg); font-weight: 600; font-variant-numeric: tabular-nums; }
+.legacy-scope .hist-groups, .legacy-scope .hist-filters { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
+.legacy-scope .hist-group-pill { height: 30px; padding: 0 var(--space-3); border-radius: var(--radius-pill); border: 1px solid var(--hairline); background: var(--surface); color: var(--fg-2); font-size: var(--text-xs); }
+.legacy-scope .hist-group-pill.active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); font-weight: 600; }
+.legacy-scope .hist-search { flex: 1 1 220px; max-width: 340px; }
+.legacy-scope .hist-view-toggle { display: inline-flex; gap: 2px; }
+.legacy-scope .hist-view-toggle button.active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+.legacy-scope .hist-sections { display: flex; flex-direction: column; gap: var(--space-4); }
+.legacy-scope .hist-section { padding: 0; overflow: hidden; }
+.legacy-scope .hist-section-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); padding: var(--space-3) var(--space-5); border-bottom: 1px solid var(--hairline-soft); background: var(--surface-subtle); }
+.legacy-scope .hist-section-title { display: flex; align-items: baseline; gap: var(--space-2); flex-wrap: wrap; }
+.legacy-scope .hist-section-title h3 { font-size: var(--text-base); font-weight: 600; }
+.legacy-scope .audit-table { display: flex; flex-direction: column; }
+.legacy-scope .audit-row { border-top: 1px solid var(--hairline-soft); }
+.legacy-scope .audit-row:first-child { border-top: none; }
+.legacy-scope .audit-row.is-failed { background: var(--danger-soft); }
+.legacy-scope .audit-row-main {
+  display: flex; align-items: center; gap: var(--space-3); width: 100%; height: auto;
+  padding: var(--space-3) var(--space-5); border: none; border-radius: 0; background: transparent;
+  text-align: left; font-weight: 400; white-space: normal;
+}
+.legacy-scope .audit-row-main:hover { background: var(--surface-hover); }
+.legacy-scope .audit-group-tag { font-size: var(--text-xs); padding: 1px 7px; border-radius: var(--radius-xs); background: var(--surface-subtle); color: var(--fg-2); white-space: nowrap; }
+.legacy-scope .audit-action { font-weight: 600; white-space: nowrap; }
+.legacy-scope .audit-actor { color: var(--fg-2); white-space: nowrap; }
+.legacy-scope .audit-summary { flex: 1 1 auto; min-width: 0; display: flex; gap: var(--space-2); flex-wrap: wrap; color: var(--fg-2); font-size: var(--text-sm); }
+.legacy-scope .audit-drawer { padding: var(--space-4) var(--space-5); border-top: 1px solid var(--hairline-soft); background: var(--surface-subtle); display: flex; flex-direction: column; gap: var(--space-3); }
+.legacy-scope .audit-meta { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: var(--space-2) var(--space-4); margin: 0; font-size: var(--text-xs); }
+.legacy-scope .audit-meta dt { color: var(--fg-3); }
+.legacy-scope .audit-meta dd { margin: 2px 0 0; }
+.legacy-scope .lease-times { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; flex-wrap: wrap; }
+.legacy-scope .hist-more { display: flex; justify-content: center; }
+.legacy-scope .scan-record summary { cursor: pointer; display: flex; gap: var(--space-3); align-items: center; flex-wrap: wrap; font-size: var(--text-sm); }
