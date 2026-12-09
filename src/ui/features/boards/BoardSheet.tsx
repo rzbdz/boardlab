@@ -24,12 +24,14 @@ export function BoardSheet({
   onTabChange,
   onClose,
   onPrompt,
+  onFlash,
 }: {
   board: Board
   tab: BoardSheetTab
   onTabChange: (tab: BoardSheetTab) => void
   onClose: () => void
   onPrompt: (prompt: BoardPrompt) => void
+  onFlash: (board: Board) => void
 }) {
   const { state, you, busy, run, toast, confirm } = useShell()
   const meta = getBoardRowMeta(board, state.slots, you)
@@ -44,12 +46,15 @@ export function BoardSheet({
     run,
     confirm,
     onPrompt,
+    onFlash,
     excludePrimary: true,
   })
 
-  const subtitle = board.lab
-    ? `${board.product ?? '型号未知'}，实验室 ${board.lab.id}`
-    : `${board.product ?? '型号未知'}，槽位 ${board.slot ?? '—'}`
+  const subtitle = board.remote
+    ? `${board.product ?? '型号未知'}，远端 ${board.remote.peerLabel}${board.remote.remoteSlot !== null ? `，槽位 ${board.remote.remoteSlot}` : ''}`
+    : board.lab
+      ? `${board.product ?? '型号未知'}，实验室 ${board.lab.id}`
+      : `${board.product ?? '型号未知'}，槽位 ${board.slot ?? '—'}`
 
   const holder = board.lease ? displayHolder(board.lease.holder, you) : null
   const overviewItems: KvItem[] = [
@@ -74,9 +79,11 @@ export function BoardSheet({
   } else {
     for (const chip of board.chips) {
       const prefix = board.chips.length > 1 ? `${chip.die} ` : ''
-      const serialText = chip.serialPath
-        ? (board.lab ? `BMC ${chip.serialPath}` : shortLink(chip.serialPath))
-        : '—'
+      const serialText = board.remote
+        ? (chip.online ? '远端串口' : '离线')
+        : chip.serialPath
+          ? (board.lab ? `BMC ${chip.serialPath}` : shortLink(chip.serialPath))
+          : '—'
       const serialIssue = !chip.online
         ? '（没连上）'
         : chip.gateError
@@ -90,7 +97,7 @@ export function BoardSheet({
         title: chip.gateError ?? chip.serialPath ?? undefined,
       })
       const dlText = chip.downloadUsbPath
-        ? `${board.lab ? '跳板机 ' : ''}${chip.downloadUsbPath}${chip.usbId ? ` (${chip.usbId})` : ''}`
+        ? `${board.remote ? '远端 ' : board.lab ? '跳板机 ' : ''}${chip.downloadUsbPath}${chip.usbId ? ` (${chip.usbId})` : ''}`
         : '—'
       connItems.push({
         label: `${prefix}下载口`,
@@ -139,21 +146,28 @@ export function BoardSheet({
 
           <div className="sheet-actions">
             {meta.mine && (
-              <Button
-                variant="primary"
-                disabled={busy}
-                onClick={() => void run(nextLabel ? `已放锁，已交给 ${nextLabel}` : '已放锁', () => api.unlock(board.name))}
-              >
-                {nextLabel ? `放锁给 ${nextLabel}` : '放锁'}
-              </Button>
+              <>
+                <Button
+                  variant="primary"
+                  disabled={busy || !meta.canControl}
+                  onClick={() => void run(nextLabel ? `已放锁，已交给 ${nextLabel}` : '已放锁', () => api.unlock(board.name))}
+                >
+                  {nextLabel ? `放锁给 ${nextLabel}` : '放锁'}
+                </Button>
+                {(meta.canFlash || meta.canBoot) && (
+                  <Button disabled={busy} onClick={() => onFlash(board)}>
+                    刷写 / 启动
+                  </Button>
+                )}
+              </>
             )}
             {!board.lease && (
-              <Button variant="primary" disabled={busy} onClick={() => onPrompt({ kind: 'lock', board })}>
+              <Button variant="primary" disabled={busy || !meta.canControl} onClick={() => onPrompt({ kind: 'lock', board })}>
                 拿锁
               </Button>
             )}
             {board.lease && !meta.mine && meta.queuePosition < 0 && (
-              <Button variant="primary" disabled={busy} onClick={() => onPrompt({ kind: 'queue', board })}>
+              <Button variant="primary" disabled={busy || !meta.canControl} onClick={() => onPrompt({ kind: 'queue', board })}>
                 排队
               </Button>
             )}
@@ -166,7 +180,7 @@ export function BoardSheet({
           key={board.name}
           boardName={board.name}
           dies={board.chips.map(c => ({ die: c.die, online: c.online }))}
-          canSend={meta.mine}
+          canSend={meta.mine && meta.canControl}
           onSend={(die, text) => api.send(board.name, die, text)}
           onError={message => toast(message, true)}
         />

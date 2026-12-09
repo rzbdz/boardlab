@@ -5,6 +5,7 @@ import { api } from '../api.ts'
 import {
   EmptyState,
   IconCpu,
+  IconGlobe,
   IconHistory,
   IconModules,
   IconRadar,
@@ -20,6 +21,7 @@ import { ScanPage, scanFeature } from '../features/scan/index.ts'
 import { ConfirmDialog } from './ConfirmDialog.tsx'
 import { ShellContext, type ConfirmOptions, type FeatureDescriptor, type SectionId } from './context.ts'
 import { IdentityDialog } from './IdentityDialog.tsx'
+import { ModuleTabPage } from './ModuleTabPage.tsx'
 import { Sidebar, type SidebarItem } from './Sidebar.tsx'
 import { useTheme } from './theme.ts'
 import { TopBar } from './TopBar.tsx'
@@ -36,6 +38,7 @@ const PAGES: Record<SectionId, ComponentType> = {
 function navIcon(name?: string, fallback?: ComponentType<{ size?: number }>): ReactNode {
   switch (name) {
     case 'radar': return <IconRadar size={17} />
+    case 'globe': return <IconGlobe size={17} />
     case 'cpu': return <IconCpu size={17} />
     case 'history': return <IconHistory size={17} />
     case 'modules': return <IconModules size={17} />
@@ -51,9 +54,7 @@ function parseHash(): { section: SectionId, subRoute: string } {
   const slash = raw.indexOf('/')
   const head = slash >= 0 ? raw.slice(0, slash) : raw
   const subRoute = slash >= 0 ? raw.slice(slash + 1) : ''
-  if (head === 'boards' || head === 'history' || head === 'scan' || head === 'modules') {
-    return { section: head, subRoute }
-  }
+  if (head) return { section: head, subRoute }
   return { section: 'boards', subRoute: '' }
 }
 
@@ -166,9 +167,10 @@ export function App() {
     }
   }, [refresh, toast])
 
-  const sidebarItems = useMemo<SidebarItem[]>(() => {
+  const { sidebarItems, moduleTabs } = useMemo(() => {
     const hasSlots = (state?.slots.length ?? 0) > 0
     const entries: Array<SidebarItem & { order: number }> = []
+    const customTabs = new Map<string, { moduleId: string, entry: string, label: string, subtitle?: string }>()
 
     for (const feature of FEATURES) {
       if (feature.moduleContributed) continue
@@ -187,18 +189,37 @@ export function App() {
       for (const nt of mod.manifest.ui?.navTabs ?? []) {
         if (nt.when === 'hasSlots' && !hasSlots) continue
         const feature = FEATURES.find(f => f.id === nt.key)
-        if (!feature || entries.some(e => e.id === feature.id)) continue
-        entries.push({
-          id: feature.id,
-          label: nt.label || feature.label,
-          icon: navIcon(nt.icon, feature.icon),
-          badge: state && feature.badge ? feature.badge(state) : null,
-          order: nt.order ?? feature.order,
-        })
+        if (feature) {
+          if (entries.some(e => e.id === feature.id)) continue
+          entries.push({
+            id: feature.id,
+            label: nt.label || feature.label,
+            icon: navIcon(nt.icon, feature.icon),
+            badge: state && feature.badge ? feature.badge(state) : null,
+            order: nt.order ?? feature.order,
+          })
+        } else if (nt.entry && !entries.some(e => e.id === nt.key)) {
+          entries.push({
+            id: nt.key,
+            label: nt.label || mod.manifest.name,
+            icon: navIcon(nt.icon),
+            badge: null,
+            order: nt.order ?? 25,
+          })
+          customTabs.set(nt.key, {
+            moduleId: mod.manifest.id,
+            entry: nt.entry,
+            label: nt.label || mod.manifest.name,
+            subtitle: nt.subtitle,
+          })
+        }
       }
     }
 
-    return entries.sort((a, b) => a.order - b.order)
+    return {
+      sidebarItems: entries.sort((a, b) => a.order - b.order),
+      moduleTabs: customTabs,
+    }
   }, [modules, state])
 
   useEffect(() => {
@@ -207,6 +228,7 @@ export function App() {
     }
   }, [state, sidebarItems, route.section, navigate])
 
+  const activeModuleTab = moduleTabs.get(route.section) ?? null
   const ActivePage = PAGES[route.section] ?? BoardsPage
 
   return (
@@ -252,7 +274,19 @@ export function App() {
                 refresh,
               }}
             >
-              <ActivePage />
+              {activeModuleTab ? (
+                <ModuleTabPage
+                  moduleId={activeModuleTab.moduleId}
+                  entry={activeModuleTab.entry}
+                  label={activeModuleTab.label}
+                  subtitle={activeModuleTab.subtitle}
+                  theme={resolvedTheme}
+                  onToast={toast}
+                  onRefresh={refresh}
+                />
+              ) : (
+                <ActivePage />
+              )}
             </ShellContext.Provider>
           )}
         </main>

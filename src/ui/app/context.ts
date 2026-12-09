@@ -2,7 +2,7 @@
 import { createContext, useContext, type ComponentType } from 'react'
 import type { ModuleInfo, State } from '../../shared/types.ts'
 
-export type SectionId = 'boards' | 'history' | 'scan' | 'modules'
+export type SectionId = 'boards' | 'history' | 'scan' | 'modules' | (string & {})
 
 export interface FeatureDescriptor {
   id: SectionId

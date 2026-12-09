@@ -401,3 +401,11 @@ code, pre, time, .mono {
     font-size: var(--text-lg);
   }
 }
+
+.module-tab-frame {
+  width: 100%;
+  min-height: calc(100vh - 180px);
+  border: 0;
+  background: transparent;
+  display: block;
+}

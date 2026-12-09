@@ -50,6 +50,8 @@ export const ACTION_LABELS: Record<string, string> = {
   send: '串口输入',
   stage: '加载镜像',
   boot: '内存启动',
+  flash: 'Fastboot 刷写',
+  'fastboot-cmd': 'Fastboot 命令',
   scan: '开始扫描',
   'scan-end': '扫描结束',
   'scan-cancel': '取消扫描',
