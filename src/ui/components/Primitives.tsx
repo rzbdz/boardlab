@@ -57,13 +57,18 @@ export function Switch({ checked, onChange, label, disabled = false }: {
   )
 }
 
-export function Disclosure({ summary, defaultOpen = false, children }: {
+export function Disclosure({ summary, defaultOpen = false, onToggle, children }: {
   summary: string
   defaultOpen?: boolean
+  onToggle?: (open: boolean) => void
   children: ReactNode
 }) {
   return (
-    <details className="disclosure" open={defaultOpen}>
+    <details
+      className="disclosure"
+      open={defaultOpen}
+      onToggle={onToggle ? event => onToggle((event.currentTarget as HTMLDetailsElement).open) : undefined}
+    >
       <summary>{summary}</summary>
       <div className="disclosure-body">{children}</div>
     </details>

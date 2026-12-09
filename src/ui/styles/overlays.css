@@ -6,6 +6,8 @@
   position: fixed;
   z-index: 60;
   min-width: 164px;
+  max-height: min(420px, calc(100vh - 24px));
+  overflow-y: auto;
   padding: var(--space-1);
   border-radius: var(--radius-control);
   background: var(--surface);

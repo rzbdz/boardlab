@@ -1,6 +1,6 @@
 /** BoardLab Web Shell: layout, routing, theme, live SSE state, toasts, confirm & identity dialogs. */
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from 'react'
-import type { ModuleInfo, State } from '../../shared/types.ts'
+import type { ModuleInfo, Scan, State } from '../../shared/types.ts'
 import { api } from '../api.ts'
 import {
   EmptyState,
@@ -104,7 +104,17 @@ export function App() {
       timer = window.setTimeout(() => void refresh(), 150)
     }
     source.addEventListener('changed', soon)
-    source.addEventListener('scan', soon)
+    source.addEventListener('scan', event => {
+      try {
+        const data = JSON.parse((event as MessageEvent).data) as { scan?: Scan }
+        if (data.scan) {
+          setState(prev => (prev ? { ...prev, scan: data.scan! } : prev))
+          if (data.scan.status !== 'running') soon()
+          return
+        }
+      } catch {}
+      soon()
+    })
     source.addEventListener('lease-stolen', event => {
       const data = JSON.parse((event as MessageEvent).data) as { board: string, from: string, by: string, reason: string }
       if (data.from === youRef.current) {
@@ -198,7 +208,7 @@ export function App() {
   }, [state, sidebarItems, route.section, navigate])
 
   const ActivePage = PAGES[route.section] ?? BoardsPage
-  const isWideLegacy = route.section !== 'boards'
+  const isWideLegacy = route.section === 'modules'
 
   return (
     <div className="shell">

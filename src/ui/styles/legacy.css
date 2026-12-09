@@ -1,4 +1,4 @@
-/* Temporary scoped styles for legacy History, Scan and Modules pages until redesigned. */
+/* Temporary scoped styles for legacy Modules page until redesigned. */
 
 .legacy-scope {
   --bg: var(--surface);
@@ -116,26 +116,6 @@
 .legacy-scope .seg-tabs button.active { background: var(--surface); color: var(--fg); box-shadow: var(--control-shadow); font-weight: 600; }
 .legacy-scope .seg-tabs .num { margin-left: 4px; font-family: var(--mono); font-size: var(--text-xs); color: var(--fg-3); }
 
-/* Scan */
-.legacy-scope .toggles { border: none; padding: 0; margin: var(--space-3) 0; display: flex; flex-wrap: wrap; gap: var(--space-2); }
-.legacy-scope .toggles label { display: inline-flex; align-items: center; gap: var(--space-2); padding: 6px var(--space-3); border-radius: var(--radius-sm); border: 1px solid var(--hairline); background: var(--surface-subtle); cursor: pointer; font-size: var(--text-sm); }
-.legacy-scope .toggles label.on { border-color: var(--accent); background: var(--accent-soft); }
-.legacy-scope .toggles input[type="checkbox"] { width: 15px; height: 15px; padding: 0; accent-color: var(--accent); }
-.legacy-scope .steps, .legacy-scope .result, .legacy-scope .proposals, .legacy-scope .images { list-style: none; padding: 0; display: flex; flex-direction: column; gap: var(--space-2); }
-.legacy-scope .steps li { display: flex; align-items: baseline; gap: 10px; padding: var(--space-1) 0; border-bottom: 1px solid var(--hairline-soft); font-size: var(--text-sm); }
-.legacy-scope .result li, .legacy-scope .proposals li, .legacy-scope .images li {
-  padding: var(--space-3); border-radius: var(--radius-sm); background: var(--surface-subtle);
-  border: 1px solid var(--hairline); display: flex; flex-direction: column; gap: 6px;
-}
-.legacy-scope .proposals li, .legacy-scope .images li { flex-direction: row; align-items: center; flex-wrap: wrap; }
-.legacy-scope .proposals .board-name { width: 180px; height: 32px; }
-.legacy-scope .result-head, .legacy-scope .result-chip { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; font-size: var(--text-sm); }
-.legacy-scope .flag { font-size: var(--text-xs); color: var(--warn); }
-.legacy-scope .evidence { margin-top: var(--space-3); border-top: 1px solid var(--hairline); }
-.legacy-scope .evidence details { border-bottom: 1px solid var(--hairline-soft); padding: var(--space-2) 0; }
-.legacy-scope .evidence summary { cursor: pointer; font-size: var(--text-sm); color: var(--fg-2); }
-.legacy-scope pre { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--surface-subtle); border: 1px solid var(--hairline); padding: var(--space-3); border-radius: var(--radius-sm); font-size: var(--text-xs); max-height: 280px; overflow: auto; margin: var(--space-2) 0 0; }
-
 /* Forms */
 .legacy-scope .form { display: flex; flex-direction: column; gap: var(--space-3); }
 .legacy-scope .form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3); }
@@ -144,7 +124,7 @@
 .legacy-scope .image-form { margin-top: var(--space-3); padding-top: var(--space-3); border-top: 1px solid var(--hairline); }
 
 /* Modules */
-.legacy-scope .mod-shell, .legacy-scope .hist-shell { display: flex; flex-direction: column; gap: var(--space-4); }
+.legacy-scope .mod-shell { display: flex; flex-direction: column; gap: var(--space-4); }
 .legacy-scope .mod-bar { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); flex-wrap: wrap; border-bottom: 1px solid var(--hairline); padding-bottom: var(--space-3); }
 .legacy-scope .mod-tabs { display: inline-flex; align-items: center; gap: var(--space-1); }
 .legacy-scope .mod-tab { border-color: transparent; background: transparent; color: var(--fg-2); }
@@ -197,42 +177,3 @@
 .legacy-scope .source-picker-item.selected { border-color: var(--accent); background: var(--accent-soft); }
 .legacy-scope .source-picker-item input { width: auto; height: auto; }
 .legacy-scope .local-preview { padding: var(--space-3); border: 1px solid var(--hairline); border-radius: var(--radius-sm); background: var(--surface-subtle); }
-
-/* History */
-.legacy-scope .hist-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-3); }
-@media (max-width: 820px) { .legacy-scope .hist-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-.legacy-scope .hist-kpi { display: flex; flex-direction: column; gap: 2px; padding: var(--space-4); background: var(--surface); border: 1px solid var(--hairline); border-radius: var(--radius-panel); }
-.legacy-scope .hist-kpi-label, .legacy-scope .hist-kpi-sub { font-size: var(--text-xs); color: var(--fg-3); }
-.legacy-scope .hist-kpi-val { font-size: var(--text-lg); font-weight: 600; font-variant-numeric: tabular-nums; }
-.legacy-scope .hist-groups, .legacy-scope .hist-filters { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
-.legacy-scope .hist-group-pill { height: 30px; padding: 0 var(--space-3); border-radius: var(--radius-pill); border: 1px solid var(--hairline); background: var(--surface); color: var(--fg-2); font-size: var(--text-xs); }
-.legacy-scope .hist-group-pill.active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); font-weight: 600; }
-.legacy-scope .hist-search { flex: 1 1 220px; max-width: 340px; }
-.legacy-scope .hist-view-toggle { display: inline-flex; gap: 2px; }
-.legacy-scope .hist-view-toggle button.active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
-.legacy-scope .hist-sections { display: flex; flex-direction: column; gap: var(--space-4); }
-.legacy-scope .hist-section { padding: 0; overflow: hidden; }
-.legacy-scope .hist-section-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); padding: var(--space-3) var(--space-5); border-bottom: 1px solid var(--hairline-soft); background: var(--surface-subtle); }
-.legacy-scope .hist-section-title { display: flex; align-items: baseline; gap: var(--space-2); flex-wrap: wrap; }
-.legacy-scope .hist-section-title h3 { font-size: var(--text-base); font-weight: 600; }
-.legacy-scope .audit-table { display: flex; flex-direction: column; }
-.legacy-scope .audit-row { border-top: 1px solid var(--hairline-soft); }
-.legacy-scope .audit-row:first-child { border-top: none; }
-.legacy-scope .audit-row.is-failed { background: var(--danger-soft); }
-.legacy-scope .audit-row-main {
-  display: flex; align-items: center; gap: var(--space-3); width: 100%; height: auto;
-  padding: var(--space-3) var(--space-5); border: none; border-radius: 0; background: transparent;
-  text-align: left; font-weight: 400; white-space: normal;
-}
-.legacy-scope .audit-row-main:hover { background: var(--surface-hover); }
-.legacy-scope .audit-group-tag { font-size: var(--text-xs); padding: 1px 7px; border-radius: var(--radius-xs); background: var(--surface-subtle); color: var(--fg-2); white-space: nowrap; }
-.legacy-scope .audit-action { font-weight: 600; white-space: nowrap; }
-.legacy-scope .audit-actor { color: var(--fg-2); white-space: nowrap; }
-.legacy-scope .audit-summary { flex: 1 1 auto; min-width: 0; display: flex; gap: var(--space-2); flex-wrap: wrap; color: var(--fg-2); font-size: var(--text-sm); }
-.legacy-scope .audit-drawer { padding: var(--space-4) var(--space-5); border-top: 1px solid var(--hairline-soft); background: var(--surface-subtle); display: flex; flex-direction: column; gap: var(--space-3); }
-.legacy-scope .audit-meta { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: var(--space-2) var(--space-4); margin: 0; font-size: var(--text-xs); }
-.legacy-scope .audit-meta dt { color: var(--fg-3); }
-.legacy-scope .audit-meta dd { margin: 2px 0 0; }
-.legacy-scope .lease-times { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; flex-wrap: wrap; }
-.legacy-scope .hist-more { display: flex; justify-content: center; }
-.legacy-scope .scan-record summary { cursor: pointer; display: flex; gap: var(--space-3); align-items: center; flex-wrap: wrap; font-size: var(--text-sm); }

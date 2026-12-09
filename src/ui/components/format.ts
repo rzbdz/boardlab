@@ -18,6 +18,34 @@ export function formatShortClock(iso: string | null): string {
   return sameDay ? hm : `${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${hm}`
 }
 
+/** Local human-readable timestamp for technical details: "12 月 9 日 06:17:59" (with year if different). */
+export function formatLocalDateTime(iso: string | null, now = new Date()): string {
+  if (!iso) return '—'
+  const d = new Date(iso)
+  if (!Number.isFinite(d.getTime())) return iso
+  const clock = `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
+  const datePart = d.getFullYear() === now.getFullYear()
+    ? `${d.getMonth() + 1} 月 ${d.getDate()} 日`
+    : `${d.getFullYear()} 年 ${d.getMonth() + 1} 月 ${d.getDate()} 日`
+  return `${datePart} ${clock}`
+}
+
+/** Friendly relative day + clock: "今天 13:16", "昨天 13:16", "12 月 6 日 09:20". */
+export function formatFriendlyDateTime(iso: string | null, now = new Date()): string {
+  if (!iso) return '—'
+  const d = new Date(iso)
+  if (!Number.isFinite(d.getTime())) return '—'
+  const keyOf = (x: Date) => `${x.getFullYear()}-${pad(x.getMonth() + 1)}-${pad(x.getDate())}`
+  const key = keyOf(d)
+  const today = keyOf(now)
+  const yesterday = keyOf(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1))
+  const hm = `${pad(d.getHours())}:${pad(d.getMinutes())}`
+  if (key === today) return `今天 ${hm}`
+  if (key === yesterday) return `昨天 ${hm}`
+  if (d.getFullYear() === now.getFullYear()) return `${d.getMonth() + 1} 月 ${d.getDate()} 日 ${hm}`
+  return `${d.getFullYear()} 年 ${d.getMonth() + 1} 月 ${d.getDate()} 日 ${hm}`
+}
+
 export function formatDuration(startIso: string, endIso: string | null): string {
   const start = new Date(startIso).getTime()
   const end = endIso ? new Date(endIso).getTime() : Date.now()
