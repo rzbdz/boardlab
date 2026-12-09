@@ -194,6 +194,60 @@ export interface Proposal {
 export interface HaCandidate { slot: number, resetEntity: string | null, fastbootEntity: string | null, device: string | null }
 export interface HaDiscovery { devices: Array<{ id: string, name: string }>, slots: HaCandidate[], unassigned: string[] }
 
+export type UpdateChannel = 'stable' | 'preview'
+
+export type BoardlabUpdateStatus =
+  | 'up-to-date'
+  | 'update-available'
+  | 'no-tags'
+  | 'ahead'
+  | 'error'
+  | 'unknown'
+
+export interface BoardlabUpdateInfo {
+  channel: UpdateChannel
+  currentVersion: string
+  currentCommit: string | null
+  currentTag: string | null
+  latestVersion: string | null
+  latestCommit: string | null
+  latestSummary: string | null
+  behindCount: number | null
+  status: BoardlabUpdateStatus
+  updateAvailable: boolean
+  ignored: boolean
+  ignoredVersion: string | null
+  checkedAt: string | null
+  error: string | null
+  upgrading: boolean
+}
+
+export interface ModuleUpdateItem {
+  id: string
+  name: string
+  currentVersion: string
+  latestVersion: string
+  sourceId: string
+  sourceName: string
+  ignored: boolean
+}
+
+export interface UpdatesSummary {
+  boardlab: BoardlabUpdateInfo
+  modules: ModuleUpdateItem[]
+  pendingModuleCount: number
+  hasBoardlabUpdate: boolean
+}
+
+export interface UpgradeResult {
+  ok: boolean
+  channel: UpdateChannel
+  fromVersion: string
+  toVersion: string
+  restartScheduled: boolean
+  message: string
+}
+
 export interface ModuleSyncSettings {
   enabled: boolean
   intervalMinutes: number
@@ -208,6 +262,9 @@ export interface State {
   ha: HaSettings
   labs: LabSettings[]
   moduleSync: ModuleSyncSettings
+  updates: UpdatesSummary
+  /** Only true in the offline preview server (`pnpm run preview`) to expose the Debug sidebar tab. */
+  previewDebug?: boolean
   firmware: Firmware[]
   proposals: Proposal[]
   scan: Scan | null

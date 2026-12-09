@@ -21,7 +21,14 @@ const MIME: Record<string, string> = {
 const HOLDER_HEADER = 'x-boards-holder'
 const USER_HEADER = 'x-boards-user'
 
-export interface ServeOptions { port: number, hosts?: string[], socketPath: string, uiDir: string | null }
+export interface ServeOptions {
+  port: number
+  hosts?: string[]
+  socketPath: string
+  uiDir: string | null
+  /** Optional extra API handler (used only by offline preview server for /api/preview/debug/*). */
+  extraHandler?: (request: IncomingMessage, response: ServerResponse, caller: { holder: string, local: boolean }) => Promise<boolean> | boolean
+}
 
 type Caller = { holder: string, local: boolean }
 type Handler = (input: { body: any, query: URLSearchParams, caller: Caller, request: IncomingMessage, response: ServerResponse }) => unknown
@@ -105,6 +112,19 @@ export function createApi(service: BoardService): (request: IncomingMessage, res
     'POST /api/settings/module-sync': ({ body, caller }) => service.configureModuleSync(caller.holder, {
       enabled: body.enabled,
       intervalMinutes: body.intervalMinutes,
+    }),
+    'GET /api/updates': () => service.updatesSummary(),
+    'POST /api/updates/check': ({ body, caller }) => service.checkUpdates(caller.holder, {
+      syncSources: body?.syncSources !== false,
+    }),
+    'POST /api/updates/channel': ({ body, caller }) => service.setUpdateChannel(caller.holder, body.channel),
+    'POST /api/updates/ignore': ({ body, caller }) => service.ignoreUpdates(caller.holder, {
+      scope: body.scope,
+      id: typeof body.id === 'string' ? body.id : undefined,
+      version: typeof body.version === 'string' ? body.version : undefined,
+    }),
+    'POST /api/updates/upgrade': ({ body, caller }) => service.upgradeBoardlab(caller.holder, {
+      channel: body?.channel === 'stable' || body?.channel === 'preview' ? body.channel : undefined,
     }),
     'GET /api/modules': () => ({ modules: service.modules() }),
     'GET /api/module': ({ query }) => service.module(required(query.get('id'), 'id')),
@@ -325,7 +345,15 @@ export async function serve(service: BoardService, options: ServeOptions): Promi
     // People on the page name themselves so several of them can queue for one board; the default is the local user.
     const name = String(request.headers[USER_HEADER] ?? '')
     const holder = /^[A-Za-z0-9_.@-]{1,40}$/.test(name) ? `user:${name}` : human
-    if (pathname.startsWith('/api/')) return void api(request, response, { holder, local: false })
+    if (pathname.startsWith('/api/')) {
+      if (options.extraHandler) {
+        void Promise.resolve(options.extraHandler(request, response, { holder, local: false })).then(handled => {
+          if (!handled) void api(request, response, { holder, local: false })
+        }).catch(err => send(response, 500, { error: (err as Error).message }))
+        return
+      }
+      return void api(request, response, { holder, local: false })
+    }
     if (!options.uiDir) return send(response, 404, { error: '网页没有构建' })
     serveStatic(options.uiDir, pathname, response)
   }

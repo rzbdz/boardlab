@@ -9,4 +9,5 @@ export const modulesFeature: FeatureDescriptor = {
   label: '模块',
   icon: IconModules,
   order: 30,
+  badge: state => (state.updates.pendingModuleCount > 0 ? state.updates.pendingModuleCount : null),
 }

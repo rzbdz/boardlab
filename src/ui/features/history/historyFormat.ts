@@ -85,6 +85,8 @@ export const ACTION_LABELS: Record<string, string> = {
   'module-source-remove': '删除模块源',
   'module-source-sync': '同步模块源',
   'module-sync-config': '配置模块定时同步',
+  'update-channel': '切换更新通道',
+  'boardlab-upgrade': '升级 BoardLab',
   gate: '串口闸门',
   'console-restore': '恢复串口',
 }

@@ -17,6 +17,7 @@ import {
   type ToastItem,
 } from '../components/index.ts'
 import { BoardsPage, boardsFeature } from '../features/boards/index.ts'
+import { DebugPage, debugFeature } from '../features/debug/index.ts'
 import { HistoryPage, historyFeature } from '../features/history/index.ts'
 import { ModulesPage, modulesFeature } from '../features/modules/index.ts'
 import { ScanPage, scanFeature } from '../features/scan/index.ts'
@@ -29,7 +30,7 @@ import { Sidebar, type SidebarItem } from './Sidebar.tsx'
 import { useTheme } from './theme.ts'
 import { TopBar } from './TopBar.tsx'
 
-const FEATURES: FeatureDescriptor[] = [boardsFeature, scanFeature, modulesFeature, historyFeature, settingsFeature]
+const FEATURES: FeatureDescriptor[] = [boardsFeature, scanFeature, modulesFeature, historyFeature, settingsFeature, debugFeature]
 
 const PAGES: Record<SectionId, ComponentType> = {
   boards: BoardsPage,
@@ -37,6 +38,7 @@ const PAGES: Record<SectionId, ComponentType> = {
   scan: ScanPage,
   modules: ModulesPage,
   settings: SettingsPage,
+  debug: DebugPage,
 }
 
 function navIcon(name?: string, fallback?: ComponentType<{ size?: number }>): ReactNode {
@@ -180,6 +182,7 @@ export function App() {
 
     for (const feature of FEATURES) {
       if (feature.moduleContributed) continue
+      if (feature.previewOnly && !state?.previewDebug) continue
       const Icon = feature.icon
       entries.push({
         id: feature.id,

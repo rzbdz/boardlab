@@ -4,10 +4,11 @@ import { EventEmitter } from 'node:events'
 import { readFileSync } from 'node:fs'
 import { basename, isAbsolute } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
+import { compareSemver } from '../shared/semver.ts'
 import type {
-  Action, Board, BoardDetail, BoardEvent, BoardMode, Chip, FastbootStatus, Firmware, HaDiscovery, HaSettings, LabSettings, Lease,
-  LocalModulePreview, LockResult, MarketModule, ModuleConfigState, ModuleInfo, ModuleSource, ModuleSyncSettings, ModuleUiFileState,
-  Proposal, ProposalKind, Scan, ScanRow, SendResult, Slot, State, TargetDetail, TargetSummary, Waiter,
+  Action, Board, BoardDetail, BoardEvent, BoardMode, BoardlabUpdateInfo, Chip, FastbootStatus, Firmware, HaDiscovery, HaSettings, LabSettings, Lease,
+  LocalModulePreview, LockResult, MarketModule, ModuleConfigState, ModuleInfo, ModuleSource, ModuleSyncSettings, ModuleUiFileState, ModuleUpdateItem,
+  Proposal, ProposalKind, Scan, ScanRow, SendResult, Slot, State, TargetDetail, TargetSummary, UpdateChannel, UpdatesSummary, UpgradeResult, Waiter,
 } from '../shared/types.ts'
 import { transaction } from './db.ts'
 import { readFirmware } from './firmware.ts'
@@ -22,6 +23,7 @@ import { DEFAULT_TIMING, runScan, ScanCancelled, type ScanTiming } from './scan.
 import type { MuxSession } from './serial-mux.ts'
 import { ModuleManager } from './modules/manager.ts'
 import { ExternalBridgeError } from './modules/external-bridge.ts'
+import { defaultRepoRoot, readBuildInfo, type UpdateCheckResult, type UpdateDriver } from './updates.ts'
 
 export class BoardError extends Error {
   constructor(readonly code: 'not-found' | 'invalid' | 'locked' | 'forbidden' | 'conflict' | 'hardware', message: string) { super(message) }
@@ -53,6 +55,10 @@ export interface ServiceOptions {
   ha: HaClient
   mux: Mux
   hardware: Hardware
+  /** Optional BoardLab self-update driver (real git in production, simulated in preview/tests). */
+  updateDriver?: UpdateDriver
+  /** Enable preview-only Debug UI tab flag on State. */
+  previewDebug?: boolean
   now?: () => number
   sleep?: (ms: number) => Promise<void>
   scanTiming?: ScanTiming
@@ -114,14 +120,17 @@ export class BoardService {
   private readonly modulesDir: string | null
   readonly modulesManager: ModuleManager
   private readonly mux: Mux
+  private readonly updateDriver: UpdateDriver | null
   private moduleAutoSyncActive = false
   private moduleAutoSyncTimer: ReturnType<typeof setInterval> | null = null
   private moduleAutoSyncInFlight = false
+  private boardlabUpgrading = false
 
   constructor(private readonly options: ServiceOptions) {
     this.db = options.db
     this.now = options.now ?? Date.now
     this.sleep = options.sleep ?? (ms => new Promise(resolve => setTimeout(resolve, ms)))
+    this.updateDriver = options.updateDriver ?? null
     const registry = new Registry()
     this.modulesDir = options.modulesDir === undefined ? (process.env.BOARDS_MODULES_DIR ?? null) : options.modulesDir
     this.modulesManager = new ModuleManager(this.modulesDir ?? '', options.db, registry, {
@@ -222,7 +231,9 @@ export class BoardService {
       .filter(item => item.slot === null || visibleSlots.has(item.slot))
     return {
       boards: this.boards(), slots, ha: this.haSettings(), labs: this.labSettings(),
-      moduleSync: this.moduleSyncSettings(), firmware: this.firmware(),
+      moduleSync: this.moduleSyncSettings(), updates: this.updatesSummary(),
+      ...(this.options.previewDebug ? { previewDebug: true } : {}),
+      firmware: this.firmware(),
       proposals,
       scan: this.latestScan(), you, now: this.iso(),
     }
@@ -1543,6 +1554,7 @@ export class BoardService {
       this.setSetting('module_sync.last_at', this.iso())
       this.setSetting('module_sync.last_ok', allOk ? '1' : '0')
       this.setSetting('module_sync.last_message', msg)
+      await this.checkBoardlabUpdateQuiet()
       this.changed(null)
     } catch (err) {
       this.setSetting('module_sync.last_at', this.iso())
@@ -1551,6 +1563,276 @@ export class BoardService {
       this.changed(null)
     } finally {
       this.moduleAutoSyncInFlight = false
+    }
+  }
+
+  // ---------- Version & Update Checker / Ignore / Upgrade ----------
+
+  updateChannel(): UpdateChannel {
+    return this.setting('update.channel') === 'preview' ? 'preview' : 'stable'
+  }
+
+  private ignoredModuleMap(): Record<string, string> {
+    try {
+      const raw = this.setting('update.ignored_modules')
+      const parsed = raw ? JSON.parse(raw) : {}
+      return parsed && typeof parsed === 'object' ? parsed as Record<string, string> : {}
+    } catch { return {} }
+  }
+
+  private setIgnoredModuleMap(map: Record<string, string>): void {
+    this.setSetting('update.ignored_modules', Object.keys(map).length ? JSON.stringify(map) : null)
+  }
+
+  private ignoredBoardlabMap(): Partial<Record<UpdateChannel, string>> {
+    try {
+      const raw = this.setting('update.ignored_boardlab')
+      const parsed = raw ? JSON.parse(raw) : {}
+      return parsed && typeof parsed === 'object' ? parsed as Partial<Record<UpdateChannel, string>> : {}
+    } catch { return {} }
+  }
+
+  private setIgnoredBoardlabMap(map: Partial<Record<UpdateChannel, string>>): void {
+    this.setSetting('update.ignored_boardlab', Object.keys(map).length ? JSON.stringify(map) : null)
+  }
+
+  private cachedBoardlabCheck(): { check: UpdateCheckResult, checkedAt: string } | null {
+    try {
+      const raw = this.setting('update.cached_check')
+      if (!raw) return null
+      const parsed = JSON.parse(raw) as { check?: UpdateCheckResult, checkedAt?: string }
+      if (!parsed.check || !parsed.checkedAt) return null
+      return { check: parsed.check, checkedAt: parsed.checkedAt }
+    } catch { return null }
+  }
+
+  private saveCachedBoardlabCheck(check: UpdateCheckResult): void {
+    this.setSetting('update.cached_check', JSON.stringify({ check, checkedAt: this.iso() }))
+  }
+
+  private currentBuildInfo() {
+    if (this.updateDriver) return this.updateDriver.current()
+    return readBuildInfo(defaultRepoRoot())
+  }
+
+  private computeModuleUpdates(): ModuleUpdateItem[] {
+    const installed = this.modulesManager.list()
+    const market = this.modulesManager.listCachedMarket()
+    const marketById = new Map(market.map(m => [m.id, m]))
+    const ignored = this.ignoredModuleMap()
+    const items: ModuleUpdateItem[] = []
+
+    for (const mod of installed) {
+      const entry = marketById.get(mod.manifest.id)
+      if (!entry) continue
+      const currentVersion = mod.installedVersion ?? mod.manifest.version
+      const bound = mod.sourceId
+        ? entry.sources.find(s => s.sourceId === mod.sourceId)
+        : entry.sources[0]
+      if (!bound) continue
+      if (compareSemver(bound.latestVersion, currentVersion) <= 0) continue
+      const ignoredVer = ignored[mod.manifest.id]
+      const isIgnored = Boolean(ignoredVer && compareSemver(ignoredVer, bound.latestVersion) >= 0)
+      items.push({
+        id: mod.manifest.id,
+        name: mod.manifest.name,
+        currentVersion,
+        latestVersion: bound.latestVersion,
+        sourceId: bound.sourceId,
+        sourceName: bound.sourceName,
+        ignored: isIgnored,
+      })
+    }
+    return items
+  }
+
+  updatesSummary(): UpdatesSummary {
+    const channel = this.updateChannel()
+    const current = this.currentBuildInfo()
+    const cached = this.cachedBoardlabCheck()
+    const matchingCache = cached && cached.check.channel === channel ? cached : null
+    const ignoredMap = this.ignoredBoardlabMap()
+    const ignoredVer = ignoredMap[channel] ?? null
+
+    let boardlab: BoardlabUpdateInfo
+    if (matchingCache) {
+      const c = matchingCache.check
+      const isIgnored = Boolean(c.updateAvailable && c.latestVersion && ignoredVer === c.latestVersion)
+      boardlab = {
+        channel,
+        currentVersion: current.version,
+        currentCommit: current.shortCommit,
+        currentTag: current.tag,
+        latestVersion: c.latestVersion,
+        latestCommit: c.latestCommit,
+        latestSummary: c.latestSummary,
+        behindCount: c.behindCount,
+        status: c.status,
+        updateAvailable: c.updateAvailable,
+        ignored: isIgnored,
+        ignoredVersion: ignoredVer,
+        checkedAt: matchingCache.checkedAt,
+        error: c.error,
+        upgrading: this.boardlabUpgrading,
+      }
+    } else {
+      boardlab = {
+        channel,
+        currentVersion: current.version,
+        currentCommit: current.shortCommit,
+        currentTag: current.tag,
+        latestVersion: null,
+        latestCommit: null,
+        latestSummary: null,
+        behindCount: null,
+        status: 'unknown',
+        updateAvailable: false,
+        ignored: false,
+        ignoredVersion: ignoredVer,
+        checkedAt: null,
+        error: null,
+        upgrading: this.boardlabUpgrading,
+      }
+    }
+
+    const modules = this.computeModuleUpdates()
+    const pendingModuleCount = modules.filter(m => !m.ignored).length
+    const hasBoardlabUpdate = boardlab.updateAvailable && !boardlab.ignored
+
+    return { boardlab, modules, pendingModuleCount, hasBoardlabUpdate }
+  }
+
+  async checkBoardlabUpdateQuiet(): Promise<void> {
+    if (!this.updateDriver) return
+    const channel = this.updateChannel()
+    try {
+      const res = await this.updateDriver.check(channel)
+      this.saveCachedBoardlabCheck(res)
+    } catch {}
+  }
+
+  async checkUpdates(actor: string, options: { syncSources?: boolean } = {}): Promise<UpdatesSummary> {
+    if (options.syncSources !== false && this.modulesManager.marketplace) {
+      await this.modulesManager.syncAllSources().catch(() => {})
+    }
+    if (this.updateDriver) {
+      const channel = this.updateChannel()
+      const res = await this.updateDriver.check(channel)
+      this.saveCachedBoardlabCheck(res)
+    }
+    this.changed(null)
+    return this.updatesSummary()
+  }
+
+  async setUpdateChannel(actor: string, channel: UpdateChannel): Promise<UpdatesSummary> {
+    if (channel !== 'stable' && channel !== 'preview') {
+      throw new BoardError('invalid', '更新通道必须是 stable 或 preview')
+    }
+    this.setSetting('update.channel', channel)
+    this.record(actor, null, 'update-channel', channel === 'preview' ? '预览版 (main)' : '稳定版 (Tag)', true)
+    if (this.updateDriver) {
+      const res = await this.updateDriver.check(channel)
+      this.saveCachedBoardlabCheck(res)
+    } else {
+      this.setSetting('update.cached_check', null)
+    }
+    this.changed(null)
+    return this.updatesSummary()
+  }
+
+  ignoreUpdates(actor: string, input: {
+    scope: 'module' | 'all-modules' | 'boardlab' | 'clear'
+    id?: string
+    version?: string
+  }): UpdatesSummary {
+    const summary = this.updatesSummary()
+    if (input.scope === 'module') {
+      if (!input.id) throw new BoardError('invalid', '缺少模块 id')
+      const item = summary.modules.find(m => m.id === input.id)
+      const version = input.version || item?.latestVersion
+      if (!version) throw new BoardError('invalid', `模块 ${input.id} 当前没有可忽略的更新版本`)
+      const map = this.ignoredModuleMap()
+      map[input.id] = version
+      this.setIgnoredModuleMap(map)
+    } else if (input.scope === 'all-modules') {
+      const map = this.ignoredModuleMap()
+      for (const item of summary.modules) {
+        if (!item.ignored) map[item.id] = item.latestVersion
+      }
+      this.setIgnoredModuleMap(map)
+    } else if (input.scope === 'boardlab') {
+      const channel = this.updateChannel()
+      const version = input.version || summary.boardlab.latestVersion
+      if (!version) throw new BoardError('invalid', '当前没有可忽略的 BoardLab 更新版本')
+      const map = this.ignoredBoardlabMap()
+      map[channel] = version
+      this.setIgnoredBoardlabMap(map)
+    } else if (input.scope === 'clear') {
+      if (input.id === 'boardlab') {
+        const map = this.ignoredBoardlabMap()
+        delete map[this.updateChannel()]
+        this.setIgnoredBoardlabMap(map)
+      } else if (input.id) {
+        const map = this.ignoredModuleMap()
+        delete map[input.id]
+        this.setIgnoredModuleMap(map)
+      } else {
+        this.setIgnoredModuleMap({})
+        this.setIgnoredBoardlabMap({})
+      }
+    } else {
+      throw new BoardError('invalid', `不支持的忽略范围：${String((input as { scope?: unknown }).scope)}`)
+    }
+    this.changed(null)
+    return this.updatesSummary()
+  }
+
+  async upgradeBoardlab(actor: string, input: { channel?: UpdateChannel } = {}): Promise<UpgradeResult> {
+    if (!this.updateDriver) {
+      throw new BoardError('invalid', '当前实例未启用 BoardLab 升级驱动')
+    }
+    const lockedBoards = this.boards().filter(b => b.lease !== null)
+    if (lockedBoards.length > 0) {
+      const names = lockedBoards.map(b => `${b.name}（${b.lease!.holder}）`).join('、')
+      throw new BoardError('conflict', `当前有 ${lockedBoards.length} 块板子持锁中（${names}），请全部放锁后再升级`)
+    }
+    if (this.latestScan()?.status === 'running') {
+      throw new BoardError('conflict', '当前正在执行扫描，请等待扫描结束后再升级')
+    }
+    if (this.boardlabUpgrading) {
+      throw new BoardError('conflict', 'BoardLab 正在升级中，请勿重复操作')
+    }
+
+    const channel = input.channel ?? this.updateChannel()
+    if (channel !== 'stable' && channel !== 'preview') {
+      throw new BoardError('invalid', '更新通道必须是 stable 或 preview')
+    }
+    if (channel !== this.updateChannel()) {
+      this.setSetting('update.channel', channel)
+    }
+
+    this.boardlabUpgrading = true
+    this.changed(null)
+    try {
+      const check = await this.updateDriver.check(channel)
+      const res = await this.updateDriver.upgrade(channel, check.latestVersion)
+      const ignored = this.ignoredBoardlabMap()
+      delete ignored[channel]
+      this.setIgnoredBoardlabMap(ignored)
+      const postCheck = await this.updateDriver.check(channel).catch(() => null)
+      if (postCheck) this.saveCachedBoardlabCheck(postCheck)
+      else this.setSetting('update.cached_check', null)
+      this.record(actor, null, 'boardlab-upgrade', `${res.fromVersion} → ${res.toVersion} (${channel})`, true, res.message)
+      this.changed(null)
+      return res
+    } catch (err) {
+      const msg = (err as Error).message
+      this.record(actor, null, 'boardlab-upgrade', channel, false, msg)
+      if (err instanceof BoardError) throw err
+      throw new BoardError('hardware', msg)
+    } finally {
+      this.boardlabUpgrading = false
+      this.changed(null)
     }
   }
 
@@ -1578,6 +1860,14 @@ export class BoardService {
         throw new BoardError('invalid', '安装模块需要提供 (id + sourceId) 或 localPath')
       }
       if (mod.manifest.id === 'control-custom-slots' || mod.manifest.id === 'power-custom-slots') this.syncCustomSlotsModuleConfig()
+      const ignored = this.ignoredModuleMap()
+      if (ignored[mod.manifest.id]) {
+        const installedVer = mod.installedVersion ?? mod.manifest.version
+        if (compareSemver(installedVer, ignored[mod.manifest.id]!) >= 0) {
+          delete ignored[mod.manifest.id]
+          this.setIgnoredModuleMap(ignored)
+        }
+      }
       this.hydrateTargets()
       this.changed(null)
       return mod
@@ -1591,6 +1881,11 @@ export class BoardService {
   uninstallModule(actor: string, id: string): void {
     try {
       this.modulesManager.uninstall(id)
+      const ignored = this.ignoredModuleMap()
+      if (ignored[id]) {
+        delete ignored[id]
+        this.setIgnoredModuleMap(ignored)
+      }
       this.hydrateTargets()
       this.record(actor, null, 'module-uninstall', id, true)
       this.changed(null)

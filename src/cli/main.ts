@@ -35,6 +35,8 @@ const USAGE = `用法：boards <命令> [参数] [--json] [--as <持有人>]
   module list | sources | market [--refresh]
   module link <目录> | import <目录|.tgz> | install <id> --source <源> [--version <版本>]
   module reload <id> | uninstall <id>
+  updates [--check]                    查看 BoardLab 与模块可用更新
+  upgrade [--channel stable|preview]   在全部无锁时升级 BoardLab
   remove <board> | export
   serve [--port ${DEFAULT_PORT}] [--host <额外监听地址,…>] [--state-dir <dir>]
 
@@ -405,6 +407,26 @@ export async function main(argv: string[]) {
         return out({ ok: true }, () => console.log(`已卸载模块 ${id}`))
       }
       throw new Error('用法：boards module list | sources | market [--refresh] | link <目录> | import <路径> | install <id> --source <源> | reload <id> | uninstall <id>')
+    }
+    case 'updates': {
+      const summary = flags.has('check') ? await client.checkUpdates(true) : await client.updates()
+      return out(summary, () => {
+        const b = summary.boardlab
+        console.log(`BoardLab (${b.channel}): 当前 ${b.currentTag ?? `${b.currentVersion}${b.currentCommit ? ` (${b.currentCommit})` : ''}`}，状态 ${b.status}${b.latestVersion ? `，最新 ${b.latestVersion}` : ''}${b.ignored ? '（已忽略）' : ''}`)
+        if (!summary.modules.length) {
+          console.log('模块：全部已是最新版本')
+        } else {
+          for (const m of summary.modules) {
+            console.log(`模块 ${m.id} (${m.name}): v${m.currentVersion} -> v${m.latestVersion}${m.ignored ? ' [已忽略]' : ''}`)
+          }
+        }
+      })
+    }
+    case 'upgrade': {
+      const ch = flag('channel')
+      if (ch && ch !== 'stable' && ch !== 'preview') throw new Error('--channel 必须是 stable 或 preview')
+      const res = await client.upgradeBoardlab(ch as 'stable' | 'preview' | undefined)
+      return out(res, () => console.log(res.message))
     }
     case 'remove': await client.removeBoard(need().board); return out({ ok: true }, () => console.log(`已移除 ${need().board}`))
     case 'export': return process.stdout.write(await client.exportToml())

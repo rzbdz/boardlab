@@ -9,4 +9,5 @@ export const settingsFeature: FeatureDescriptor = {
   label: '设置',
   icon: IconSettings,
   order: 50,
+  badge: state => (state.updates.hasBoardlabUpdate ? 1 : null),
 }

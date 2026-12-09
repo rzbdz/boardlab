@@ -16,11 +16,13 @@ import { ScriptSlotsSection } from './ScriptSlotsSection.tsx'
 export function ModuleSheet({
   module,
   updateOffer,
+  updateIgnored = false,
   onClose,
   onReload,
 }: {
   module: ModuleInfo
   updateOffer: MarketModuleSourceOffer | null
+  updateIgnored?: boolean
   onClose: () => void
   onReload: () => Promise<void>
 }) {
@@ -296,22 +298,48 @@ export function ModuleSheet({
         <ModuleFilesSection moduleId={m.id} files={files} onReload={onReload} />
 
         <div className="mod-sheet-section">
+          {updateOffer && updateIgnored && (
+            <p className="field-hint">已忽略 v{updateOffer.latestVersion} 更新，有更高版本时将自动重新提醒。</p>
+          )}
           <div className="sheet-actions">
             {updateOffer && (
-              <Button
-                variant="primary"
-                disabled={busy}
-                onClick={() => void run(`已更新 ${m.name}`, async () => {
-                  await api.installModule({
-                    id: m.id,
-                    sourceId: updateOffer.sourceId,
-                    version: updateOffer.latestVersion,
-                  })
-                  await onReload()
-                })}
-              >
-                更新到 v{updateOffer.latestVersion}
-              </Button>
+              <>
+                <Button
+                  variant={updateIgnored ? 'secondary' : 'primary'}
+                  disabled={busy}
+                  onClick={() => void run(`已更新 ${m.name}`, async () => {
+                    await api.installModule({
+                      id: m.id,
+                      sourceId: updateOffer.sourceId,
+                      version: updateOffer.latestVersion,
+                    })
+                    await onReload()
+                  })}
+                >
+                  {updateIgnored ? `仍要更新到 v${updateOffer.latestVersion}` : `更新到 v${updateOffer.latestVersion}`}
+                </Button>
+                {updateIgnored ? (
+                  <Button
+                    disabled={busy}
+                    onClick={() => void run('已恢复更新提醒', async () => {
+                      await api.ignoreUpdates({ scope: 'clear', id: m.id })
+                      await onReload()
+                    })}
+                  >
+                    恢复提醒
+                  </Button>
+                ) : (
+                  <Button
+                    disabled={busy}
+                    onClick={() => void run(`已忽略 ${m.name} v${updateOffer.latestVersion} 更新`, async () => {
+                      await api.ignoreUpdates({ scope: 'module', id: m.id, version: updateOffer.latestVersion })
+                      await onReload()
+                    })}
+                  >
+                    忽略此次更新
+                  </Button>
+                )}
+              </>
             )}
             <Button
               disabled={busy}

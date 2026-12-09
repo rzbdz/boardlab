@@ -57,19 +57,8 @@ export function validateManifest(manifest: unknown, where: string): ModuleManife
   return manifest as ModuleManifest
 }
 
-export function compareSemver(a: string, b: string): number {
-  const pa = a.replace(/^v/, '').split(/[.-]/).map(s => (/^\d+$/.test(s) ? Number(s) : s))
-  const pb = b.replace(/^v/, '').split(/[.-]/).map(s => (/^\d+$/.test(s) ? Number(s) : s))
-  const len = Math.max(pa.length, pb.length)
-  for (let i = 0; i < len; i++) {
-    const va = pa[i] ?? 0
-    const vb = pb[i] ?? 0
-    if (va === vb) continue
-    if (typeof va === 'number' && typeof vb === 'number') return va - vb
-    return String(va).localeCompare(String(vb))
-  }
-  return 0
-}
+import { compareSemver } from '../../shared/semver.ts'
+export { compareSemver }
 
 function sortVersionsDesc(versions: RegistryModuleVersion[]): RegistryModuleVersion[] {
   return [...versions].sort((a, b) => compareSemver(b.version, a.version))
@@ -383,7 +372,12 @@ export class ModuleMarketplace {
         try { await this.syncSource(s.id) } catch { /* keep stale cache if any */ }
       }
     }
+    return this.listCachedMarket(installed)
+  }
 
+  /** Synchronously aggregate cached registry indexes without performing any network calls. */
+  listCachedMarket(installed: ModuleInfo[]): MarketModule[] {
+    const sources = this.listSources().filter(s => s.enabled)
     const installedById = new Map(installed.map(m => [m.manifest.id, m]))
     const aggregated = new Map<string, {
       entry: RegistryModuleEntry

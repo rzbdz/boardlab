@@ -739,6 +739,11 @@ export class ModuleManager {
     return this.requireMarketplace().listMarket(this.list(), options)
   }
 
+  listCachedMarket(): MarketModule[] {
+    if (!this.marketplace) return []
+    return this.marketplace.listCachedMarket(this.list())
+  }
+
   inspectLocal(localPath: string): LocalModulePreview {
     return this.requireMarketplace().inspectLocal(localPath, new Set(this.modules.keys()))
   }

@@ -1,5 +1,6 @@
 /** Helpers for the Modules feature: category icons, source labels, update checks and formatting. */
 import type { ReactNode } from 'react'
+import { compareSemver } from '../../../shared/semver.ts'
 import type { MarketModule, MarketModuleSourceOffer, ModuleInfo } from '../../../shared/types.ts'
 import {
   IconCpu,
@@ -66,7 +67,7 @@ export function findUpdateOffer(
   const bound = mod.sourceId
     ? entry.sources.find(s => s.sourceId === mod.sourceId)
     : entry.sources[0]
-  if (!bound || bound.latestVersion === current) return null
+  if (!bound || compareSemver(bound.latestVersion, current) <= 0) return null
   return bound
 }
 

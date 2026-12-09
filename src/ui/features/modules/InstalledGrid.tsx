@@ -1,6 +1,6 @@
 /** Installed modules view: category filter tabs and 2-column calm soft cards with icon, name, description and Switch. */
 import { useMemo, useState, type KeyboardEvent } from 'react'
-import type { MarketModule, ModuleInfo } from '../../../shared/types.ts'
+import type { MarketModule, ModuleInfo, ModuleUpdateItem } from '../../../shared/types.ts'
 import { api } from '../../api.ts'
 import { useShell } from '../../app/context.ts'
 import { Button, EmptyState, Panel, Switch } from '../../components/index.ts'
@@ -9,6 +9,7 @@ import { findUpdateOffer, moduleCategoryLabel, moduleIcon } from './moduleHelper
 export function InstalledGrid({
   modules,
   market,
+  updateById,
   onSelect,
   onOpenMarket,
   onOpenLocal,
@@ -16,6 +17,7 @@ export function InstalledGrid({
 }: {
   modules: ModuleInfo[]
   market: MarketModule[]
+  updateById: Map<string, ModuleUpdateItem>
   onSelect: (id: string) => void
   onOpenMarket: () => void
   onOpenLocal: () => void
@@ -93,6 +95,8 @@ export function InstalledGrid({
         {filtered.map(mod => {
           const m = mod.manifest
           const updateOffer = findUpdateOffer(mod, marketById)
+          const isIgnored = Boolean(updateById.get(m.id)?.ignored)
+          const showUpdateBadge = Boolean(updateOffer && !isIgnored)
           return (
             <div
               key={m.id}
@@ -110,7 +114,7 @@ export function InstalledGrid({
                   </span>
                   <div className="module-title-wrap">
                     <span className="module-name">{m.name}</span>
-                    {updateOffer && (
+                    {showUpdateBadge && updateOffer && (
                       <span
                         className="module-update-mark"
                         title={`可更新到 v${updateOffer.latestVersion}`}

@@ -1,12 +1,58 @@
-/** Platform settings page: module source scheduled auto-sync interval and toggle. */
+/** Platform settings page: BoardLab version & update channel + module source scheduled auto-sync. */
 import { useEffect, useState, type FormEvent } from 'react'
+import type { BoardlabUpdateInfo, UpdateChannel } from '../../../shared/types.ts'
 import { api } from '../../api.ts'
 import { useShell } from '../../app/context.ts'
-import { Button, Field, IconRefresh, KvList, Panel, Switch, formatFriendlyDateTime, type KvItem } from '../../components/index.ts'
+import {
+  Button,
+  Field,
+  IconRefresh,
+  KvList,
+  Panel,
+  Segmented,
+  Switch,
+  formatFriendlyDateTime,
+  type KvItem,
+  type SegmentedOption,
+} from '../../components/index.ts'
+
+const CHANNEL_OPTIONS: Array<SegmentedOption<UpdateChannel>> = [
+  { key: 'stable', label: '稳定版 (Tag)' },
+  { key: 'preview', label: '预览版 (main)' },
+]
+
+function formatCurrentVersion(info: BoardlabUpdateInfo): string {
+  if (info.currentTag) return info.currentCommit ? `${info.currentTag} (${info.currentCommit})` : info.currentTag
+  const v = info.currentVersion.startsWith('v') ? info.currentVersion : `v${info.currentVersion}`
+  return info.currentCommit ? `${v} (${info.currentCommit})` : v
+}
+
+function formatRemoteStatus(info: BoardlabUpdateInfo): { text: string, problem?: boolean } {
+  switch (info.status) {
+    case 'update-available': {
+      const target = info.latestVersion ?? '新版本'
+      const detail = info.channel === 'preview'
+        ? `${target}${info.behindCount ? `（落后 ${info.behindCount} 个提交）` : ''}${info.latestSummary ? ` · ${info.latestSummary}` : ''}`
+        : target
+      return { text: `发现新版本 ${detail}${info.ignored ? '（已忽略）' : ''}` }
+    }
+    case 'no-tags':
+      return { text: '暂无正式发布 Tag（发布首个 vX.Y.Z tag 后生效，或切换到「预览版 (main)」）' }
+    case 'up-to-date':
+      return { text: `已是最新${info.latestVersion ? ` (${info.latestVersion})` : ''}` }
+    case 'ahead':
+      return { text: `当前提交领先于最新稳定版${info.latestVersion ? ` (${info.latestVersion})` : ''}` }
+    case 'error':
+      return { text: info.error || '检查更新失败', problem: true }
+    default:
+      return { text: '尚未检查' }
+  }
+}
 
 export function SettingsPage() {
-  const { state, busy, run } = useShell()
+  const { state, busy, run, confirm } = useShell()
   const syncCfg = state.moduleSync
+  const boardlab = state.updates.boardlab
 
   const [enabled, setEnabled] = useState(syncCfg.enabled)
   const [minutesText, setMinutesText] = useState(String(syncCfg.intervalMinutes))
@@ -20,6 +66,46 @@ export function SettingsPage() {
   const minutesValid = Number.isInteger(parsedMinutes) && parsedMinutes >= 1 && parsedMinutes <= 43200
   const dirty = enabled !== syncCfg.enabled || (enabled && parsedMinutes !== syncCfg.intervalMinutes)
   const canSave = dirty && !busy && (!enabled || minutesValid)
+
+  const lockedBoards = state.boards.filter(b => b.lease !== null)
+  const scanRunning = state.scan?.status === 'running'
+  const upgradeBlockedReason = lockedBoards.length > 0
+    ? `当前有 ${lockedBoards.length} 块板子持锁中（${lockedBoards.map(b => b.name).join('、')}），全部放锁后才可立即升级`
+    : scanRunning
+      ? '当前正在执行扫描，请等待扫描结束后再升级'
+      : null
+
+  const remoteStatus = formatRemoteStatus(boardlab)
+  const versionItems: KvItem[] = [
+    { label: '当前版本', value: formatCurrentVersion(boardlab), mono: true },
+    { label: '通道状态', value: remoteStatus.text, problem: remoteStatus.problem },
+    {
+      label: '最近检查',
+      value: boardlab.checkedAt ? formatFriendlyDateTime(boardlab.checkedAt) : '尚未检查',
+    },
+  ]
+
+  const handleChannelChange = (next: UpdateChannel) => {
+    if (next === boardlab.channel || busy) return
+    void run(
+      next === 'preview' ? '已切换到预览版 (main) 通道' : '已切换到稳定版 (Tag) 通道',
+      () => api.setUpdateChannel(next),
+    )
+  }
+
+  const handleUpgrade = () => {
+    if (upgradeBlockedReason || !boardlab.updateAvailable) return
+    const targetText = boardlab.channel === 'preview'
+      ? `最新 main 提交 ${boardlab.latestVersion ?? ''}`.trim()
+      : (boardlab.latestVersion ?? '最新稳定版')
+    confirm({
+      title: `立即升级 BoardLab`,
+      body: `将升级到 ${targetText} 并重新构建服务。升级期间服务会短暂不可用。`,
+      action: '立即升级',
+      toastLabel: `已升级到 ${targetText}`,
+      run: () => api.upgradeBoardlab(boardlab.channel),
+    })
+  }
 
   const handleSubmit = (event: FormEvent) => {
     event.preventDefault()
@@ -54,20 +140,95 @@ export function SettingsPage() {
   ]
 
   return (
-    <div className="settings-page">
+    <div className="settings-page stack-20">
       <div className="page-header">
         <div className="page-title-group">
           <h1 className="page-title">设置</h1>
-          <span className="page-sub">模块源同步策略</span>
+          <span className="page-sub">版本更新与同步策略</span>
         </div>
       </div>
+
+      <Panel padded>
+        <div className="stack-20">
+          <div className="settings-card-head">
+            <div className="settings-card-title-wrap">
+              <h2 className="settings-card-title">BoardLab 版本与更新</h2>
+              <p className="settings-card-sub">
+                {boardlab.channel === 'preview'
+                  ? '跟踪 main 分支，有新提交即提醒。'
+                  : '跟踪正式发布 Tag（vX.Y.Z），有新版本即提醒。'}
+              </p>
+            </div>
+            <Segmented
+              label="更新通道"
+              options={CHANNEL_OPTIONS}
+              value={boardlab.channel}
+              onChange={handleChannelChange}
+            />
+          </div>
+
+          <KvList items={versionItems} />
+
+          {boardlab.updateAvailable && upgradeBlockedReason && (
+            <div className="settings-warn">{upgradeBlockedReason}</div>
+          )}
+
+          <div className="settings-actions">
+            {boardlab.updateAvailable && (
+              <>
+                <Button
+                  variant="primary"
+                  disabled={busy || boardlab.upgrading || Boolean(upgradeBlockedReason)}
+                  title={upgradeBlockedReason ?? undefined}
+                  onClick={handleUpgrade}
+                >
+                  {boardlab.upgrading ? '升级中…' : '立即升级'}
+                </Button>
+                {boardlab.ignored ? (
+                  <Button
+                    disabled={busy}
+                    onClick={() => void run('已恢复 BoardLab 更新提醒', () => api.ignoreUpdates({ scope: 'clear', id: 'boardlab' }))}
+                  >
+                    恢复提醒
+                  </Button>
+                ) : (
+                  <Button
+                    disabled={busy}
+                    onClick={() => void run('已忽略此次 BoardLab 更新', () => api.ignoreUpdates({ scope: 'boardlab' }))}
+                  >
+                    忽略此次更新
+                  </Button>
+                )}
+              </>
+            )}
+
+            {boardlab.status === 'no-tags' && boardlab.channel === 'stable' && (
+              <Button
+                variant="primary"
+                disabled={busy}
+                onClick={() => handleChannelChange('preview')}
+              >
+                切换到预览版 (main)
+              </Button>
+            )}
+
+            <Button
+              disabled={busy}
+              onClick={() => void run('已完成更新检查', () => api.checkUpdates(true))}
+            >
+              <IconRefresh size={14} />
+              检查更新
+            </Button>
+          </div>
+        </div>
+      </Panel>
 
       <Panel padded>
         <form className="stack-20" onSubmit={handleSubmit}>
           <div className="settings-card-head">
             <div className="settings-card-title-wrap">
               <h2 className="settings-card-title">模块源定时同步</h2>
-              <p className="settings-card-sub">后台按设定间隔自动同步所有已启用的模块源。</p>
+              <p className="settings-card-sub">后台按设定间隔自动同步所有已启用的模块源并检查更新。</p>
             </div>
             <Switch
               checked={enabled}
