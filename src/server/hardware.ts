@@ -144,3 +144,44 @@ export async function stageAndContinue(runner: FastbootRunner, usbPath: string, 
   const resumed = await runner.run(['-s', selector, 'continue'])
   return `${staged}\n${resumed}`
 }
+
+const SAFE_FASTBOOT_ARG = /^[A-Za-z0-9_.:][A-Za-z0-9_.:-]{0,63}$/
+
+/** Flash a partition through fastboot, optionally rebooting afterwards. */
+export async function flashPartition(
+  runner: FastbootRunner,
+  usbPath: string,
+  partition: string,
+  image: string,
+  options: { reboot?: boolean, timeoutMs?: number } = {},
+): Promise<string> {
+  if (!SAFE_FASTBOOT_ARG.test(partition)) throw new Error(`不合法的分区名：${partition}`)
+  const selector = `usb:${usbPath}`
+  const flashed = await runner.run(['-s', selector, 'flash', partition, image], options.timeoutMs ?? 180_000)
+  if (!options.reboot) return flashed
+  const rebooted = await runner.run(['-s', selector, 'reboot'], 30_000)
+  return [flashed, rebooted].filter(Boolean).join('\n')
+}
+
+/** Run an allow-listed fastboot subcommand on the board's download port. */
+export async function runFastbootCommand(
+  runner: FastbootRunner,
+  usbPath: string,
+  action: 'erase' | 'reboot' | 'getvar',
+  arg?: string,
+  timeoutMs = 60_000,
+): Promise<string> {
+  const selector = `usb:${usbPath}`
+  if (arg !== undefined && arg !== '' && !SAFE_FASTBOOT_ARG.test(arg)) {
+    throw new Error(`不合法的 fastboot 参数：${arg}`)
+  }
+  if (action === 'erase') {
+    if (!arg) throw new Error('erase 需要指定分区名')
+    return runner.run(['-s', selector, 'erase', arg], timeoutMs)
+  }
+  if (action === 'getvar') {
+    if (!arg) throw new Error('getvar 需要指定变量名，例如 all 或 product')
+    return runner.run(['-s', selector, 'getvar', arg], timeoutMs)
+  }
+  return runner.run(['-s', selector, 'reboot', ...(arg ? [arg] : [])], timeoutMs)
+}

@@ -11,11 +11,14 @@ import { basename, dirname, extname, join, resolve } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import type { Registry } from '../../kernel/registry.ts'
 import type {
+  Board,
+  BoardEvent,
   LocalModulePreview,
   MarketModule,
   ModuleSource,
   ModuleUiFileState,
 } from '../../shared/types.ts'
+import { ExternalBoardBridge } from './external-bridge.ts'
 import { ModuleMarketplace, validateManifest } from './marketplace.ts'
 import { ProcessProvider } from './process-provider.ts'
 import type { ModuleInfo, ModuleManifest } from './types.ts'
@@ -50,13 +53,23 @@ interface DbModuleRow {
 export interface ModuleManagerOptions {
   /** Managed state root for installed modules, cache and staging (e.g. ~/.local/state/troy-boards/modules). */
   managedRoot?: string | null
+  /** boardd state directory (e.g. ~/.local/state/troy-boards). */
+  stateDir?: string | null
+  /** boardd Unix socket path so modules can call back into local boardd. */
+  socketPath?: string | null
+  /** Callback fired whenever an external-board module emits board/lease events. */
+  onExternalEvent?: (event: BoardEvent) => void
 }
 
 export class ModuleManager {
   private readonly modules = new Map<string, ManagedModuleRecord>()
+  private readonly bridges = new Map<string, ExternalBoardBridge>()
   private readonly enabledSet = new Set<string>()
   private readonly shaCache = new Map<string, { mtimeMs: number, size: number, sha256: string }>()
   private readonly managedRoot: string | null
+  private readonly stateDir: string | null
+  private socketPath: string | null
+  private readonly onExternalEvent?: (event: BoardEvent) => void
   private readonly installedDir: string | null
   readonly marketplace: ModuleMarketplace | null
 
@@ -67,6 +80,9 @@ export class ModuleManager {
     options: ModuleManagerOptions = {},
   ) {
     this.managedRoot = options.managedRoot ?? null
+    this.stateDir = options.stateDir ?? (options.managedRoot ? dirname(options.managedRoot) : null)
+    this.socketPath = options.socketPath ?? null
+    this.onExternalEvent = options.onExternalEvent
     this.installedDir = this.managedRoot ? join(this.managedRoot, 'installed') : null
     if (this.managedRoot && this.installedDir) {
       mkdirSync(this.installedDir, { recursive: true })
@@ -78,6 +94,87 @@ export class ModuleManager {
     this.migrateRenamedModules()
     this.migrateLegacyModules()
     this.scanAndLoad()
+  }
+
+  /** Set or update the boardd Unix socket path after startup and notify running modules. */
+  setSocketPath(socketPath: string): void {
+    this.socketPath = socketPath
+    for (const [id, rec] of this.modules.entries()) {
+      if (this.enabledSet.has(id) && rec.provider?.running) {
+        rec.provider.notify('$/boarddReady', { socketPath })
+      }
+    }
+  }
+
+  private moduleDataDir(id: string): string | null {
+    const base = this.stateDir ?? this.managedRoot
+    if (!base) return null
+    const dir = join(base, 'module-data', id)
+    mkdirSync(dir, { recursive: true, mode: 0o700 })
+    return dir
+  }
+
+  private createProvider(manifest: ModuleManifest, dir: string): ProcessProvider {
+    const env: Record<string, string> = {}
+    if (this.socketPath) env.BOARDS_SOCKET = this.socketPath
+    if (this.stateDir) env.BOARDS_STATE_DIR = this.stateDir
+    const dataDir = this.moduleDataDir(manifest.id)
+    if (dataDir) env.BOARDS_MODULE_DATA_DIR = dataDir
+    env.BOARDS_MODULE_CONFIG = JSON.stringify(this.getConfig(manifest.id))
+    return new ProcessProvider(manifest, dir, env, {
+      onNotification: (method, params) => this.handleModuleNotification(manifest.id, method, params),
+    })
+  }
+
+  private handleModuleNotification(id: string, method: string, params: Record<string, unknown>): void {
+    if (!this.enabledSet.has(id)) return
+    if (method === '$/ipcReady' && typeof params.ipcSocket === 'string' && params.ipcSocket) {
+      this.attachBridge(id, params.ipcSocket)
+    }
+  }
+
+  private attachBridge(id: string, ipcSocket: string): void {
+    const existing = this.bridges.get(id)
+    if (existing && existing.socketPath === ipcSocket) return
+    existing?.stop()
+    const bridge = new ExternalBoardBridge(id, ipcSocket, event => this.onExternalEvent?.(event))
+    this.bridges.set(id, bridge)
+    bridge.start()
+  }
+
+  private detachBridge(id: string): void {
+    const bridge = this.bridges.get(id)
+    if (!bridge) return
+    this.bridges.delete(id)
+    bridge.stop()
+  }
+
+  getBridge(id: string): ExternalBoardBridge | null {
+    if (!this.enabledSet.has(id)) return null
+    return this.bridges.get(id) ?? null
+  }
+
+  getModuleDir(id: string): string | null {
+    const rec = this.modules.get(id)
+    return rec ? rec.dir : null
+  }
+
+  externalBoards(): Board[] {
+    const out: Board[] = []
+    for (const [id, bridge] of this.bridges.entries()) {
+      if (!this.enabledSet.has(id)) continue
+      out.push(...bridge.boards)
+    }
+    return out
+  }
+
+  findExternalBoard(name: string): { board: Board, bridge: ExternalBoardBridge } | null {
+    for (const [id, bridge] of this.bridges.entries()) {
+      if (!this.enabledSet.has(id)) continue
+      const board = bridge.boards.find(b => b.name === name)
+      if (board) return { board, bridge }
+    }
+    return null
   }
 
   private initDb() {
@@ -270,7 +367,7 @@ export class ModuleManager {
 
       let provider: ProcessProvider | null = null
       if (isEnabled) {
-        provider = new ProcessProvider(manifest, dir)
+        provider = this.createProvider(manifest, dir)
         this.registry.removeProvider(manifest.id)
         this.registry.addProvider(provider)
         provider.start()
@@ -465,6 +562,10 @@ export class ModuleManager {
     const str = JSON.stringify(config)
     this.db.prepare('INSERT INTO modules(id, config, enabled) VALUES(?, ?, 1) ON CONFLICT(id) DO UPDATE SET config=excluded.config')
       .run(id, str)
+    const rec = this.modules.get(id)
+    if (rec?.provider?.running) {
+      rec.provider.notify('$/configChanged', { config })
+    }
   }
 
   toggle(id: string, enable?: boolean): boolean {
@@ -478,17 +579,15 @@ export class ModuleManager {
     if (target) {
       this.enabledSet.add(id)
       this.db.prepare('UPDATE modules SET enabled=1 WHERE id=?').run(id)
-      if (!item.provider) {
-        item.provider = new ProcessProvider(item.manifest, item.dir)
-        this.registry.removeProvider(id)
-        this.registry.addProvider(item.provider)
-        item.provider.start()
-      } else {
-        item.provider.start()
-      }
+      item.provider?.stop()
+      item.provider = this.createProvider(item.manifest, item.dir)
+      this.registry.removeProvider(id)
+      this.registry.addProvider(item.provider)
+      item.provider.start()
     } else {
       this.enabledSet.delete(id)
       this.db.prepare('UPDATE modules SET enabled=0 WHERE id=?').run(id)
+      this.detachBridge(id)
       if (item.provider) {
         item.provider.stop()
       }
@@ -499,6 +598,7 @@ export class ModuleManager {
   reload(id: string): ModuleInfo {
     const item = this.modules.get(id)
     if (!item) throw new Error(`没有找到模块：${id}`)
+    this.detachBridge(id)
     if (item.provider) {
       item.provider.stop()
       this.registry.removeProvider(id)
@@ -509,7 +609,7 @@ export class ModuleManager {
     item.installedVersion = manifest.version
     this.db.prepare('UPDATE modules SET installed_version=? WHERE id=?').run(manifest.version, id)
     if (this.enabledSet.has(id)) {
-      item.provider = new ProcessProvider(manifest, item.dir)
+      item.provider = this.createProvider(manifest, item.dir)
       this.registry.addProvider(item.provider)
       item.provider.start()
     }
@@ -553,6 +653,7 @@ export class ModuleManager {
 
   private replaceInstalledDir(id: string, prepare: (dest: string) => void): string {
     const dest = join(this.installedDir!, id)
+    this.detachBridge(id)
     const existing = this.modules.get(id)
     if (existing?.provider) {
       existing.provider.stop()
@@ -671,6 +772,7 @@ export class ModuleManager {
     this.requireMarketplace()
     const item = this.modules.get(id)
     if (!item) throw new Error(`没有找到模块：${id}`)
+    this.detachBridge(id)
     if (item.provider) {
       item.provider.stop()
       this.registry.removeProvider(id)
@@ -698,6 +800,9 @@ export class ModuleManager {
   }
 
   stopAll(): void {
+    for (const id of [...this.bridges.keys()]) {
+      this.detachBridge(id)
+    }
     for (const item of this.modules.values()) {
       item.provider?.stop()
     }

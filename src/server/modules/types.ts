@@ -10,6 +10,8 @@ export interface ModuleManifest {
   entry: string
   /** Contracts provided by this module, e.g. ["lab.power@1"] */
   contracts: string[]
+  /** Optional generic capabilities declared by the module (e.g. ["external-boards"]). */
+  capabilities?: string[]
   /** UI schema declaration for settings / views */
   ui?: {
     title: string
@@ -29,6 +31,7 @@ export interface ModuleUiNavTab {
   icon?: string
   order?: number
   when?: 'hasSlots' | 'always'
+  entry?: string
 }
 
 export interface ModuleUiFile {

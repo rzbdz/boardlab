@@ -16,15 +16,18 @@ export class ProcessProvider implements Provider {
   private nextId = 1
   private pending = new Map<string | number, { resolve: (res: unknown) => void, reject: (err: Error) => void, timer: NodeJS.Timeout }>()
   private stopped = false
+  private readonly onNotification?: (method: string, params: Record<string, unknown>) => void
 
   constructor(
     readonly manifest: ModuleManifest,
     private readonly dir: string,
     private readonly env: Record<string, string> = {},
+    options: { onNotification?: (method: string, params: Record<string, unknown>) => void } = {},
   ) {
     this.id = manifest.id
     this.title = manifest.name
     this.contracts = [...manifest.contracts]
+    this.onNotification = options.onNotification
   }
 
   get running(): boolean {
@@ -56,7 +59,7 @@ export class ProcessProvider implements Provider {
       const trimmed = line.trim()
       if (!trimmed) return
       try {
-        const msg = JSON.parse(trimmed) as JsonRpcResponse
+        const msg = JSON.parse(trimmed) as JsonRpcResponse & { method?: string, params?: Record<string, unknown> }
         if (msg.jsonrpc === '2.0' && msg.id !== undefined) {
           const handler = this.pending.get(msg.id)
           if (handler) {
@@ -68,6 +71,8 @@ export class ProcessProvider implements Provider {
               handler.resolve(msg.result)
             }
           }
+        } else if (msg.jsonrpc === '2.0' && typeof msg.method === 'string' && msg.id === undefined) {
+          this.onNotification?.(msg.method, msg.params ?? {})
         }
       } catch {
         // Non-JSON stdout lines ignored
@@ -196,6 +201,10 @@ export class ProcessProvider implements Provider {
         reject(err)
       }
     })
+  }
+
+  notify(method: string, params: Record<string, unknown> = {}): void {
+    this.sendNotification(method, params)
   }
 
   private sendNotification(method: string, params: Record<string, unknown>): void {
