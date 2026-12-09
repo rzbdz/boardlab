@@ -1,5 +1,5 @@
 /** Shared visual primitives: SlotGlyph, StatusDot, Avatar, Switch, Disclosure, KvList, EmptyState. */
-import type { ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 
 export type SlotTone = 'free' | 'mine' | 'other' | 'problem' | 'empty'
 
@@ -63,11 +63,16 @@ export function Disclosure({ summary, defaultOpen = false, onToggle, children }:
   onToggle?: (open: boolean) => void
   children: ReactNode
 }) {
+  const [open, setOpen] = useState(defaultOpen)
   return (
     <details
       className="disclosure"
-      open={defaultOpen}
-      onToggle={onToggle ? event => onToggle((event.currentTarget as HTMLDetailsElement).open) : undefined}
+      open={open}
+      onToggle={event => {
+        const next = (event.currentTarget as HTMLDetailsElement).open
+        setOpen(next)
+        onToggle?.(next)
+      }}
     >
       <summary>{summary}</summary>
       <div className="disclosure-body">{children}</div>
