@@ -1189,6 +1189,30 @@ describe('scan', () => {
     expect(bench.names).toEqual(new Map([['/dev/serial/by-id/com260-uart', 'com260'], ['/dev/serial/by-id/ftdi-A', 'k3-pico-itx-slot0']]))
   })
 
+  it('uses suggested new-board name when nothing typed, lets a typed name override it, and rejects invalid or clashing names', async () => {
+    const bench = new Bench(wiring)
+    const svc = service(bench)
+    shipFirmware('minor-board-info', 'minor')
+    await finish(svc, (await svc.startScan('user:troy', { slots: [0], confirmed: true })).id)
+    const proposal = svc.state('user:troy').proposals.find(item => item.kind === 'new-board')!
+    expect(proposal.change.name).toBe('k3-pico-itx-slot0')
+
+    // Invalid typed name is rejected and leaves the proposal pending.
+    await expect(svc.resolveProposals('user:troy', [proposal.id], 'apply', { [proposal.id]: 'bad name!' })).rejects.toThrow(/板名不合法/)
+    // Clashing typed name is rejected and leaves the proposal pending.
+    await expect(svc.resolveProposals('user:troy', [proposal.id], 'apply', { [proposal.id]: 'com260' })).rejects.toThrow(/已有板子/)
+    // Valid typed name overrides the suggested name.
+    await svc.resolveProposals('user:troy', [proposal.id], 'apply', { [proposal.id]: 'my-pico-0' })
+    expect(svc.board('my-pico-0')).toMatchObject({ slot: 0, product: 'k3-pico-itx', source: 'scan' })
+
+    // When nothing is typed, the suggested name is used.
+    svc.removeBoard('user:troy', 'my-pico-0')
+    await finish(svc, (await svc.startScan('user:troy', { slots: [0], confirmed: true })).id)
+    const again = svc.state('user:troy').proposals.find(item => item.kind === 'new-board')!
+    await svc.resolveProposals('user:troy', [again.id], 'apply')
+    expect(svc.board('k3-pico-itx-slot0')).toMatchObject({ slot: 0, product: 'k3-pico-itx', source: 'scan' })
+  })
+
   it('still finds a download port that was already up from an earlier fastboot press', async () => {
     const bench = new Bench(wiring)
     // Slot 1 was left in boot-ROM mode: its download port is present before the scan starts.
@@ -1415,6 +1439,50 @@ describe('boardd API', () => {
       const crossSite = await fetch(`http://127.0.0.1:${port}/api/lock`, { method: 'POST', headers: { Origin: 'http://evil.test' }, body: '{}' })
       expect(crossSite.status).toBe(403)
     } finally { await running.close() }
+  })
+})
+
+describe('history', () => {
+  it('returns all actions for returned leases even when a newer lease has many actions, and sets hasMore', async () => {
+    let now = Date.parse('2026-10-28T08:00:00Z')
+    const bench = new Bench([])
+    const svc = service(bench, () => now)
+
+    // Older lease with a reset and a send
+    await svc.lock('com260', 'user:alice', '老实验')
+    now += 60_000
+    await svc.reset('com260', { holder: 'user:alice' })
+    now += 60_000
+    await svc.send('com260', { holder: 'user:alice' }, { text: 'echo old-lease', timeoutMs: 0 })
+    now += 60_000
+    svc.unlock('com260', { holder: 'user:alice' })
+
+    // Standalone action outside any lease
+    now += 60_000
+    svc.updateBoard('user:troy', 'com260', { notes: '备注更新' })
+
+    // Newer lease with 15 sends (far more than limit = 2)
+    now += 60_000
+    await svc.lock('com260', 'user:bob', '高频串口实验')
+    for (let i = 0; i < 15; i++) {
+      now += 1_000
+      await svc.send('com260', { holder: 'user:bob' }, { text: `cmd-${i}`, timeoutMs: 0 })
+    }
+    now += 60_000
+    svc.unlock('com260', { holder: 'user:bob' })
+
+    // Even with limit = 2, both leases and ALL their actions must be returned.
+    const small = svc.history(2)
+    expect(small.leases).toHaveLength(2)
+    expect(small.actions.some(a => a.kind === 'send' && a.detail?.includes('old-lease'))).toBe(true)
+    expect(small.actions.filter(a => a.kind === 'send' && a.detail?.includes('cmd-'))).toHaveLength(15)
+    expect(small.actions.some(a => a.kind === 'edit' && a.board === 'com260')).toBe(true)
+    // There are > 2 standalone actions from setup (confirmSlots, addBoard, updateBoard), so hasMore is true.
+    expect(small.hasMore).toBe(true)
+
+    const all = svc.history(50)
+    expect(all.hasMore).toBe(false)
+    expect(all.actions[0]!.kind).toBe('unlock')
   })
 })
 

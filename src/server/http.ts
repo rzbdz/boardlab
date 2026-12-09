@@ -22,7 +22,7 @@ export function createApi(service: BoardService): (request: IncomingMessage, res
   const routes: Record<string, Handler> = {
     'GET /api/state': ({ caller }) => service.state(caller.holder),
     'GET /api/board': ({ query }) => service.detail(required(query.get('name'), 'name')),
-    'GET /api/history': () => service.history(),
+    'GET /api/history': ({ query }) => service.history(query.has('limit') ? Number(query.get('limit')) : undefined),
     'GET /api/runs': ({ query }) => ({ runs: service.runs(Number(query.get('limit') ?? 100)) }),
     'GET /api/run': ({ query }) => {
       const run = service.getRun(required(query.get('id'), 'id'))

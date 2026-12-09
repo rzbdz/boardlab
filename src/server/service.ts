@@ -218,11 +218,56 @@ export class BoardService {
     }
   }
 
-  history(limit = 200): { actions: Action[], leases: Lease[], scans: Scan[] } {
+  history(limit = 200): { actions: Action[], leases: Lease[], scans: Scan[], hasMore: boolean } {
+    const n = Number.isFinite(limit) && limit > 0 ? Math.min(Math.floor(limit), 1000) : 200
+    const leaseRows = this.db.prepare('SELECT * FROM leases ORDER BY started_at DESC LIMIT ?').all(n + 1)
+    const hasMoreLeases = leaseRows.length > n
+    const leases = leaseRows.slice(0, n).map(toLease)
+
+    const scanCap = Math.min(n, 50)
+    const scanRows = this.db.prepare('SELECT id FROM scans ORDER BY started_at DESC LIMIT ?').all(scanCap + 1)
+    const hasMoreScans = scanRows.length > scanCap
+    const scans = scanRows.slice(0, scanCap).map(row => this.scan(String(row.id)))
+
+    const standaloneRows = this.db.prepare(`
+      SELECT a.* FROM actions a
+      WHERE a.board IS NULL
+         OR a.kind NOT IN ('lock', 'unlock', 'reset', 'fastboot', 'send', 'stage', 'boot', 'steal')
+         OR NOT EXISTS (
+           SELECT 1 FROM leases l
+           WHERE l.board = a.board
+             AND a.at >= l.started_at
+             AND (l.ended_at IS NULL OR a.at <= l.ended_at)
+         )
+      ORDER BY a.id DESC
+      LIMIT ?
+    `).all(n + 1)
+    const hasMoreStandalone = standaloneRows.length > n
+
+    const byId = new Map<number, Action>()
+    for (const row of standaloneRows.slice(0, n)) {
+      const action = toAction(row)
+      byId.set(action.id, action)
+    }
+
+    const endedStmt = this.db.prepare('SELECT * FROM actions WHERE board=? AND at>=? AND at<=?')
+    const openStmt = this.db.prepare('SELECT * FROM actions WHERE board=? AND at>=?')
+    for (const lease of leases) {
+      const rows = lease.endedAt
+        ? endedStmt.all(lease.board, lease.startedAt, lease.endedAt)
+        : openStmt.all(lease.board, lease.startedAt)
+      for (const row of rows) {
+        const action = toAction(row)
+        byId.set(action.id, action)
+      }
+    }
+
+    const actions = [...byId.values()].sort((a, b) => b.id - a.id)
     return {
-      actions: this.db.prepare('SELECT * FROM actions ORDER BY id DESC LIMIT ?').all(limit).map(toAction),
-      leases: this.db.prepare('SELECT * FROM leases ORDER BY started_at DESC LIMIT ?').all(limit).map(toLease),
-      scans: this.db.prepare('SELECT id FROM scans ORDER BY started_at DESC LIMIT 20').all().map(row => this.scan(String(row.id))),
+      actions,
+      leases,
+      scans,
+      hasMore: hasMoreLeases || hasMoreStandalone || hasMoreScans,
     }
   }
 
@@ -1804,8 +1849,10 @@ export class BoardService {
       const unique = (wanted: string) => { let name = wanted; for (let n = 2; taken.has(name); n++) name = `${wanted}-${n}`; taken.add(name); return name }
       // Names people give are used as given, so a clash is an error rather than a silent suffix.
       for (const proposal of pending) {
-        if (proposal.kind !== 'new-board' || proposal.change.name) continue
-        const name = given[proposal.id]?.trim()
+        if (proposal.kind !== 'new-board') continue
+        const custom = given[proposal.id]?.trim()
+        if (!custom && proposal.change.name) continue
+        const name = custom
         if (!name) throw new BoardError('invalid', `槽位 ${proposal.slot} 的新板子要先填板名`)
         if (!BOARD_NAME.test(name)) throw new BoardError('invalid', `板名不合法：${name}（只能用字母、数字、点、横线和下划线）`)
         if (taken.has(name)) throw new BoardError('conflict', `已有板子 ${name}`)
