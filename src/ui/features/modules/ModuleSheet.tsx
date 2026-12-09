@@ -236,7 +236,7 @@ export function ModuleSheet({
                     <>
                       {primaryFields.map(renderField)}
                       {optionalFields.length > 0 && (
-                        <Disclosure summary="可选设置">
+                        <Disclosure summary="可选设置" count={optionalFields.length}>
                           <div className="stack-16">
                             {optionalFields.map(renderField)}
                           </div>

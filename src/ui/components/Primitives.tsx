@@ -1,5 +1,6 @@
 /** Shared visual primitives: SlotGlyph, StatusDot, Avatar, Switch, Disclosure, KvList, EmptyState. */
 import { useState, type ReactNode } from 'react'
+import { IconChevronRight } from './icons.tsx'
 
 export type SlotTone = 'free' | 'mine' | 'other' | 'problem' | 'empty'
 
@@ -57,8 +58,9 @@ export function Switch({ checked, onChange, label, disabled = false }: {
   )
 }
 
-export function Disclosure({ summary, defaultOpen = false, onToggle, children }: {
+export function Disclosure({ summary, count, defaultOpen = false, onToggle, children }: {
   summary: string
+  count?: number
   defaultOpen?: boolean
   onToggle?: (open: boolean) => void
   children: ReactNode
@@ -74,7 +76,11 @@ export function Disclosure({ summary, defaultOpen = false, onToggle, children }:
         onToggle?.(next)
       }}
     >
-      <summary>{summary}</summary>
+      <summary>
+        <IconChevronRight size={14} className="disclosure-chevron" />
+        <span>{summary}</span>
+        {count !== undefined && <span className="disclosure-count">{count}</span>}
+      </summary>
       <div className="disclosure-body">{children}</div>
     </details>
   )
