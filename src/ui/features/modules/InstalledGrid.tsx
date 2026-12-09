@@ -1,10 +1,10 @@
-/** Installed modules view: 2-column calm soft cards with icon, name, one-line description and Switch. */
-import type { KeyboardEvent } from 'react'
+/** Installed modules view: category filter tabs and 2-column calm soft cards with icon, name, description and Switch. */
+import { useMemo, useState, type KeyboardEvent } from 'react'
 import type { MarketModule, ModuleInfo } from '../../../shared/types.ts'
 import { api } from '../../api.ts'
 import { useShell } from '../../app/context.ts'
 import { Button, EmptyState, Panel, Switch } from '../../components/index.ts'
-import { findUpdateOffer, moduleIcon } from './moduleHelpers.tsx'
+import { findUpdateOffer, moduleCategoryLabel, moduleIcon } from './moduleHelpers.tsx'
 
 export function InstalledGrid({
   modules,
@@ -22,7 +22,30 @@ export function InstalledGrid({
   onReload: () => Promise<void>
 }) {
   const { busy, run } = useShell()
-  const marketById = new Map(market.map(item => [item.id, item]))
+  const [category, setCategory] = useState<string>('all')
+  const marketById = useMemo(() => new Map(market.map(item => [item.id, item])), [market])
+
+  const categories = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const mod of modules) {
+      const cat = mod.manifest.category || 'other'
+      counts.set(cat, (counts.get(cat) ?? 0) + 1)
+    }
+    return [
+      { key: 'all', label: moduleCategoryLabel('all'), count: modules.length },
+      ...[...counts.entries()].map(([key, count]) => ({
+        key,
+        label: moduleCategoryLabel(key),
+        count,
+      })),
+    ]
+  }, [modules])
+
+  const activeCategory = categories.some(c => c.key === category) ? category : 'all'
+  const filtered = useMemo(
+    () => (activeCategory === 'all' ? modules : modules.filter(mod => (mod.manifest.category || 'other') === activeCategory)),
+    [modules, activeCategory],
+  )
 
   if (modules.length === 0) {
     return (
@@ -49,53 +72,71 @@ export function InstalledGrid({
   }
 
   return (
-    <div className="module-grid">
-      {modules.map(mod => {
-        const m = mod.manifest
-        const updateOffer = findUpdateOffer(mod, marketById)
-        return (
-          <div
-            key={m.id}
-            className={`module-card ${mod.enabled ? '' : 'is-disabled'}`.trim()}
-            role="button"
-            tabIndex={0}
-            data-module-id={m.id}
-            onClick={() => onSelect(m.id)}
-            onKeyDown={event => handleCardKey(event, m.id)}
+    <div className="stack-16">
+      <div className="mod-cat-tabs" role="tablist" aria-label="按分类筛选已安装模块">
+        {categories.map(cat => (
+          <button
+            key={cat.key}
+            type="button"
+            role="tab"
+            aria-selected={activeCategory === cat.key}
+            className={`mod-cat-tab ${activeCategory === cat.key ? 'active' : ''}`.trim()}
+            onClick={() => setCategory(cat.key)}
           >
-            <div className="module-card-top">
-              <div className="module-card-ident">
-                <span className={`module-icon ${mod.enabled ? '' : 'is-off'}`.trim()}>
-                  {moduleIcon(m.category, m.id)}
-                </span>
-                <div className="module-title-wrap">
-                  <span className="module-name">{m.name}</span>
-                  {updateOffer && (
-                    <span
-                      className="module-update-mark"
-                      title={`可更新到 v${updateOffer.latestVersion}`}
-                    >
-                      可更新
-                    </span>
-                  )}
+            <span>{cat.label}</span>
+            <span className="mod-cat-count">{cat.count}</span>
+          </button>
+        ))}
+      </div>
+
+      <div className="module-grid">
+        {filtered.map(mod => {
+          const m = mod.manifest
+          const updateOffer = findUpdateOffer(mod, marketById)
+          return (
+            <div
+              key={m.id}
+              className={`module-card ${mod.enabled ? '' : 'is-disabled'}`.trim()}
+              role="button"
+              tabIndex={0}
+              data-module-id={m.id}
+              onClick={() => onSelect(m.id)}
+              onKeyDown={event => handleCardKey(event, m.id)}
+            >
+              <div className="module-card-top">
+                <div className="module-card-ident">
+                  <span className={`module-icon ${mod.enabled ? '' : 'is-off'}`.trim()}>
+                    {moduleIcon(m.category, m.id)}
+                  </span>
+                  <div className="module-title-wrap">
+                    <span className="module-name">{m.name}</span>
+                    {updateOffer && (
+                      <span
+                        className="module-update-mark"
+                        title={`可更新到 v${updateOffer.latestVersion}`}
+                      >
+                        可更新
+                      </span>
+                    )}
+                  </div>
                 </div>
+                <Switch
+                  checked={mod.enabled}
+                  disabled={busy}
+                  label={mod.enabled ? `停用 ${m.name}` : `启用 ${m.name}`}
+                  onChange={next => {
+                    void run(next ? `已启用 ${m.name}` : `已停用 ${m.name}`, async () => {
+                      await api.toggleModule(m.id, next)
+                      await onReload()
+                    })
+                  }}
+                />
               </div>
-              <Switch
-                checked={mod.enabled}
-                disabled={busy}
-                label={mod.enabled ? `停用 ${m.name}` : `启用 ${m.name}`}
-                onChange={next => {
-                  void run(next ? `已启用 ${m.name}` : `已停用 ${m.name}`, async () => {
-                    await api.toggleModule(m.id, next)
-                    await onReload()
-                  })
-                }}
-              />
+              <p className="module-desc">{m.description || '暂无说明。'}</p>
             </div>
-            <p className="module-desc">{m.description || '暂无说明。'}</p>
-          </div>
-        )
-      })}
+          )
+        })}
+      </div>
     </div>
   )
 }

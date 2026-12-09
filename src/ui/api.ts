@@ -1,5 +1,5 @@
 /** Browser access to boardd's loopback API. The page acts as the local user, so it never handles lease tokens. */
-import type { BoardDetail, FastbootStatus, HaDiscovery, HaSettings, HistoryResponse, LabSettings, LocalModulePreview, LockResult, MarketModule, ModuleConfigState, ModuleInfo, ModuleSource, ModuleUiFileState, Scan, SendResult, Slot, State } from '../shared/types.ts'
+import type { BoardDetail, FastbootStatus, HaDiscovery, HaSettings, HistoryResponse, LabSettings, LocalModulePreview, LockResult, MarketModule, ModuleConfigState, ModuleInfo, ModuleSource, ModuleSyncSettings, ModuleUiFileState, Scan, SendResult, Slot, State } from '../shared/types.ts'
 
 export class ApiError extends Error { constructor(readonly status: number, message: string) { super(message) } }
 
@@ -85,6 +85,8 @@ export const api = {
   testLab: (id: string) => call<LabSettings>('POST', '/api/labs/test', { id }),
   addLabBoard: (id: string, board: string) => call<LabSettings>('POST', '/api/labs/boards', { id, board }),
   removeLabBoard: (id: string, device: string) => call<LabSettings>('POST', '/api/labs/boards/remove', { id, device }),
+  moduleSyncSettings: () => call<ModuleSyncSettings>('GET', '/api/settings/module-sync'),
+  configureModuleSync: (input: { enabled: boolean, intervalMinutes?: number }) => call<ModuleSyncSettings>('POST', '/api/settings/module-sync', input),
   modules: () => call<{ modules: ModuleInfo[] }>('GET', '/api/modules'),
   module: (id: string) => call<ModuleInfo>('GET', `/api/module?id=${encodeURIComponent(id)}`),
   toggleModule: (id: string, enabled?: boolean) => call<ModuleInfo>('POST', '/api/modules/toggle', { id, enabled }),

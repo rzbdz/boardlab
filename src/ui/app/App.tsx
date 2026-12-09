@@ -9,6 +9,7 @@ import {
   IconHistory,
   IconModules,
   IconRadar,
+  IconSettings,
   Panel,
   Toasts,
   displayHolder,
@@ -18,6 +19,7 @@ import { BoardsPage, boardsFeature } from '../features/boards/index.ts'
 import { HistoryPage, historyFeature } from '../features/history/index.ts'
 import { ModulesPage, modulesFeature } from '../features/modules/index.ts'
 import { ScanPage, scanFeature } from '../features/scan/index.ts'
+import { SettingsPage, settingsFeature } from '../features/settings/index.ts'
 import { ConfirmDialog } from './ConfirmDialog.tsx'
 import { ShellContext, type ConfirmOptions, type FeatureDescriptor, type SectionId } from './context.ts'
 import { IdentityDialog } from './IdentityDialog.tsx'
@@ -26,13 +28,14 @@ import { Sidebar, type SidebarItem } from './Sidebar.tsx'
 import { useTheme } from './theme.ts'
 import { TopBar } from './TopBar.tsx'
 
-const FEATURES: FeatureDescriptor[] = [boardsFeature, scanFeature, modulesFeature, historyFeature]
+const FEATURES: FeatureDescriptor[] = [boardsFeature, scanFeature, modulesFeature, historyFeature, settingsFeature]
 
 const PAGES: Record<SectionId, ComponentType> = {
   boards: BoardsPage,
   history: HistoryPage,
   scan: ScanPage,
   modules: ModulesPage,
+  settings: SettingsPage,
 }
 
 function navIcon(name?: string, fallback?: ComponentType<{ size?: number }>): ReactNode {
@@ -42,6 +45,7 @@ function navIcon(name?: string, fallback?: ComponentType<{ size?: number }>): Re
     case 'cpu': return <IconCpu size={17} />
     case 'history': return <IconHistory size={17} />
     case 'modules': return <IconModules size={17} />
+    case 'settings': return <IconSettings size={17} />
     default: {
       const Icon = fallback ?? IconModules
       return <Icon size={17} />

@@ -34,12 +34,13 @@ export async function startBoardd(options: { stateDir: string, port?: number, ho
   void service.syncLabs()
   const labSync = setInterval(() => void service.syncLabs(), LAB_SYNC_MS)
   labSync.unref()
+  service.startModuleAutoSync()
   const port = options.port ?? DEFAULT_PORT
   const uiDir = options.uiDir === undefined ? null : options.uiDir
   const server = await serve(service, { port, hosts: options.hosts, socketPath, uiDir: uiDir && existsSync(uiDir) ? uiDir : null })
   service.modulesManager.setSocketPath(socketPath)
   return {
     service, port, hosts: ['127.0.0.1', ...(options.hosts ?? [])],
-    async close() { clearInterval(labSync); service.modulesManager.stopAll(); await server.close(); db.close() },
+    async close() { clearInterval(labSync); service.stopModuleAutoSync(); service.modulesManager.stopAll(); await server.close(); db.close() },
   }
 }

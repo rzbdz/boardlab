@@ -194,11 +194,20 @@ export interface Proposal {
 export interface HaCandidate { slot: number, resetEntity: string | null, fastbootEntity: string | null, device: string | null }
 export interface HaDiscovery { devices: Array<{ id: string, name: string }>, slots: HaCandidate[], unassigned: string[] }
 
+export interface ModuleSyncSettings {
+  enabled: boolean
+  intervalMinutes: number
+  lastAutoSyncAt: string | null
+  lastAutoSyncOk: boolean | null
+  lastAutoSyncMessage: string | null
+}
+
 export interface State {
   boards: Board[]
   slots: Slot[]
   ha: HaSettings
   labs: LabSettings[]
+  moduleSync: ModuleSyncSettings
   firmware: Firmware[]
   proposals: Proposal[]
   scan: Scan | null
