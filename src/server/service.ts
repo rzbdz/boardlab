@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs'
 import { basename, isAbsolute } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import type {
-  Action, Board, BoardDetail, BoardEvent, BoardMode, Chip, Firmware, HaDiscovery, HaSettings, LabSettings, Lease,
+  Action, Board, BoardDetail, BoardEvent, BoardMode, Chip, FastbootStatus, Firmware, HaDiscovery, HaSettings, LabSettings, Lease,
   LocalModulePreview, LockResult, MarketModule, ModuleConfigState, ModuleInfo, ModuleSource, ModuleUiFileState,
   Proposal, ProposalKind, Scan, ScanRow, SendResult, Slot, State, TargetDetail, TargetSummary, Waiter,
 } from '../shared/types.ts'
@@ -21,6 +21,7 @@ import { formatToml, type TomlTable } from './toml.ts'
 import { DEFAULT_TIMING, runScan, ScanCancelled, type ScanTiming } from './scan.ts'
 import type { MuxSession } from './serial-mux.ts'
 import { ModuleManager } from './modules/manager.ts'
+import { ExternalBridgeError } from './modules/external-bridge.ts'
 
 export class BoardError extends Error {
   constructor(readonly code: 'not-found' | 'invalid' | 'locked' | 'forbidden' | 'conflict' | 'hardware', message: string) { super(message) }
@@ -60,6 +61,10 @@ export interface ServiceOptions {
   firmwareDir?: string
   /** Managed directory for installed modules, registry caches, and staging. */
   managedModulesDir?: string | null
+  /** boardd state directory, passed to modules for isolated module data. */
+  stateDir?: string | null
+  /** boardd Unix socket path, passed to modules that call back into local boardd. */
+  socketPath?: string | null
   /** Remote labs boardd knows how to drive, by id; each is enabled and given access on the page. */
   labs?: Record<string, LabDriver>
   /** Root directory for out-of-process modules, e.g. ~/repo/boardlab-modules */
@@ -117,6 +122,9 @@ export class BoardService {
     this.modulesDir = options.modulesDir === undefined ? (process.env.BOARDS_MODULES_DIR ?? null) : options.modulesDir
     this.modulesManager = new ModuleManager(this.modulesDir ?? '', options.db, registry, {
       managedRoot: options.managedModulesDir ?? null,
+      stateDir: options.stateDir ?? null,
+      socketPath: options.socketPath ?? null,
+      onExternalEvent: event => this.emit(event),
     })
     for (const provider of builtinProviders({
       ha: options.ha,
@@ -189,7 +197,7 @@ export class BoardService {
       .map(chip => ({ ...chip, online: online(chip), gateError: chip.alias ? this.gateErrors.get(chip.alias) ?? null : null }))
     const leases = new Map(this.db.prepare(`SELECT * FROM leases WHERE status='held'`).all().map(row => [String(row.board), toLease(row)]))
     const waiters = this.db.prepare('SELECT * FROM lease_waiters ORDER BY queued_at').all().map(toWaiter)
-    return this.db.prepare('SELECT * FROM boards ORDER BY slot IS NULL, slot, name').all()
+    const localBoards: Board[] = this.db.prepare('SELECT * FROM boards ORDER BY slot IS NULL, slot, name').all()
       .filter(row => row.slot === null || !disabledSlots.has(Number(row.slot)))
       .map(row => ({
         name: String(row.name), slot: row.slot === null ? null : Number(row.slot), serial: str(row.serial), product: str(row.product),
@@ -201,7 +209,26 @@ export class BoardService {
           id: String(row.lab), device: String(row.lab_device),
           online: !!this.labDevices.get(String(row.name))?.online, ip: this.labDevices.get(String(row.name))?.ip ?? null,
         } : null,
+        remote: null,
       }))
+    const takenNames = new Set(localBoards.map(b => b.name))
+    const external = this.modulesManager.externalBoards().filter(b => !takenNames.has(b.name))
+    return [...localBoards, ...external]
+  }
+
+  private externalOf(name: string) {
+    if (this.db.prepare('SELECT 1 FROM boards WHERE name=?').get(name)) return null
+    return this.modulesManager.findExternalBoard(name)
+  }
+
+  private async runExternal<T>(fn: () => Promise<T>): Promise<T> {
+    try {
+      return await fn()
+    } catch (err) {
+      if (err instanceof BoardError) throw err
+      if (err instanceof ExternalBridgeError) throw new BoardError(err.code, err.message)
+      throw new BoardError('hardware', (err as Error).message)
+    }
   }
 
   board(name: string): Board {
@@ -347,6 +374,13 @@ export class BoardService {
     if (!HOLDER.test(holder)) throw new BoardError('invalid', `持有人格式不对：${holder}`)
     if (!purpose.trim()) throw new BoardError('invalid', '请写明用途')
     const mode = options.queue ?? 'none'
+    const ext = this.externalOf(target)
+    if (ext) {
+      const res = await this.runExternal(() => ext.bridge.lock(target, holder, purpose, mode, options.signal))
+      this.record(holder, target, res.queued ? 'queue' : 'lock', purpose, true, res.queued ? `第 ${res.queued.position} 位` : null)
+      this.changed(target)
+      return res
+    }
     const result = transaction(this.db, (): LockResult | { waiter: string } => {
       this.assertTarget(target)
       const held = this.heldLease(target)
@@ -393,6 +427,17 @@ export class BoardService {
     this.changed(target)
   }
 
+  async unqueueTarget(target: string, holder: string): Promise<void> {
+    const ext = this.externalOf(target)
+    if (ext) {
+      await this.runExternal(() => ext.bridge.unqueue(target, holder))
+      this.record(holder, target, 'unqueue', null, true)
+      this.changed(target)
+      return
+    }
+    this.unqueue(target, holder)
+  }
+
   /** Hand a free board to the first in its queue. */
   private promote(target: string) {
     const granted = transaction(this.db, () => {
@@ -429,6 +474,17 @@ export class BoardService {
     void this.syncGates(target)
   }
 
+  async unlockTarget(target: string, caller: { holder: string, token?: string | null }): Promise<void> {
+    const ext = this.externalOf(target)
+    if (ext) {
+      await this.runExternal(() => ext.bridge.unlock(target, caller))
+      this.record(caller.holder, target, 'unlock', null, true)
+      this.changed(target)
+      return
+    }
+    this.unlock(target, caller)
+  }
+
   /** People may take a lock from its holder with a recorded reason; the queue keeps its order. */
   steal(target: string, holder: string, reason: string, purpose = '抢锁'): LockResult {
     if (!isHuman(holder)) throw new BoardError('forbidden', '只有人可以抢锁')
@@ -446,6 +502,19 @@ export class BoardService {
     this.changed(target)
     void this.syncGates(target)
     return { lease: result.lease, token: result.token, gateToken: result.gateToken, queued: null }
+  }
+
+  async stealTarget(target: string, holder: string, reason: string, purpose = '抢锁'): Promise<LockResult> {
+    if (!isHuman(holder)) throw new BoardError('forbidden', '只有人可以抢锁')
+    if (!reason.trim()) throw new BoardError('invalid', '抢锁必须写明原因')
+    const ext = this.externalOf(target)
+    if (ext) {
+      const res = await this.runExternal(() => ext.bridge.steal(target, holder, reason, purpose))
+      this.record(holder, target, 'steal', reason, true)
+      this.changed(target)
+      return res
+    }
+    return this.steal(target, holder, reason, purpose)
   }
 
   private end(lease: Pick<Lease, 'id'>, status: Lease['status'], reason: string) {
@@ -628,6 +697,19 @@ export class BoardService {
       if (!registry.bindings(target, 'lab.power@1').length) registry.bind(target, 'lab.power@1', 'local')
       return
     }
+    const ext = this.externalOf(target)
+    if (ext) {
+      if (!registry.target(target)) {
+        registry.addTarget({
+          id: target,
+          kind: 'board',
+          names: [target],
+          scope: `remote:${ext.bridge.moduleId}`,
+          labels: { module: ext.bridge.moduleId, peer: ext.board.remote?.peerLabel ?? '' },
+        })
+      }
+      return
+    }
     const row = this.db.prepare('SELECT lab FROM boards WHERE name=?').get(target)
     if (!row) {
       if (!registry.target(target)) registry.addTarget({ id: target, kind: 'host', names: [target], scope: 'local' })
@@ -740,8 +822,148 @@ export class BoardService {
     this.changed(target)
   }
 
-  reset(target: string, caller: { holder: string, token?: string | null }) { return this.control(target, caller, 'reset') }
-  fastboot(target: string, caller: { holder: string, token?: string | null }) { return this.control(target, caller, 'fastboot') }
+  async reset(target: string, caller: { holder: string, token?: string | null }) {
+    const ext = this.externalOf(target)
+    if (ext) {
+      await this.runExternal(() => ext.bridge.reset(target, caller))
+      this.record(caller.holder, target, 'reset', `远端 ${ext.board.remote?.peerLabel ?? ext.bridge.moduleId}`, true)
+      this.changed(target)
+      return
+    }
+    return this.control(target, caller, 'reset')
+  }
+
+  async fastboot(target: string, caller: { holder: string, token?: string | null }) {
+    const ext = this.externalOf(target)
+    if (ext) {
+      await this.runExternal(() => ext.bridge.fastboot(target, caller))
+      this.record(caller.holder, target, 'fastboot', `远端 ${ext.board.remote?.peerLabel ?? ext.bridge.moduleId}`, true)
+      this.changed(target)
+      return
+    }
+    return this.control(target, caller, 'fastboot')
+  }
+
+  async fastbootStatus(board: string, die?: string): Promise<FastbootStatus> {
+    const ext = this.externalOf(board)
+    if (ext) {
+      return this.runExternal(() => ext.bridge.fastbootStatus(board, die))
+    }
+    const target = this.board(board)
+    const chip = die ? target.chips.find(item => item.die === die) : target.chips[0]
+    if (!chip) throw new BoardError('not-found', die ? `${board} 没有 ${die}` : `${board} 没有登记芯片`)
+    if (!chip.downloadUsbPath) {
+      return { board, die: chip.die, present: false, usbPath: null, usbId: null, serial: null, product: null }
+    }
+    const config = this.downloadConfig(board)
+    const status = await this.invoke<{ present: boolean, usbPath: string, usbId: string | null, serial: string | null, product: string | null }>(
+      board, 'lab.download@1', 'status', config, { holder: 'boardd' }, { usbPath: chip.downloadUsbPath },
+    )
+    return { board, die: chip.die, ...status }
+  }
+
+  async fastbootCommand(
+    board: string,
+    caller: { holder: string, token?: string | null },
+    input: { die?: string, action: 'erase' | 'reboot' | 'getvar', arg?: string },
+  ): Promise<string> {
+    const ext = this.externalOf(board)
+    if (ext) {
+      try {
+        const output = await this.runExternal(() => ext.bridge.fastbootCommand(board, caller, input))
+        this.record(caller.holder, board, 'fastboot-cmd', `${input.action}${input.arg ? ` ${input.arg}` : ''}`, true)
+        return output
+      } catch (error) {
+        this.record(caller.holder, board, 'fastboot-cmd', `${input.action}${input.arg ? ` ${input.arg}` : ''}`, false, (error as Error).message)
+        throw error
+      }
+    }
+    const lease = this.authorize(board, caller)
+    const target = this.board(board)
+    const chip = input.die ? target.chips.find(item => item.die === input.die) : target.chips[0]
+    if (!chip?.downloadUsbPath) throw new BoardError('invalid', `${board} 没有登记下载口`)
+    const config = this.downloadConfig(board)
+    const detail = `${chip.die}: ${input.action}${input.arg ? ` ${input.arg}` : ''}`
+    try {
+      const output = await this.invoke<string>(board, 'lab.download@1', 'command', config, caller, {
+        usbPath: chip.downloadUsbPath,
+        action: input.action,
+        ...(input.arg ? { arg: input.arg } : {}),
+      })
+      this.record(lease.holder, board, 'fastboot-cmd', detail, true)
+      if (input.action === 'reboot') {
+        this.db.prepare(`UPDATE boards SET mode='normal' WHERE name=?`).run(board)
+        this.changed(board)
+      }
+      return output
+    } catch (error) {
+      this.record(lease.holder, board, 'fastboot-cmd', detail, false, (error as Error).message)
+      throw error instanceof BoardError ? error : new BoardError('hardware', (error as Error).message)
+    }
+  }
+
+  /** Flash a partition on a chip through its fastboot download port. */
+  async flash(
+    board: string,
+    caller: { holder: string, token?: string | null },
+    input: { die?: string, partition: string, file: string, reboot?: boolean },
+  ): Promise<string> {
+    const partition = input.partition.trim()
+    if (!/^[A-Za-z0-9_.:][A-Za-z0-9_.:-]{0,63}$/.test(partition)) {
+      throw new BoardError('invalid', `分区名不合法：${input.partition}`)
+    }
+    const target = this.board(board)
+    const resolveLocalFile = (path: string): { path: string, sha256: string, name: string } => {
+      if (FIRMWARE_NAME.test(path)) {
+        const fw = this.verifiedFirmware(path, target.soc)
+        return { path: fw.path, sha256: fw.sha256, name: basename(fw.path) }
+      }
+      if (!isAbsolute(path)) throw new BoardError('invalid', `镜像文件要用绝对路径或 boardd 自带固件的名字：${path}`)
+      let data: Buffer
+      try { data = readFileSync(path) } catch { throw new BoardError('invalid', `读不到镜像文件：${path}`) }
+      if (!data.length) throw new BoardError('invalid', `镜像文件是空的：${path}`)
+      return { path, sha256: createHash('sha256').update(data).digest('hex'), name: basename(path) }
+    }
+    const resolved = resolveLocalFile(input.file)
+    const ext = this.externalOf(board)
+    if (ext) {
+      try {
+        const output = await this.runExternal(() => ext.bridge.flash(board, caller, {
+          die: input.die,
+          partition,
+          file: resolved,
+          reboot: input.reboot === true,
+        }))
+        this.record(caller.holder, board, 'flash', `${partition} ← ${resolved.name} ${resolved.sha256.slice(0, 12)}`, true)
+        this.changed(board)
+        return output
+      } catch (error) {
+        this.record(caller.holder, board, 'flash', `${partition} ← ${resolved.name}`, false, (error as Error).message)
+        throw error
+      }
+    }
+    const lease = this.authorize(board, caller)
+    const chip = input.die ? target.chips.find(item => item.die === input.die) : target.chips[0]
+    if (!chip?.downloadUsbPath) throw new BoardError('invalid', `${board} 没有登记下载口`)
+    const config = this.downloadConfig(board)
+    const detail = `${chip.die}: ${partition} ← ${resolved.name} ${resolved.sha256.slice(0, 12)}`
+    try {
+      const output = await this.invoke<string>(board, 'lab.download@1', 'flash', config, caller, {
+        usbPath: chip.downloadUsbPath,
+        partition,
+        file: { path: resolved.path, sha256: resolved.sha256 },
+        ...(input.reboot ? { reboot: true } : {}),
+        timeoutMs: 180_000,
+      })
+      this.record(lease.holder, board, 'flash', detail, true)
+      this.db.prepare(`UPDATE boards SET mode=? WHERE name=?`).run(input.reboot ? 'normal' : 'fastboot', board)
+      this.changed(board)
+      return `${partition} ← ${resolved.path} sha256 ${resolved.sha256}\n${output}`.trim()
+    } catch (error) {
+      this.record(lease.holder, board, 'flash', detail, false, (error as Error).message)
+      throw error instanceof BoardError ? error : new BoardError('hardware', (error as Error).message)
+    }
+  }
 
   chip(board: string, die?: string): Chip {
     const target = this.board(board)
@@ -758,6 +980,8 @@ export class BoardService {
 
   /** Read-only console stream. Returns the session's history; the caller closes the session when done. */
   async openConsole(board: string, die?: string): Promise<MuxSession> {
+    const ext = this.externalOf(board)
+    if (ext) return this.runExternal(() => ext.bridge.openConsole(board, die))
     const chip = this.chip(board, die)
     const lab = this.labOf(board)
     const config: ConsoleConfig = lab
@@ -767,6 +991,8 @@ export class BoardService {
   }
 
   async log(board: string, die?: string, lines = 200): Promise<string[]> {
+    const ext = this.externalOf(board)
+    if (ext) return this.runExternal(() => ext.bridge.log(board, die, lines))
     const session = await this.openConsole(board, die)
     session.close()
     return session.history.slice(-lines)
@@ -774,6 +1000,12 @@ export class BoardService {
 
   /** Send text to a chip's console under the board's lease and optionally wait for a pattern. */
   async send(board: string, caller: { holder: string, token?: string | null }, input: { die?: string, text: string, newline?: boolean, wait?: string, timeoutMs?: number }): Promise<SendResult> {
+    const ext = this.externalOf(board)
+    if (ext) {
+      const res = await this.runExternal(() => ext.bridge.send(board, caller, input))
+      this.record(caller.holder, board, 'send', `${input.die ?? 'die0'}: ${input.text.slice(0, 120)}`, true, input.wait ? (res.matched ? '匹配' : '超时') : null)
+      return res
+    }
     const lease = this.authorize(board, caller)
     const chip = this.chip(board, input.die)
     let pattern: RegExp | null = null
@@ -805,6 +1037,25 @@ export class BoardService {
 
   /** Load one of boardd's own firmware files into a chip's RAM through its download port. Never flashes. */
   async stage(board: string, caller: { holder: string, token?: string | null }, input: { die?: string, firmware: string }): Promise<string> {
+    const ext = this.externalOf(board)
+    if (ext) {
+      let file: { path: string, sha256: string } | undefined
+      try {
+        const fw = this.verifiedFirmware(input.firmware, ext.board.soc)
+        file = { path: fw.path, sha256: fw.sha256 }
+      } catch {
+        // Remote host may provide its own named firmware.
+      }
+      try {
+        const output = await this.runExternal(() => ext.bridge.stage(board, caller, { die: input.die, firmware: input.firmware, file }))
+        this.record(caller.holder, board, 'stage', `${input.die ?? 'die0'}: ${input.firmware}`, true)
+        this.changed(board)
+        return output
+      } catch (error) {
+        this.record(caller.holder, board, 'stage', `${input.die ?? 'die0'}: ${input.firmware}`, false, (error as Error).message)
+        throw error
+      }
+    }
     const lease = this.authorize(board, caller)
     const target = this.board(board)
     const chip = input.die ? target.chips.find(item => item.die === input.die) : target.chips[0]
@@ -832,10 +1083,7 @@ export class BoardService {
    * them. Never flashes.
    */
   async boot(board: string, caller: { holder: string, token?: string | null }, input: { die?: string, files: string[] }): Promise<string> {
-    const lease = this.authorize(board, caller)
     const target = this.board(board)
-    const chip = input.die ? target.chips.find(item => item.die === input.die) : target.chips[0]
-    if (!chip?.downloadUsbPath) throw new BoardError('invalid', `${board} 没有登记下载口`)
     if (!input.files.length) throw new BoardError('invalid', '要按顺序给出启动文件，例如 fsbl u-boot-opensbi /path/Image.itb')
     let rawFiles = [...input.files]
     // When only a single non-firmware file (e.g. kernel Image.itb) is given and firmware-default is enabled, auto-prepend default fsbl + u-boot-opensbi.
@@ -846,13 +1094,28 @@ export class BoardService {
     }
     // A bare name is one of boardd's own firmware files; anything else is a file on this machine.
     const files = rawFiles.map(path => {
-      if (FIRMWARE_NAME.test(path)) { const firmware = this.verifiedFirmware(path, target.soc); return { path: firmware.path, sha256: firmware.sha256 } }
+      if (FIRMWARE_NAME.test(path)) { const firmware = this.verifiedFirmware(path, target.soc); return { path: firmware.path, sha256: firmware.sha256, name: basename(firmware.path) } }
       if (!isAbsolute(path)) throw new BoardError('invalid', `启动文件要用绝对路径或 boardd 自带固件的名字：${path}`)
       let data: Buffer
       try { data = readFileSync(path) } catch { throw new BoardError('invalid', `读不到启动文件：${path}`) }
       if (!data.length) throw new BoardError('invalid', `启动文件是空的：${path}`)
-      return { path, sha256: createHash('sha256').update(data).digest('hex') }
+      return { path, sha256: createHash('sha256').update(data).digest('hex'), name: basename(path) }
     })
+    const ext = this.externalOf(board)
+    if (ext) {
+      try {
+        const output = await this.runExternal(() => ext.bridge.boot(board, caller, { die: input.die, files }))
+        this.record(caller.holder, board, 'boot', `${input.die ?? 'die0'}: ${files.map(f => f.name).join(' → ')}`, true)
+        this.changed(board)
+        return output
+      } catch (error) {
+        this.record(caller.holder, board, 'boot', `${input.die ?? 'die0'}: ${files.map(f => f.name).join(' → ')}`, false, (error as Error).message)
+        throw error
+      }
+    }
+    const lease = this.authorize(board, caller)
+    const chip = input.die ? target.chips.find(item => item.die === input.die) : target.chips[0]
+    if (!chip?.downloadUsbPath) throw new BoardError('invalid', `${board} 没有登记下载口`)
     const timing = this.options.bootTiming ?? BOOT_TIMING
     const config = this.downloadConfig(board)
     const outputs: string[] = []
@@ -862,7 +1125,7 @@ export class BoardService {
         if (index) await this.portBack(board, config, chip.downloadUsbPath, index === 1 ? timing.firstMs : timing.laterMs, timing)
         outputs.push(await this.invoke<string>(board, 'lab.download@1', 'stage', config, caller, {
           usbPath: chip.downloadUsbPath,
-          file,
+          file: { path: file.path, sha256: file.sha256 },
           timeoutMs: BOOT_STAGE_TIMEOUT_MS,
         }))
         this.record(lease.holder, board, 'boot', step, true, file.path)
@@ -1533,6 +1796,7 @@ export class BoardService {
 
   removeBoard(actor: string, name: string) {
     const board = this.board(name)
+    if (board.remote) throw new BoardError('invalid', `${name} 来自远端模块 ${board.remote.moduleId}，请在对应模块中断开或移除远端连接`)
     if (board.lab) throw new BoardError('invalid', `${name} 跟着实验室 ${board.lab.id} 的设置走：在设置里改设备范围、去掉手动添加的板子，或关掉实验室`)
     if (board.lease) throw new BoardError('locked', `${name} 正被 ${board.lease.holder} 使用`)
     this.db.prepare('DELETE FROM boards WHERE name=?').run(name)
@@ -1543,8 +1807,8 @@ export class BoardService {
 
   exportToml(): string {
     const boards: TomlTable = {}
-    // Lab boards are listed from their lab, not kept by hand.
-    for (const board of this.boards().filter(item => !item.lab)) {
+    // Lab and remote-module boards are dynamic, not kept by hand.
+    for (const board of this.boards().filter(item => !item.lab && !item.remote)) {
       const table: TomlTable = {}
       if (board.slot !== null) table.slot = board.slot
       if (board.serial) table.board_serial = board.serial
@@ -1564,7 +1828,9 @@ export class BoardService {
   }
 
   updateBoard(actor: string, name: string, patch: { notes?: string | null, slot?: number | null }) {
-    if (this.board(name).lab && patch.slot !== undefined) throw new BoardError('invalid', `${name} 在实验室里，没有控制槽位`)
+    const board = this.board(name)
+    if (board.remote) throw new BoardError('invalid', `${name} 是远端插槽板子，不能在本地修改登记信息`)
+    if (board.lab && patch.slot !== undefined) throw new BoardError('invalid', `${name} 在实验室里，没有控制槽位`)
     if (patch.notes !== undefined) this.db.prepare('UPDATE boards SET notes=? WHERE name=?').run(patch.notes, name)
     if (patch.slot !== undefined) {
       try { this.db.prepare('UPDATE boards SET slot=? WHERE name=?').run(patch.slot, name) }
@@ -1753,7 +2019,7 @@ export class BoardService {
    */
   private async bindConsoles(name: string, adapters = this.options.hardware.serialAdapters()): Promise<string[]> {
     const board = this.boards().find(item => item.name === name)
-    if (!board || board.lab) return []
+    if (!board || board.lab || board.remote) return []
     const failures: string[] = []
     const wanted = new Set<string>()
     for (const chip of board.chips) {

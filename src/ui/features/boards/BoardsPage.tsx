@@ -16,6 +16,7 @@ import {
   StatusDot,
   type SegmentedOption,
 } from '../../components/index.ts'
+import { BoardFlashDialog } from './BoardFlashDialog.tsx'
 import { buildBoardMenu } from './boardMenu.ts'
 import { BoardPromptDialog, type BoardPrompt } from './BoardPromptDialog.tsx'
 import { BoardSheet, type BoardSheetTab } from './BoardSheet.tsx'
@@ -25,9 +26,20 @@ export function BoardsPage() {
   const { state, you, busy, subRoute, run, confirm, navigate } = useShell()
   const [sheet, setSheet] = useState<{ boardName: string, tab: BoardSheetTab } | null>(null)
   const [prompt, setPrompt] = useState<BoardPrompt | null>(null)
+  const [flashBoardName, setFlashBoardName] = useState<string | null>(null)
 
   const localBoards = useMemo(
-    () => state.boards.filter(b => !b.lab).sort((a, b) => (a.slot ?? Infinity) - (b.slot ?? Infinity)),
+    () => state.boards.filter(b => !b.lab && !b.remote).sort((a, b) => (a.slot ?? Infinity) - (b.slot ?? Infinity)),
+    [state.boards],
+  )
+  const remoteBoards = useMemo(
+    () => state.boards
+      .filter(b => !!b.remote)
+      .sort((a, b) =>
+        a.remote!.peerLabel.localeCompare(b.remote!.peerLabel)
+        || ((a.remote!.remoteSlot ?? Infinity) - (b.remote!.remoteSlot ?? Infinity))
+        || a.name.localeCompare(b.name),
+      ),
     [state.boards],
   )
   const labs = useMemo(
@@ -35,12 +47,13 @@ export function BoardsPage() {
     [state.labs, state.boards],
   )
   const emptySlots = useMemo(
-    () => state.slots.filter(slot => !state.boards.some(b => b.slot === slot.slot)).sort((a, b) => a.slot - b.slot),
-    [state.slots, state.boards],
+    () => state.slots.filter(slot => !localBoards.some(b => b.slot === slot.slot)).sort((a, b) => a.slot - b.slot),
+    [state.slots, localBoards],
   )
 
   const tabOptions: Array<SegmentedOption<string>> = [
     { key: 'local', label: '本地槽位', count: localBoards.length },
+    ...(remoteBoards.length > 0 ? [{ key: 'remote', label: '远端插槽', count: remoteBoards.length }] : []),
     ...labs.map(lab => ({
       key: `lab:${lab.id}`,
       label: `实验室 ${lab.id}`,
@@ -49,22 +62,26 @@ export function BoardsPage() {
     ...(emptySlots.length > 0 ? [{ key: 'empty', label: '空槽位', count: emptySlots.length }] : []),
   ]
 
-  const requestedView = subRoute || 'local'
-  const activeView = tabOptions.some(item => item.key === requestedView) ? requestedView : 'local'
+  const defaultView = localBoards.length === 0 && remoteBoards.length > 0 ? 'remote' : 'local'
+  const requestedView = subRoute || defaultView
+  const activeView = tabOptions.some(item => item.key === requestedView) ? requestedView : defaultView
 
   const setView = (next: string) => {
     navigate('boards', next === 'local' ? '' : next)
   }
 
-  const shownBoards = activeView.startsWith('lab:')
-    ? state.boards.filter(b => b.lab?.id === activeView.slice(4))
-    : localBoards
+  const shownBoards = activeView === 'remote'
+    ? remoteBoards
+    : activeView.startsWith('lab:')
+      ? state.boards.filter(b => b.lab?.id === activeView.slice(4))
+      : localBoards
 
   const freeCount = state.boards.filter(b => !b.lease).length
   const mineCount = state.boards.filter(b => b.lease?.holder === you).length
   const summary = `${freeCount} 块空闲${mineCount ? `，你正在用 ${mineCount} 块` : ''}`
 
   const activeBoard = sheet ? state.boards.find(b => b.name === sheet.boardName) ?? null : null
+  const flashBoard = flashBoardName ? state.boards.find(b => b.name === flashBoardName) ?? null : null
 
   const buildMenu = (board: Board) => buildBoardMenu({
     board,
@@ -74,6 +91,7 @@ export function BoardsPage() {
     run,
     confirm,
     onPrompt: setPrompt,
+    onFlash: b => setFlashBoardName(b.name),
     onOpenSheet: tab => setSheet({ boardName: board.name, tab }),
   })
 
@@ -127,7 +145,7 @@ export function BoardsPage() {
                     key={board.name}
                     className="board-row"
                     data-board={board.name}
-                    onActivate={() => setSheet({ boardName: board.name, tab: meta.mine && meta.hasOnlineSerial ? 'console' : 'overview' })}
+                    onActivate={() => setSheet({ boardName: board.name, tab: meta.mine && meta.canConsole ? 'console' : 'overview' })}
                   >
                     <SlotGlyph label={meta.glyphText} tone={meta.tone} />
                     <div className="board-main">
@@ -143,24 +161,24 @@ export function BoardsPage() {
                     <div className="board-actions" onClick={event => event.stopPropagation()}>
                       {meta.mine ? (
                         <Button
-                          disabled={!meta.hasOnlineSerial}
-                          title={meta.hasOnlineSerial ? undefined : '没有在线的串口'}
+                          disabled={!meta.canConsole}
+                          title={meta.canConsole ? undefined : (board.remote && !board.remote.permissions.consoleRead ? '该 Token 未授予串口权限' : '没有在线的串口')}
                           onClick={() => setSheet({ boardName: board.name, tab: 'console' })}
                         >
                           控制台
                         </Button>
                       ) : board.lease ? (
                         meta.queuePosition >= 0 ? (
-                          <Button disabled={busy} onClick={() => void run('已退出排队', () => api.unqueue(board.name))}>
+                          <Button disabled={busy || !meta.canControl} onClick={() => void run('已退出排队', () => api.unqueue(board.name))}>
                             退出排队
                           </Button>
                         ) : (
-                          <Button disabled={busy} onClick={() => setPrompt({ kind: 'queue', board })}>
+                          <Button disabled={busy || !meta.canControl} onClick={() => setPrompt({ kind: 'queue', board })}>
                             排队
                           </Button>
                         )
                       ) : (
-                        <Button variant="primary" disabled={busy} onClick={() => setPrompt({ kind: 'lock', board })}>
+                        <Button variant="primary" disabled={busy || !meta.canControl} onClick={() => setPrompt({ kind: 'lock', board })}>
                           拿锁
                         </Button>
                       )}
@@ -226,6 +244,14 @@ export function BoardsPage() {
           onTabChange={nextTab => setSheet({ boardName: activeBoard.name, tab: nextTab })}
           onClose={() => setSheet(null)}
           onPrompt={setPrompt}
+          onFlash={b => setFlashBoardName(b.name)}
+        />
+      )}
+
+      {flashBoard && (
+        <BoardFlashDialog
+          board={flashBoard}
+          onClose={() => setFlashBoardName(null)}
         />
       )}
 

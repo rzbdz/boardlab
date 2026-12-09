@@ -15,6 +15,7 @@ import { BoardService } from './service.ts'
 export async function startBoardd(options: { stateDir: string, port?: number, hosts?: string[], uiDir?: string | null, firmwareDir?: string, modulesDir?: string | null }) {
   const db = openDatabase(join(options.stateDir, 'boards.sqlite'))
   const mux = new SerialMux()
+  const socketPath = socketPathFor(options.stateDir)
   const service = new BoardService({
     db, ha: homeAssistant,
     mux: { open: (alias, token) => mux.open(alias, { token }), gate: (alias, gate) => mux.gate(alias, gate), online: alias => mux.daemons().some(daemon => daemon.alias === alias && !!daemon.device), stopAll: () => stopAll(mux), start: (adapter, alias) => startAlias(mux, adapter, alias), stop: alias => stopAlias(mux, alias) },
@@ -22,6 +23,8 @@ export async function startBoardd(options: { stateDir: string, port?: number, ho
     firmwareDir: options.firmwareDir,
     modulesDir: options.modulesDir === undefined ? (process.env.BOARDS_MODULES_DIR || '/home/troy/repo/boardlab/boardlab-hub') : options.modulesDir,
     managedModulesDir: join(options.stateDir, 'modules'),
+    stateDir: options.stateDir,
+    socketPath,
     labs: {},
   })
   // Pick up controller changes made in HA while boardd was down (only when HA module is enabled).
@@ -33,7 +36,8 @@ export async function startBoardd(options: { stateDir: string, port?: number, ho
   labSync.unref()
   const port = options.port ?? DEFAULT_PORT
   const uiDir = options.uiDir === undefined ? null : options.uiDir
-  const server = await serve(service, { port, hosts: options.hosts, socketPath: socketPathFor(options.stateDir), uiDir: uiDir && existsSync(uiDir) ? uiDir : null })
+  const server = await serve(service, { port, hosts: options.hosts, socketPath, uiDir: uiDir && existsSync(uiDir) ? uiDir : null })
+  service.modulesManager.setSocketPath(socketPath)
   return {
     service, port, hosts: ['127.0.0.1', ...(options.hosts ?? [])],
     async close() { clearInterval(labSync); service.modulesManager.stopAll(); await server.close(); db.close() },

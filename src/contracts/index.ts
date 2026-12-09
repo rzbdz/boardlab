@@ -73,7 +73,7 @@ export const CONTRACTS: Record<string, ContractSpec> = {
     },
   },
   'lab.download@1': {
-    version: '1.0',
+    version: '1.1',
     about: '目标的下载口',
     methods: {
       stage: { about: '把一个文件交给下载口', mutating: true, input: {
@@ -91,7 +91,36 @@ export const CONTRACTS: Record<string, ContractSpec> = {
         required: ['usbPath', 'file'],
         additionalProperties: false,
       } },
+      flash: { about: '刷写目标分区', mutating: true, input: {
+        type: 'object',
+        properties: {
+          usbPath: { type: 'string', minLength: 1 },
+          partition: { type: 'string', pattern: '^[A-Za-z0-9_.:-]{1,64}$' },
+          file: {
+            type: 'object',
+            properties: { path: { type: 'string', minLength: 1 }, sha256: { type: 'string', pattern: '^[0-9a-f]{64}$' } },
+            required: ['path', 'sha256'],
+            additionalProperties: false,
+          },
+          reboot: { type: 'boolean' },
+          timeoutMs: { type: 'integer', minimum: 1 },
+        },
+        required: ['usbPath', 'partition', 'file'],
+        additionalProperties: false,
+      } },
+      command: { about: '执行受控下载口命令', mutating: true, input: {
+        type: 'object',
+        properties: {
+          usbPath: { type: 'string', minLength: 1 },
+          action: { type: 'string', enum: ['erase', 'reboot', 'getvar'] },
+          arg: { type: 'string', pattern: '^[A-Za-z0-9_.:-]{1,64}$' },
+          timeoutMs: { type: 'integer', minimum: 1 },
+        },
+        required: ['usbPath', 'action'],
+        additionalProperties: false,
+      } },
       present: { about: '看下载口是否在', mutating: false, input: { type: 'object', properties: { usbPath: { type: 'string', minLength: 1 } }, required: ['usbPath'], additionalProperties: false } },
+      status: { about: '查询下载口设备状态', mutating: false, input: { type: 'object', properties: { usbPath: { type: 'string', minLength: 1 } }, required: ['usbPath'], additionalProperties: false } },
     },
   },
   'lab.inventory@1': {

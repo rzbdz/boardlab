@@ -16,12 +16,15 @@ const USAGE = `用法：boards <命令> [参数] [--json] [--as <持有人>]
   unqueue <board> | unlock <board>
   steal <board> --reason <原因>         仅限人
   reset <board> | fastboot <board>     需要持有锁
+  fastboot <board>[.<die>] status      查询 fastboot 下载口设备是否就绪（本地/远端通用）
+  fastboot <board>[.<die>] getvar <变量> | erase <分区> | reboot [bootloader]
   console <board>[.<die>]              只读串口输出（Ctrl-C 退出）
   send <board>[.<die>] <text> [--wait <正则>] [--timeout 10s] [--raw]
   log <board>[.<die>] [--lines 200]
   stage <board>[.<die>] <固件名>       往内存加载 boardd 自带的固件，例如 minor-board-info
   boot <board>[.<die>] <固件名|文件>... 按顺序把 FSBL、U-Boot/OpenSBI、内核加载到内存启动，不写板子；
                                        只改内核时：boot <board> fsbl u-boot-opensbi <Image.itb>
+  flash <board>[.<die>] <分区> <文件> [--reboot]   使用 fastboot 刷写分区（本地/远端通用）
   scan [--boards a,b] [--slots 0,1] [--yes]
   proposals [apply|reject] [<id>...|--all] [--name <板名>]   只能复位的槽位上的新板子要用 --name 起名
   ha set <url> [--token-stdin] | ha test   验证通过后自动从 HA 同步槽位
@@ -42,7 +45,7 @@ interface Args { positional: string[], flags: Map<string, string | true> }
 export function parseArgs(argv: string[]): Args {
   const positional: string[] = []
   const flags = new Map<string, string | true>()
-  const booleans = new Set(['json', 'wait', 'yes', 'raw', 'all', 'confirm', 'token-stdin', 'help'])
+  const booleans = new Set(['json', 'wait', 'yes', 'raw', 'all', 'confirm', 'token-stdin', 'help', 'reboot'])
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!
     if (!arg.startsWith('--')) { positional.push(arg); continue }
@@ -93,9 +96,12 @@ function leaseText(board: Board) {
 
 function printState(state: State) {
   for (const board of state.boards) {
-    const place = board.lab ? `[实验室 ${board.lab.id} ${board.lab.device}]` : board.slot === null ? '  -' : `[${board.slot}]`
+    const place = board.remote
+      ? `[远端 ${board.remote.peerLabel}${board.remote.remoteSlot !== null ? ` 槽位${board.remote.remoteSlot}` : ''}]`
+      : board.lab ? `[实验室 ${board.lab.id} ${board.lab.device}]` : board.slot === null ? '  -' : `[${board.slot}]`
     console.log(`${place} ${board.name}  ${board.product ?? '型号未知'}  ${leaseText(board)}`)
     for (const chip of board.chips) {
+      if (board.remote) { console.log(`      ${chip.die}: 远端串口（${chip.online ? '在线' : '离线'}）  下载口 ${chip.downloadUsbPath ?? '-'}`); continue }
       if (board.lab) { console.log(`      ${chip.die}: 串口 BMC ${chip.serialPath ?? '-'}（${chip.online ? '在线' : '没有连上'}）  下载口 跳板机 ${chip.downloadUsbPath ?? '-'}`); continue }
       console.log(`      ${chip.die}: 串口 ${chip.serialPath ?? '-'}${chip.alias ? `（serial-mux ${chip.alias}${chip.online ? '' : '，未绑定设备'}）` : ''}  下载口 ${chip.downloadUsbPath ?? '-'}${chip.usbId ? ` (${chip.usbId})` : ''}`)
     }
@@ -228,7 +234,34 @@ export async function main(argv: string[]) {
       return out(result, () => { console.log(`已抢到 ${need().board} 的锁`); gateHint(result.gateToken) })
     }
     case 'reset': await client.reset(need().board, token()); return out({ ok: true }, () => console.log(`${need().board} 已复位`))
-    case 'fastboot': await client.fastboot(need().board, token()); return out({ ok: true }, () => console.log(`${need().board} 已进入 fastboot`))
+    case 'fastboot': {
+      const sub = rest[1]
+      if (!sub) {
+        await client.fastboot(need().board, token())
+        return out({ ok: true }, () => console.log(`${need().board} 已进入 fastboot`))
+      }
+      if (sub === 'status') {
+        const status = await client.fastbootStatus(need().board, need().die)
+        return out(status, () => console.log(
+          `${status.board}.${status.die} fastboot ${status.present ? '已就绪' : '未检测到'}  下载口 ${status.usbPath ?? '-'}${status.usbId ? ` (${status.usbId})` : ''}${status.product ? `  ${status.product}` : ''}`,
+        ))
+      }
+      if (sub === 'getvar' || sub === 'erase' || sub === 'reboot') {
+        const arg = rest[2]
+        if ((sub === 'getvar' || sub === 'erase') && !arg) throw new Error(`fastboot ${sub} 需要提供参数`)
+        const result = await client.fastbootCommand(need().board, sub, { die: need().die, arg, token: token() })
+        return out(result, () => console.log(result.output || `${need().board} fastboot ${sub} 完成`))
+      }
+      throw new Error(`未知 fastboot 子命令：${sub}（支持 status / getvar / erase / reboot）`)
+    }
+    case 'flash': {
+      const partition = rest[1]
+      const rawFile = rest[2]
+      if (!partition || !rawFile) throw new Error('用法：boards flash <board>[.<die>] <分区> <镜像文件> [--reboot]')
+      const file = /^[a-z0-9][a-z0-9-]*$/.test(rawFile) ? rawFile : resolve(rawFile)
+      const result = await client.flash(need().board, partition, file, { die: need().die, reboot: flags.has('reboot'), token: token() })
+      return out(result, () => console.log(result.output || `${need().board} 刷写 ${partition} 完成`))
+    }
     case 'console': return streamConsole(client, need().board, need().die)
     case 'send': {
       const text = rest[1]

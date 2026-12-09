@@ -3,7 +3,7 @@ import { request } from 'node:http'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type {
-  BoardDetail, HaDiscovery, HaSettings, Lease, LocalModulePreview, LockResult, MarketModule, ModuleConfigState, ModuleInfo, ModuleSource, ModuleUiFileState, Scan, SendResult, Slot, State, TargetDetail, TargetSummary,
+  BoardDetail, FastbootStatus, HaDiscovery, HaSettings, Lease, LocalModulePreview, LockResult, MarketModule, ModuleConfigState, ModuleInfo, ModuleSource, ModuleUiFileState, Scan, SendResult, Slot, State, TargetDetail, TargetSummary,
 } from './types.ts'
 import type { LeaseClaims } from '../kernel/provider.ts'
 import type { RunRecord } from '../kernel/runs.ts'
@@ -57,6 +57,13 @@ export class BoardsClient {
   steal(board: string, reason: string) { return this.call<LockResult>('POST', '/api/steal', { board, reason }) }
   reset(board: string, token?: string | null) { return this.call<{ ok: true }>('POST', '/api/reset', { board, token }) }
   fastboot(board: string, token?: string | null) { return this.call<{ ok: true }>('POST', '/api/fastboot', { board, token }) }
+  fastbootStatus(board: string, die?: string) { return this.call<FastbootStatus>('GET', `/api/fastboot/status?board=${encodeURIComponent(board)}${die ? `&die=${encodeURIComponent(die)}` : ''}`) }
+  fastbootCommand(board: string, action: 'erase' | 'reboot' | 'getvar', options: { die?: string, arg?: string, token?: string | null } = {}) {
+    return this.call<{ output: string }>('POST', '/api/fastboot/command', { board, action, ...options })
+  }
+  flash(board: string, partition: string, file: string, options: { die?: string, reboot?: boolean, token?: string | null } = {}) {
+    return this.call<{ output: string }>('POST', '/api/flash', { board, partition, file, ...options })
+  }
   send(board: string, input: { die?: string, text: string, newline?: boolean, wait?: string, timeoutMs?: number, token?: string | null }) { return this.call<SendResult>('POST', '/api/send', { board, ...input }) }
   log(board: string, die?: string, lines = 200) { return this.call<{ lines: string[] }>('GET', `/api/log?board=${encodeURIComponent(board)}${die ? `&die=${encodeURIComponent(die)}` : ''}&lines=${lines}`) }
   stage(board: string, firmware: string, die?: string, token?: string | null) { return this.call<{ output: string }>('POST', '/api/stage', { board, firmware, die, token }) }

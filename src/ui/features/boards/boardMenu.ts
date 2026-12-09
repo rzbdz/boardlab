@@ -14,10 +14,11 @@ export function buildBoardMenu(options: {
   run: (label: string, fn: () => Promise<unknown>) => Promise<boolean>
   confirm: (opts: ConfirmOptions) => void
   onPrompt: (prompt: BoardPrompt) => void
+  onFlash?: (board: Board) => void
   onOpenSheet?: (tab: 'overview' | 'console') => void
   excludePrimary?: boolean
 }): MenuItem[] {
-  const { board, slots, you, busy, run, confirm, onPrompt, onOpenSheet, excludePrimary = false } = options
+  const { board, slots, you, busy, run, confirm, onPrompt, onFlash, onOpenSheet, excludePrimary = false } = options
   const meta = getBoardRowMeta(board, slots, you)
   const nextWaiter = board.waiters[0]
   const nextLabel = nextWaiter ? displayHolder(nextWaiter.holder, you).label : null
@@ -27,8 +28,8 @@ export function buildBoardMenu(options: {
     items.push({ label: '查看详情', onSelect: () => onOpenSheet('overview') })
     items.push({
       label: '打开控制台',
-      disabled: !meta.hasOnlineSerial,
-      title: meta.hasOnlineSerial ? undefined : '没有在线的串口',
+      disabled: !meta.canConsole,
+      title: meta.canConsole ? undefined : (board.remote && !board.remote.permissions.consoleRead ? '该 Token 未授予串口权限' : '没有在线的串口'),
       onSelect: () => onOpenSheet('console'),
     })
   }
@@ -65,11 +66,18 @@ export function buildBoardMenu(options: {
         }),
       })
     }
+    if (onFlash && (meta.canFlash || meta.canBoot)) {
+      items.push({
+        label: '刷写 / 启动',
+        disabled: busy,
+        onSelect: () => onFlash(board),
+      })
+    }
     if (!excludePrimary) {
       pushSeparator()
       items.push({
         label: nextLabel ? `放锁给 ${nextLabel}` : '放锁',
-        disabled: busy,
+        disabled: busy || !meta.canControl,
         onSelect: () => void run(nextLabel ? `已放锁，已交给 ${nextLabel}` : '已放锁', () => api.unlock(board.name)),
       })
     }
@@ -78,29 +86,31 @@ export function buildBoardMenu(options: {
       pushSeparator()
       items.push({
         label: '退出排队',
-        disabled: busy,
+        disabled: busy || !meta.canControl,
         onSelect: () => void run('已退出排队', () => api.unqueue(board.name)),
       })
     } else if (!excludePrimary) {
       pushSeparator()
       items.push({
         label: '排队',
-        disabled: busy,
+        disabled: busy || !meta.canControl,
         onSelect: () => onPrompt({ kind: 'queue', board }),
       })
     }
-    pushSeparator()
-    items.push({
-      label: '抢锁',
-      danger: true,
-      disabled: busy,
-      onSelect: () => onPrompt({ kind: 'steal', board }),
-    })
+    if (meta.canSteal) {
+      pushSeparator()
+      items.push({
+        label: '抢锁',
+        danger: true,
+        disabled: busy,
+        onSelect: () => onPrompt({ kind: 'steal', board }),
+      })
+    }
   } else if (!excludePrimary) {
     pushSeparator()
     items.push({
       label: '拿锁',
-      disabled: busy,
+      disabled: busy || !meta.canControl,
       onSelect: () => onPrompt({ kind: 'lock', board }),
     })
   }

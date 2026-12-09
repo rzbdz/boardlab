@@ -1,5 +1,5 @@
 /** Browser access to boardd's loopback API. The page acts as the local user, so it never handles lease tokens. */
-import type { BoardDetail, HaDiscovery, HaSettings, HistoryResponse, LabSettings, LocalModulePreview, LockResult, MarketModule, ModuleConfigState, ModuleInfo, ModuleSource, ModuleUiFileState, Scan, SendResult, Slot, State } from '../shared/types.ts'
+import type { BoardDetail, FastbootStatus, HaDiscovery, HaSettings, HistoryResponse, LabSettings, LocalModulePreview, LockResult, MarketModule, ModuleConfigState, ModuleInfo, ModuleSource, ModuleUiFileState, Scan, SendResult, Slot, State } from '../shared/types.ts'
 
 export class ApiError extends Error { constructor(readonly status: number, message: string) { super(message) } }
 
@@ -37,6 +37,40 @@ export const api = {
   steal: (board: string, reason: string) => call<LockResult>('POST', '/api/steal', { board, reason }),
   reset: (board: string) => call('POST', '/api/reset', { board }),
   fastboot: (board: string) => call('POST', '/api/fastboot', { board }),
+  fastbootStatus: (board: string, die?: string) => call<FastbootStatus>('GET', `/api/fastboot/status?board=${encodeURIComponent(board)}${die ? `&die=${encodeURIComponent(die)}` : ''}`),
+  fastbootCommand: (board: string, action: 'erase' | 'reboot' | 'getvar', input: { die?: string, arg?: string } = {}) => call<{ output: string }>('POST', '/api/fastboot/command', { board, action, ...input }),
+  flashUpload: async (board: string, partition: string, file: File, options: { die?: string, reboot?: boolean } = {}): Promise<{ output: string }> => {
+    const user = identity.get()
+    const q = new URLSearchParams({ board, partition, filename: file.name, ...(options.die ? { die: options.die } : {}), ...(options.reboot ? { reboot: '1' } : {}) })
+    const response = await fetch(`/api/flash/upload?${q.toString()}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/octet-stream', ...(user ? { 'X-Boards-User': user } : {}) },
+      body: file,
+    })
+    const text = await response.text()
+    if (!response.ok) {
+      let message = text
+      try { message = JSON.parse(text).error ?? text } catch {}
+      throw new ApiError(response.status, message)
+    }
+    return JSON.parse(text) as { output: string }
+  },
+  bootUpload: async (board: string, file: File, options: { die?: string } = {}): Promise<{ output: string }> => {
+    const user = identity.get()
+    const q = new URLSearchParams({ board, filename: file.name, ...(options.die ? { die: options.die } : {}) })
+    const response = await fetch(`/api/boot/upload?${q.toString()}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/octet-stream', ...(user ? { 'X-Boards-User': user } : {}) },
+      body: file,
+    })
+    const text = await response.text()
+    if (!response.ok) {
+      let message = text
+      try { message = JSON.parse(text).error ?? text } catch {}
+      throw new ApiError(response.status, message)
+    }
+    return JSON.parse(text) as { output: string }
+  },
   // Fire and forget: the console stream already shows the output, so the request does not wait for any.
   send: (board: string, die: string | undefined, text: string) => call<SendResult>('POST', '/api/send', { board, die, text, newline: true, timeoutMs: 0 }),
   scan: (slots: number[]) => call<Scan>('POST', '/api/scan', { slots, confirmed: true }),

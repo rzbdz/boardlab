@@ -7,7 +7,7 @@ import type { Slot } from '../../shared/types.ts'
 import type { Provider, ProviderCall } from '../../kernel/provider.ts'
 import { KernelError } from '../../kernel/errors.ts'
 import type { HaClient, HaConfig } from '../ha.ts'
-import { stageAndContinue, type FastbootRunner, type ScriptRunner, type UsbDevice } from '../hardware.ts'
+import { flashPartition, runFastbootCommand, stageAndContinue, type FastbootRunner, type ScriptRunner, type UsbDevice } from '../hardware.ts'
 import type { LabConfig, LabDevice, LabDriver } from '../labs.ts'
 import type { MuxSession } from '../serial-mux.ts'
 
@@ -133,20 +133,50 @@ async function labConsole(call: ProviderCall): Promise<unknown> {
   return config.driver.console(config.lab, config.device, { history: call.input.history !== false })
 }
 
-async function download(deps: BuiltinDeps, call: ProviderCall): Promise<string | boolean> {
+async function download(deps: BuiltinDeps, call: ProviderCall): Promise<unknown> {
   const config = call.config as DownloadConfig
   if (config.kind === 'lab') throw new KernelError('invalid', '本机 provider 收到了实验室的配置')
   const usbPath = String(call.input.usbPath)
   if (call.method === 'present') return deps.usb().some(device => device.path === usbPath)
+  if (call.method === 'status') {
+    const device = deps.usb().find(item => item.path === usbPath)
+    return {
+      present: Boolean(device),
+      usbPath,
+      usbId: device?.usbId ?? null,
+      serial: device?.serial ?? null,
+      product: device?.product ?? null,
+    }
+  }
+  if (call.method === 'flash') {
+    const file = call.input.file as { path: string, sha256: string }
+    const partition = String(call.input.partition)
+    return flashPartition(deps.fastboot, usbPath, partition, file.path, {
+      reboot: call.input.reboot === true,
+      timeoutMs: call.input.timeoutMs as number | undefined,
+    })
+  }
+  if (call.method === 'command') {
+    const action = String(call.input.action) as 'erase' | 'reboot' | 'getvar'
+    const arg = typeof call.input.arg === 'string' ? call.input.arg : undefined
+    return runFastbootCommand(deps.fastboot, usbPath, action, arg, call.input.timeoutMs as number | undefined)
+  }
   const file = call.input.file as { path: string, sha256: string }
   return stageAndContinue(deps.fastboot, usbPath, file.path, call.input.timeoutMs as number | undefined)
 }
 
-async function labDownload(call: ProviderCall): Promise<string | boolean> {
+async function labDownload(call: ProviderCall): Promise<unknown> {
   const config = call.config as LabDownloadConfig
   if (config.kind !== 'lab') throw new KernelError('invalid', '实验室 provider 收到了本机的配置')
   const usbPath = String(call.input.usbPath)
   if (call.method === 'present') return config.driver.present(config.lab, usbPath)
+  if (call.method === 'status') {
+    const present = await config.driver.present(config.lab, usbPath)
+    return { present, usbPath, usbId: null, serial: null, product: null }
+  }
+  if (call.method === 'flash' || call.method === 'command') {
+    throw new KernelError('unsupported', `远程实验室 ${config.labId} 暂不支持 ${call.method}`)
+  }
   const file = call.input.file as { path: string, sha256: string }
   return config.driver.stage(config.lab, usbPath, file, call.input.timeoutMs as number | undefined)
 }

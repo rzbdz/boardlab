@@ -1,13 +1,23 @@
 /** HTTP API on 127.0.0.1 for the web page and on a Unix socket for the CLI and DSH plugin. */
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
-import { chmodSync, existsSync, readFileSync, statSync, unlinkSync } from 'node:fs'
-import { userInfo } from 'node:os'
-import { extname, resolve, sep } from 'node:path'
+import { chmodSync, createWriteStream, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, unlinkSync } from 'node:fs'
+import { tmpdir, userInfo } from 'node:os'
+import { basename, extname, join, resolve, sep } from 'node:path'
+import { pipeline } from 'node:stream/promises'
 import type { BoardEvent } from '../shared/types.ts'
 import { BoardError, stripAnsi, type BoardService } from './service.ts'
 
 const STATUS: Record<BoardError['code'], number> = { 'not-found': 404, invalid: 400, locked: 423, forbidden: 403, conflict: 409, hardware: 502 }
-const MIME: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.map': 'application/json', '.woff2': 'font/woff2' }
+const MIME: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.map': 'application/json',
+  '.woff2': 'font/woff2',
+}
 const HOLDER_HEADER = 'x-boards-holder'
 const USER_HEADER = 'x-boards-user'
 
@@ -42,11 +52,33 @@ export function createApi(service: BoardService): (request: IncomingMessage, res
       request.socket.once('close', () => abort.abort())
       return service.lock(required(body.board, 'board'), caller.holder, String(body.purpose ?? ''), { queue: body.queue === 'join' || body.queue === 'wait' ? body.queue : 'none', signal: abort.signal })
     },
-    'POST /api/unlock': ({ body, caller }) => { service.unlock(required(body.board, 'board'), who(caller, body)); return { ok: true } },
-    'POST /api/unqueue': ({ body, caller }) => { service.unqueue(required(body.board, 'board'), caller.holder); return { ok: true } },
-    'POST /api/steal': ({ body, caller }) => service.steal(required(body.board, 'board'), caller.holder, String(body.reason ?? '')),
+    'POST /api/unlock': async ({ body, caller }) => { await service.unlockTarget(required(body.board, 'board'), who(caller, body)); return { ok: true } },
+    'POST /api/unqueue': async ({ body, caller }) => { await service.unqueueTarget(required(body.board, 'board'), caller.holder); return { ok: true } },
+    'POST /api/steal': ({ body, caller }) => service.stealTarget(required(body.board, 'board'), caller.holder, String(body.reason ?? '')),
     'POST /api/reset': async ({ body, caller }) => { await service.reset(required(body.board, 'board'), who(caller, body)); return { ok: true } },
     'POST /api/fastboot': async ({ body, caller }) => { await service.fastboot(required(body.board, 'board'), who(caller, body)); return { ok: true } },
+    'GET /api/fastboot/status': ({ query }) => service.fastbootStatus(required(query.get('board'), 'board'), query.get('die') ?? undefined),
+    'POST /api/fastboot/command': async ({ body, caller }) => {
+      const action = required(body.action, 'action')
+      if (action !== 'erase' && action !== 'reboot' && action !== 'getvar') {
+        throw new BoardError('invalid', `不支持的 fastboot 命令：${action}`)
+      }
+      return {
+        output: await service.fastbootCommand(required(body.board, 'board'), who(caller, body), {
+          die: typeof body.die === 'string' ? body.die : undefined,
+          action,
+          arg: typeof body.arg === 'string' ? body.arg : undefined,
+        }),
+      }
+    },
+    'POST /api/flash': async ({ body, caller }) => ({
+      output: await service.flash(required(body.board, 'board'), who(caller, body), {
+        die: typeof body.die === 'string' ? body.die : undefined,
+        partition: required(body.partition, 'partition'),
+        file: required(body.file, 'file'),
+        reboot: body.reboot === true,
+      }),
+    }),
     'POST /api/send': ({ body, caller }) => service.send(required(body.board, 'board'), who(caller, body), { die: body.die, text: String(body.text ?? ''), newline: body.newline, wait: body.wait, timeoutMs: body.timeoutMs }),
     'POST /api/stage': async ({ body, caller }) => ({ output: await service.stage(required(body.board, 'board'), who(caller, body), { die: body.die, firmware: required(body.firmware, 'firmware') }) }),
     'POST /api/boot': async ({ body, caller }) => {
@@ -115,6 +147,21 @@ export function createApi(service: BoardService): (request: IncomingMessage, res
     const url = new URL(request.url ?? '/', 'http://boardd')
     if (request.method === 'GET' && url.pathname === '/api/events') return streamEvents(service, response)
     if (request.method === 'GET' && url.pathname === '/api/console') return streamConsole(service, url.searchParams, request, response)
+    if (request.method === 'POST' && (url.pathname === '/api/flash/upload' || url.pathname === '/api/boot/upload')) {
+      return handleBinaryUpload(service, url.pathname === '/api/flash/upload' ? 'flash' : 'boot', url.searchParams, caller, request, response)
+    }
+    const modUiMatch = url.pathname.match(/^\/api\/modules\/([^/]+)\/ui\/(.*)$/)
+    if (request.method === 'GET' && modUiMatch) {
+      return serveModuleUi(service, decodeURIComponent(modUiMatch[1]!), modUiMatch[2] || 'index.html', response)
+    }
+    const modProxyMatch = url.pathname.match(/^\/api\/modules\/([^/]+)\/proxy(\/.*)?$/)
+    if (modProxyMatch) {
+      const modId = decodeURIComponent(modProxyMatch[1]!)
+      const bridge = service.modulesManager.getBridge(modId)
+      if (!bridge) return void send(response, 503, { error: `模块 ${modId} 未就绪或未启用` })
+      const targetPath = `${modProxyMatch[2] || '/'}${url.search}`
+      return void bridge.proxyHttp(request, response, targetPath, caller.holder)
+    }
     const route = routes[`${request.method} ${url.pathname}`]
     response.setHeader('Cache-Control', 'no-store')
     if (!route) return void send(response, 404, { error: '没有这个接口' })
@@ -197,6 +244,62 @@ function serveStatic(uiDir: string, pathname: string, response: ServerResponse) 
   }
   response.writeHead(200, { 'Content-Type': MIME[extname(target)] ?? 'application/octet-stream', 'Cache-Control': 'no-store' })
   response.end(readFileSync(target))
+}
+
+function serveModuleUi(service: BoardService, modId: string, relPath: string, response: ServerResponse) {
+  const mod = service.modulesManager.get(modId)
+  if (!mod || !mod.enabled) return send(response, 404, { error: `模块 ${modId} 未安装或未启用` })
+  const modDir = service.modulesManager.getModuleDir(modId)
+  if (!modDir) return send(response, 404, { error: '模块目录不存在' })
+  let decodedRel: string
+  try { decodedRel = decodeURIComponent(relPath) } catch { return send(response, 400, { error: '非法路径编码' }) }
+  const cleanRel = decodedRel.replace(/^\/+/, '') || 'index.html'
+  if (cleanRel.includes('..') || cleanRel.includes('\0') || cleanRel.includes('\\')) return send(response, 403, { error: '非法路径' })
+  const uiRoot = resolve(realpathSync(modDir), 'ui')
+  if (!existsSync(uiRoot)) return send(response, 404, { error: '模块未提供 UI 目录' })
+  const rootReal = realpathSync(uiRoot)
+  const target = resolve(rootReal, cleanRel)
+  if (!target.startsWith(`${rootReal}/`) || !existsSync(target)) return send(response, 404, { error: '模块页面文件不存在' })
+  const targetReal = realpathSync(target)
+  if (!targetReal.startsWith(`${rootReal}/`)) return send(response, 403, { error: '非法路径' })
+  response.writeHead(200, { 'Content-Type': MIME[extname(targetReal)] ?? 'application/octet-stream', 'Cache-Control': 'no-store' })
+  response.end(readFileSync(targetReal))
+}
+
+async function handleBinaryUpload(
+  service: BoardService,
+  kind: 'flash' | 'boot',
+  query: URLSearchParams,
+  caller: Caller,
+  request: IncomingMessage,
+  response: ServerResponse,
+) {
+  response.setHeader('Cache-Control', 'no-store')
+  const tempDir = mkdtempSync(join(tmpdir(), 'boards-upload-'))
+  try {
+    const board = required(query.get('board'), 'board')
+    const die = query.get('die') || undefined
+    const rawName = query.get('filename') || (kind === 'flash' ? 'image.bin' : 'Image.itb')
+    const safeName = basename(rawName).replace(/[^A-Za-z0-9._-]/g, '_') || 'image.bin'
+    const filePath = join(tempDir, safeName)
+    await pipeline(request, createWriteStream(filePath, { mode: 0o600 }))
+    const token = typeof request.headers['x-boards-token'] === 'string' ? request.headers['x-boards-token'] : null
+    const who = { holder: caller.holder, token }
+    let output: string
+    if (kind === 'flash') {
+      const partition = required(query.get('partition'), 'partition')
+      const reboot = query.get('reboot') === '1' || query.get('reboot') === 'true'
+      output = await service.flash(board, who, { die, partition, file: filePath, reboot })
+    } else {
+      output = await service.boot(board, who, { die, files: [filePath] })
+    }
+    send(response, 200, { output })
+  } catch (error) {
+    if (error instanceof BoardError) send(response, STATUS[error.code], { error: error.message, code: error.code })
+    else send(response, 500, { error: (error as Error).message })
+  } finally {
+    rmSync(tempDir, { recursive: true, force: true })
+  }
 }
 
 /** The page always listens on loopback; extra hosts (such as a Tailscale address) are opt-in. */

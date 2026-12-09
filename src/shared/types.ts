@@ -2,7 +2,7 @@
 
 export type LeaseStatus = 'held' | 'released' | 'stolen'
 export type BoardMode = 'unknown' | 'normal' | 'resetting' | 'fastboot'
-export type BoardSource = 'import' | 'scan' | 'manual' | 'lab'
+export type BoardSource = 'import' | 'scan' | 'manual' | 'lab' | 'remote'
 
 export interface Lease {
   id: string
@@ -48,6 +48,38 @@ export interface Board {
   lastSeenAt: string | null
   /** Set for a board in a remote lab: which lab, and the lab's own name for it. */
   lab: BoardLab | null
+  /** Set for a board mounted from an external module (e.g. peer-to-peer remote board). */
+  remote?: BoardRemote | null
+}
+
+export interface BoardRemotePermissions {
+  consoleRead: boolean
+  control: boolean
+  ramBoot: boolean
+  flash: boolean
+  steal: boolean
+}
+
+export interface BoardRemote {
+  moduleId: string
+  peerId: string
+  peerLabel: string
+  remoteBoard: string
+  remoteSlot: number | null
+  connected: boolean
+  canReset: boolean
+  canFastboot: boolean
+  permissions: BoardRemotePermissions
+}
+
+export interface FastbootStatus {
+  board: string
+  die: string
+  present: boolean
+  usbPath: string | null
+  usbId: string | null
+  serial: string | null
+  product: string | null
 }
 
 export interface BoardLab {
@@ -203,6 +235,8 @@ export interface ModuleUiNavTab {
   icon?: string
   order?: number
   when?: 'hasSlots' | 'always'
+  /** Optional relative HTML path served by the module (e.g. "ui/index.html") for custom tab views. */
+  entry?: string
 }
 
 export interface ModuleUiFile {
@@ -235,6 +269,8 @@ export interface ModuleManifest {
   description?: string
   entry: string
   contracts: string[]
+  /** Optional generic capabilities declared by the module (e.g. ["external-boards"]). */
+  capabilities?: string[]
   ui?: {
     title: string
     description?: string
