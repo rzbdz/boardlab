@@ -175,6 +175,7 @@ export interface State {
 }
 
 export interface BoardDetail { board: Board, actions: Action[], leases: Lease[] }
+export interface HistoryResponse { actions: Action[], leases: Lease[], scans: Scan[], hasMore?: boolean }
 
 export interface TargetSummary {
   id: string

@@ -1,13 +1,13 @@
 /** HTTP API on 127.0.0.1 for the web page and on a Unix socket for the CLI and DSH plugin. */
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
-import { chmodSync, existsSync, readFileSync, unlinkSync } from 'node:fs'
+import { chmodSync, existsSync, readFileSync, statSync, unlinkSync } from 'node:fs'
 import { userInfo } from 'node:os'
-import { extname, join } from 'node:path'
+import { extname, resolve, sep } from 'node:path'
 import type { BoardEvent } from '../shared/types.ts'
 import { BoardError, stripAnsi, type BoardService } from './service.ts'
 
 const STATUS: Record<BoardError['code'], number> = { 'not-found': 404, invalid: 400, locked: 423, forbidden: 403, conflict: 409, hardware: 502 }
-const MIME: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.map': 'application/json' }
+const MIME: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.map': 'application/json', '.woff2': 'font/woff2' }
 const HOLDER_HEADER = 'x-boards-holder'
 const USER_HEADER = 'x-boards-user'
 
@@ -22,7 +22,7 @@ export function createApi(service: BoardService): (request: IncomingMessage, res
   const routes: Record<string, Handler> = {
     'GET /api/state': ({ caller }) => service.state(caller.holder),
     'GET /api/board': ({ query }) => service.detail(required(query.get('name'), 'name')),
-    'GET /api/history': () => service.history(),
+    'GET /api/history': ({ query }) => service.history(query.has('limit') ? Number(query.get('limit')) : undefined),
     'GET /api/runs': ({ query }) => ({ runs: service.runs(Number(query.get('limit') ?? 100)) }),
     'GET /api/run': ({ query }) => {
       const run = service.getRun(required(query.get('id'), 'id'))
@@ -187,11 +187,16 @@ async function streamConsole(service: BoardService, query: URLSearchParams, requ
 }
 
 function serveStatic(uiDir: string, pathname: string, response: ServerResponse) {
-  const file = pathname === '/' ? 'index.html' : pathname.slice(1)
-  const path = join(uiDir, file)
-  if (file.includes('..') || !existsSync(path)) return send(response, 404, { error: 'not found' })
-  response.writeHead(200, { 'Content-Type': MIME[extname(path)] ?? 'application/octet-stream', 'Cache-Control': 'no-store' })
-  response.end(readFileSync(path))
+  let decoded: string
+  try { decoded = decodeURIComponent(pathname) } catch { return send(response, 400, { error: 'bad path' }) }
+  const file = decoded === '/' ? 'index.html' : decoded.replace(/^\/+/, '')
+  const root = resolve(uiDir)
+  const target = resolve(root, file)
+  if ((target !== root && !target.startsWith(root + sep)) || !existsSync(target) || !statSync(target).isFile()) {
+    return send(response, 404, { error: 'not found' })
+  }
+  response.writeHead(200, { 'Content-Type': MIME[extname(target)] ?? 'application/octet-stream', 'Cache-Control': 'no-store' })
+  response.end(readFileSync(target))
 }
 
 /** The page always listens on loopback; extra hosts (such as a Tailscale address) are opt-in. */

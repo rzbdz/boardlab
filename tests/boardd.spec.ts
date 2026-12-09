@@ -17,127 +17,7 @@ import { BoardService, type ServiceOptions } from '../src/server/service.ts'
 import { spacemitBmc, usbPathOf } from '../src/server/bmc.ts'
 import { fireflyAbmc } from '../src/server/firefly.ts'
 import { deviceFilter, jumpStage, type LabConfig, type LabDevice, type LabDriver, type Shell } from '../src/server/labs.ts'
-
-/** A bench of boards behind fake HA, serial-mux, USB and fastboot. */
-class Bench {
-  calls: string[] = []
-  usbPresent: UsbDevice[] = [{ path: '1-1', usbId: '1d6b:0002', serial: null, product: 'hub' }]
-  listeners = new Map<string, Set<(data: Buffer) => void>>()
-  sent: Array<{ alias: string, data: string }> = []
-  staged = new Map<string, string>()
-  offline = new Set<string>()
-  devnum = 10
-  /** serial-mux daemons by port; one daemon from before any scan already exists. */
-  names = new Map<string, string>([['/dev/serial/by-id/com260-uart', 'com260']])
-  stopped: string[] = []
-  started: Array<[string, string]> = []
-  /** serial-mux input gates by alias: the token input needs, and the note refused clients see. */
-  gates = new Map<string, { token: string, note: string }>()
-  /** Daemons from a serial-mux that has no input gate. */
-  oldMux = new Set<string>()
-  /** Slot scripts run, with the environment boardd gave them. */
-  scriptRuns: Array<{ script: string, env: Record<string, string> }> = []
-  constructor(readonly wiring: Array<{ slot: number, serial: string[], usb: Array<{ path: string, usbId: string, product?: string, serial?: string }> }>) {}
-
-  adapters(): SerialAdapter[] {
-    return this.wiring.flatMap(slot => slot.serial).sort().map(link => ({ link, device: `/dev/${link}`, usbPath: null, usbInterface: null }))
-  }
-  alias(link: string) { return this.names.get(link) ?? `unwatched-${link}` }
-  emit(link: string, text: string) { this.listeners.get(this.alias(link))?.forEach(fn => fn(Buffer.from(text))) }
-
-  /** What pressing a slot's reset or fastboot does to the boards wired to it. */
-  press(slotNumber: number, kind: 'reset' | 'fastboot') {
-    const slot = this.wiring.find(item => item.slot === slotNumber)
-    if (!slot) return
-    const paths = new Set(slot.usb.map(device => device.path))
-    this.usbPresent = this.usbPresent.filter(device => !paths.has(device.path))
-    if (kind === 'fastboot') {
-      this.usbPresent.push(...slot.usb.map(device => ({ path: device.path, usbId: device.usbId, serial: '????????????', product: null, devnum: ++this.devnum })))
-      slot.serial.forEach(link => this.emit(link, '\0\0sys: 0x10001200\r\nROM: usb download handler\r\n'))
-    } else slot.serial.forEach(link => this.emit(link, '\x1b[0mU-Boot SPL 2022.10\r\nbooting\r\n'))
-  }
-
-  ha: HaClient = {
-    verify: async config => { if (config.token !== 'secret-token-value') throw new Error('Home Assistant 拒绝了令牌（401）'); return 'API running；Lab 2026.10' },
-    call: async (_config, entity) => {
-      this.calls.push(entity)
-      const [, slotText, kind] = entity.match(/board_(\d+)_(reset|fastboot_mode)$/)!
-      this.press(Number(slotText), kind === 'reset' ? 'reset' : 'fastboot')
-    },
-    discover: async () => ({ devices: [], slots: [], unassigned: [] }),
-  }
-
-  options(db = openDatabase(join(mkdtempSync(join(tmpdir(), 'boards-')), 'b.sqlite'))): ServiceOptions {
-    return {
-      db, ha: this.ha,
-      mux: {
-        open: async (alias, token) => {
-          const listeners = new Set<(data: Buffer) => void>()
-          this.listeners.set(alias, this.listeners.get(alias) ?? new Set())
-          const all = this.listeners.get(alias)!
-          const session: MuxSession = {
-            hello: { alias, device: null, baud: 115200, transport: 'serial' }, history: ['[t] old line'],
-            send: data => {
-              // A gated daemon drops input that does not carry its token.
-              const gate = this.gates.get(alias)
-              if (gate && gate.token !== token) return
-              this.sent.push({ alias, data: String(data) })
-              setTimeout(() => all.forEach(fn => fn(Buffer.from(`${data}root@board:~# `))), 5)
-            },
-            onOutput: fn => { listeners.add(fn); all.add(fn); return () => all.delete(fn) },
-            onClose: () => {},
-            close: () => listeners.forEach(fn => all.delete(fn)),
-          }
-          return session
-        },
-        online: alias => !this.offline.has(alias),
-        stopAll: async () => { const names = [...this.names.values()]; this.stopped.push(...names); this.names.clear(); this.gates.clear(); return names },
-        start: async (adapter, alias) => {
-          // A fresh daemon starts ungated.
-          this.gates.delete(alias)
-          for (const [link, name] of this.names) if (name === alias) this.names.delete(link)
-          this.names.set(adapter.link, alias)
-          this.started.push([adapter.link, alias])
-          return alias
-        },
-        gate: async (alias, gate) => {
-          if (this.oldMux.has(alias)) {
-            if (gate) throw new Error(`serial-mux ${alias} 版本太旧，不支持输入闸门；升级 serial-mux 后重启这个守护进程`)
-            return
-          }
-          if (gate) this.gates.set(alias, gate); else this.gates.delete(alias)
-        },
-        stop: async alias => {
-          for (const [link, name] of this.names) if (name === alias) { this.names.delete(link); this.stopped.push(alias) }
-        },
-      },
-      hardware: {
-        usb: () => [...this.usbPresent],
-        serialAdapters: () => this.adapters(),
-        // A script acts like its slot's button; `exit N` in it fails the run with that code.
-        scripts: {
-          run: async (script, env) => {
-            this.scriptRuns.push({ script, env })
-            const code = Number(script.match(/exit (\d+)/)?.[1] ?? 0)
-            if (!code) this.press(Number(env.BOARDS_SLOT), env.BOARDS_ACTION === 'fastboot' ? 'fastboot' : 'reset')
-            return { code, output: script.match(/echo (.*)/)?.[1] ?? '', timedOut: false }
-          },
-        },
-        fastboot: {
-          run: async args => {
-            const path = args[1]!.replace('usb:', '')
-            if (args[2] === 'stage') { this.staged.set(path, args[3]!); return 'Sending OKAY' }
-            const device = this.wiring.flatMap(slot => slot.usb).find(item => item.path === path)
-            if (device?.product && device.serial) this.emit(device.serial, `minor-board-info: product_name=${device.product} i2c=2 addr=0x50 crc=ok\r\nminor-board-info: stopped\r\n`)
-            return 'Resuming boot OKAY'
-          },
-        },
-      },
-      scanTiming: { windowMs: 20, quietMs: 5, settleMaxMs: 60, minorMs: 20, rounds: 2 },
-      firmwareDir: join(dir, 'firmware'),
-    }
-  }
-}
+import { Bench } from './fakes/bench.ts'
 
 let dir: string
 beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'boards-')) })
@@ -158,7 +38,7 @@ function shipFirmware(purpose: string, content: string, soc = 'k3') {
 /** HA access is entered on the web page and slots come from discovery; tests seed both directly. */
 function service(bench = new Bench([]), now?: () => number, sleep?: (ms: number) => Promise<void>) {
   const db = openDatabase(join(dir, 'boards.sqlite'))
-  const svc = new BoardService({ ...bench.options(db), now, sleep })
+  const svc = new BoardService({ ...bench.options(db, { firmwareDir: join(dir, 'firmware') }), now, sleep })
   db.prepare(`INSERT INTO settings(key, value) VALUES('ha.url', 'http://ha.test:8123'), ('ha.token', 'secret-token-value')`).run()
   svc.confirmSlots('user:troy', [0, 1].map(slot => ({ slot, resetEntity: `switch.ctrl_001_board_${slot}_reset`, fastbootEntity: `button.ctrl_001_board_${slot}_fastboot_mode` })))
   svc.addBoard('user:troy', { name: 'com260', slot: 1, product: 'k3_com260', chips: [{ serialPath: '/dev/ttyUSB1', alias: 'com260', downloadUsbPath: '3-2.3' }] })
@@ -549,7 +429,7 @@ describe('console and firmware', () => {
     bench.usbPresent.push({ path: '3-2.3', usbId: '361c:1001', serial: '????????????', product: null })
     const order: string[] = []
     const run = bench.options().hardware.fastboot.run
-    const svc = new BoardService({ ...bench.options(openDatabase(join(dir, 'boot.sqlite'))), sleep: async () => {}, bootTiming: { firstMs: 0, laterMs: 0, waitMs: 2, pollMs: 1, fastbootSettleMs: 0 },
+    const svc = new BoardService({ ...bench.options(openDatabase(join(dir, 'boot.sqlite')), { firmwareDir: join(dir, 'firmware') }), sleep: async () => {}, bootTiming: { firstMs: 0, laterMs: 0, waitMs: 2, pollMs: 1, fastbootSettleMs: 0 },
       hardware: { ...bench.options().hardware, fastboot: { run: async args => { if (args[2] === 'stage') order.push(args[3]!); return run(args) } } } })
     svc.addBoard('user:troy', { name: 'com260', slot: 1, chips: [{ serialPath: '/dev/ttyUSB1', alias: 'com260', downloadUsbPath: '3-2.3' }] })
     const files = ['FSBL.bin', 'u-boot-opensbi.itb', 'Image.itb'].map(name => { const file = join(dir, name); writeFileSync(file, name); return file })
@@ -616,7 +496,7 @@ class FakeLab implements LabDriver {
 
 function labService(lab = new FakeLab()) {
   const bench = new Bench([])
-  const svc = new BoardService({ ...bench.options(openDatabase(join(dir, 'lab.sqlite'))), labs: { lab1: lab }, sleep: async () => {}, bootTiming: { firstMs: 0, laterMs: 0, waitMs: 2, pollMs: 1, fastbootSettleMs: 0 } })
+  const svc = new BoardService({ ...bench.options(openDatabase(join(dir, 'lab.sqlite')), { firmwareDir: join(dir, 'firmware') }), labs: { lab1: lab }, sleep: async () => {}, bootTiming: { firstMs: 0, laterMs: 0, waitMs: 2, pollMs: 1, fastbootSettleMs: 0 } })
   svc.addBoard('user:troy', { name: 'com260', slot: 1, chips: [{ serialPath: '/dev/ttyUSB1', alias: 'com260', downloadUsbPath: '3-2.3' }] })
   return { svc, lab, bench }
 }
@@ -1309,6 +1189,30 @@ describe('scan', () => {
     expect(bench.names).toEqual(new Map([['/dev/serial/by-id/com260-uart', 'com260'], ['/dev/serial/by-id/ftdi-A', 'k3-pico-itx-slot0']]))
   })
 
+  it('uses suggested new-board name when nothing typed, lets a typed name override it, and rejects invalid or clashing names', async () => {
+    const bench = new Bench(wiring)
+    const svc = service(bench)
+    shipFirmware('minor-board-info', 'minor')
+    await finish(svc, (await svc.startScan('user:troy', { slots: [0], confirmed: true })).id)
+    const proposal = svc.state('user:troy').proposals.find(item => item.kind === 'new-board')!
+    expect(proposal.change.name).toBe('k3-pico-itx-slot0')
+
+    // Invalid typed name is rejected and leaves the proposal pending.
+    await expect(svc.resolveProposals('user:troy', [proposal.id], 'apply', { [proposal.id]: 'bad name!' })).rejects.toThrow(/板名不合法/)
+    // Clashing typed name is rejected and leaves the proposal pending.
+    await expect(svc.resolveProposals('user:troy', [proposal.id], 'apply', { [proposal.id]: 'com260' })).rejects.toThrow(/已有板子/)
+    // Valid typed name overrides the suggested name.
+    await svc.resolveProposals('user:troy', [proposal.id], 'apply', { [proposal.id]: 'my-pico-0' })
+    expect(svc.board('my-pico-0')).toMatchObject({ slot: 0, product: 'k3-pico-itx', source: 'scan' })
+
+    // When nothing is typed, the suggested name is used.
+    svc.removeBoard('user:troy', 'my-pico-0')
+    await finish(svc, (await svc.startScan('user:troy', { slots: [0], confirmed: true })).id)
+    const again = svc.state('user:troy').proposals.find(item => item.kind === 'new-board')!
+    await svc.resolveProposals('user:troy', [again.id], 'apply')
+    expect(svc.board('k3-pico-itx-slot0')).toMatchObject({ slot: 0, product: 'k3-pico-itx', source: 'scan' })
+  })
+
   it('still finds a download port that was already up from an earlier fastboot press', async () => {
     const bench = new Bench(wiring)
     // Slot 1 was left in boot-ROM mode: its download port is present before the scan starts.
@@ -1535,6 +1439,50 @@ describe('boardd API', () => {
       const crossSite = await fetch(`http://127.0.0.1:${port}/api/lock`, { method: 'POST', headers: { Origin: 'http://evil.test' }, body: '{}' })
       expect(crossSite.status).toBe(403)
     } finally { await running.close() }
+  })
+})
+
+describe('history', () => {
+  it('returns all actions for returned leases even when a newer lease has many actions, and sets hasMore', async () => {
+    let now = Date.parse('2026-10-28T08:00:00Z')
+    const bench = new Bench([])
+    const svc = service(bench, () => now)
+
+    // Older lease with a reset and a send
+    await svc.lock('com260', 'user:alice', '老实验')
+    now += 60_000
+    await svc.reset('com260', { holder: 'user:alice' })
+    now += 60_000
+    await svc.send('com260', { holder: 'user:alice' }, { text: 'echo old-lease', timeoutMs: 0 })
+    now += 60_000
+    svc.unlock('com260', { holder: 'user:alice' })
+
+    // Standalone action outside any lease
+    now += 60_000
+    svc.updateBoard('user:troy', 'com260', { notes: '备注更新' })
+
+    // Newer lease with 15 sends (far more than limit = 2)
+    now += 60_000
+    await svc.lock('com260', 'user:bob', '高频串口实验')
+    for (let i = 0; i < 15; i++) {
+      now += 1_000
+      await svc.send('com260', { holder: 'user:bob' }, { text: `cmd-${i}`, timeoutMs: 0 })
+    }
+    now += 60_000
+    svc.unlock('com260', { holder: 'user:bob' })
+
+    // Even with limit = 2, both leases and ALL their actions must be returned.
+    const small = svc.history(2)
+    expect(small.leases).toHaveLength(2)
+    expect(small.actions.some(a => a.kind === 'send' && a.detail?.includes('old-lease'))).toBe(true)
+    expect(small.actions.filter(a => a.kind === 'send' && a.detail?.includes('cmd-'))).toHaveLength(15)
+    expect(small.actions.some(a => a.kind === 'edit' && a.board === 'com260')).toBe(true)
+    // There are > 2 standalone actions from setup (confirmSlots, addBoard, updateBoard), so hasMore is true.
+    expect(small.hasMore).toBe(true)
+
+    const all = svc.history(50)
+    expect(all.hasMore).toBe(false)
+    expect(all.actions[0]!.kind).toBe('unlock')
   })
 })
 
