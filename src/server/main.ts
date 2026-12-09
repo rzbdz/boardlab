@@ -40,7 +40,8 @@ export async function startBoardd(options: { stateDir: string, port?: number, ho
   service.startModuleAutoSync()
   const port = options.port ?? DEFAULT_PORT
   const uiDir = options.uiDir === undefined ? null : options.uiDir
-  const server = await serve(service, { port, hosts: options.hosts, socketPath, uiDir: uiDir && existsSync(uiDir) ? uiDir : null })
+  const mcpToken = process.env.BOARDS_MCP_TOKEN?.trim() || undefined
+  const server = await serve(service, { port, hosts: options.hosts, socketPath, uiDir: uiDir && existsSync(uiDir) ? uiDir : null, mcpToken })
   service.modulesManager.setSocketPath(socketPath)
   return {
     service, port, hosts: ['127.0.0.1', ...(options.hosts ?? [])],

@@ -90,7 +90,7 @@ const BOOT_TIMING: BootTiming = { firstMs: 8_000, laterMs: 3_000, waitMs: 20_000
 /** A kernel FIT is tens of MB. */
 const BOOT_STAGE_TIMEOUT_MS = 120_000
 
-const HOLDER = /^(user|claude|dsh|workspace):[^\s]{1,120}$/
+const HOLDER = /^(user|claude|dsh|workspace|mcp|agent):[^\s]{1,120}$/
 const BOARD_NAME = /^[A-Za-z0-9_.-]{1,64}$/
 const SCRIPT_LIMIT = 64 * 1024
 const ANSI = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07]*(\x07|\x1b\\)|\x1b[@-Z\\-_]/g
@@ -526,24 +526,24 @@ export class BoardService {
     return lease
   }
 
-  unlock(target: string, caller: { holder: string, token?: string | null }): void {
+  unlock(target: string, caller: { holder: string, token?: string | null }, reason = '主动释放'): void {
     const lease = this.authorize(target, caller)
-    this.end(lease, 'released', '主动释放')
-    this.record(lease.holder, target, 'unlock', null, true)
+    this.end(lease, 'released', reason)
+    this.record(lease.holder, target, 'unlock', reason === '主动释放' ? null : reason, true)
     this.changed(target)
     this.promote(target)
     void this.syncGates(target)
   }
 
-  async unlockTarget(target: string, caller: { holder: string, token?: string | null }): Promise<void> {
+  async unlockTarget(target: string, caller: { holder: string, token?: string | null }, reason?: string): Promise<void> {
     const ext = this.externalOf(target)
     if (ext) {
       await this.runExternal(() => ext.bridge.unlock(target, caller))
-      this.record(caller.holder, target, 'unlock', null, true)
+      this.record(caller.holder, target, 'unlock', reason ?? null, true)
       this.changed(target)
       return
     }
-    this.unlock(target, caller)
+    this.unlock(target, caller, reason)
   }
 
   /** People may take a lock from its holder with a recorded reason; the queue keeps its order. */

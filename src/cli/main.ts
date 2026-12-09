@@ -37,6 +37,8 @@ const USAGE = `用法：boards <命令> [参数] [--json] [--as <持有人>]
   module reload <id> | uninstall <id>
   updates [--check]                    查看 BoardLab 与模块可用更新
   upgrade [--channel stable|preview]   在全部无锁时升级 BoardLab
+  mcp [--as <持有人>] [--state-dir <dir>]   启动 MCP stdio 服务（供 Agent 接入）
+  mcp config [--port ${DEFAULT_PORT}]            打印 MCP 客户端接入配置（stdio 与 HTTP）
   remove <board> | export
   serve [--port ${DEFAULT_PORT}] [--host <额外监听地址,…>] [--state-dir <dir>]
 
@@ -184,6 +186,44 @@ export async function main(argv: string[]) {
     console.log(`boardd 已启动：${boardd.hosts.map(host => `http://${host}:${boardd.port}/`).join('  ')}  socket ${socketPathFor(stateDir)}${uiDir ? '' : '（网页未构建）'}`)
     const stop = async () => { await boardd.close(); process.exit(0) }
     process.on('SIGINT', stop); process.on('SIGTERM', stop)
+    return
+  }
+  if (command === 'mcp') {
+    if (rest[0] === 'config') {
+      const port = flag('port') ? Number(flag('port')) : DEFAULT_PORT
+      const givenStateDir = flag('state-dir')
+      const givenHolder = flag('as')
+      const stdioArgs = ['mcp']
+      if (givenStateDir) stdioArgs.push('--state-dir', resolve(givenStateDir))
+      if (givenHolder) stdioArgs.push('--as', givenHolder)
+      const snippet = {
+        stdio: {
+          mcpServers: {
+            boardlab: {
+              type: 'stdio',
+              command: 'boards',
+              args: stdioArgs,
+            },
+          },
+        },
+        streamableHttp: {
+          mcpServers: {
+            boardlab: {
+              type: 'http',
+              url: `http://127.0.0.1:${port}/mcp`,
+              ...(givenHolder ? { headers: { 'X-Boards-Holder': givenHolder } } : {}),
+            },
+          },
+        },
+      }
+      console.log(JSON.stringify(snippet, null, 2))
+      return
+    }
+    const { resolveStdioHolder } = await import('../server/mcp/identity.ts')
+    const { holder: mcpHolder, warning } = resolveStdioHolder(flag('as'), process.env)
+    if (warning) console.error(warning)
+    const { runMcpStdio } = await import('../server/mcp/stdio.ts')
+    await runMcpStdio({ socketPath: socketPathFor(stateDir), holder: mcpHolder })
     return
   }
 
