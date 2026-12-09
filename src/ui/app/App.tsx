@@ -10,6 +10,7 @@ import {
   IconModules,
   IconRadar,
   IconSettings,
+  IconTerminal,
   Panel,
   Toasts,
   displayHolder,
@@ -46,6 +47,7 @@ function navIcon(name?: string, fallback?: ComponentType<{ size?: number }>): Re
     case 'history': return <IconHistory size={17} />
     case 'modules': return <IconModules size={17} />
     case 'settings': return <IconSettings size={17} />
+    case 'terminal': return <IconTerminal size={17} />
     default: {
       const Icon = fallback ?? IconModules
       return <Icon size={17} />
@@ -174,7 +176,7 @@ export function App() {
   const { sidebarItems, moduleTabs } = useMemo(() => {
     const hasSlots = (state?.slots.length ?? 0) > 0
     const entries: Array<SidebarItem & { order: number }> = []
-    const customTabs = new Map<string, { moduleId: string, entry: string, label: string, subtitle?: string }>()
+    const customTabs = new Map<string, { moduleId: string, entry: string, label: string, subtitle?: string, layout?: 'default' | 'full' }>()
 
     for (const feature of FEATURES) {
       if (feature.moduleContributed) continue
@@ -215,6 +217,7 @@ export function App() {
             entry: nt.entry,
             label: nt.label || mod.manifest.name,
             subtitle: nt.subtitle,
+            layout: nt.layout,
           })
         }
       }
@@ -258,7 +261,7 @@ export function App() {
 
         {!connected && <p className="conn-banner">与 boardd 的连接中断，正在重试…</p>}
 
-        <main className="main">
+        <main className={`main ${activeModuleTab?.layout === 'full' ? 'main-full' : ''}`.trim()}>
           {!state ? (
             <Panel><EmptyState description="加载中…" /></Panel>
           ) : (
@@ -284,6 +287,7 @@ export function App() {
                   entry={activeModuleTab.entry}
                   label={activeModuleTab.label}
                   subtitle={activeModuleTab.subtitle}
+                  layout={activeModuleTab.layout}
                   theme={resolvedTheme}
                   onToast={toast}
                   onRefresh={refresh}

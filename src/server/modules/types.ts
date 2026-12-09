@@ -10,7 +10,7 @@ export interface ModuleManifest {
   entry: string
   /** Contracts provided by this module, e.g. ["lab.power@1"] */
   contracts: string[]
-  /** Optional generic capabilities declared by the module (e.g. ["external-boards"]). */
+  /** Optional generic capabilities declared by the module (e.g. ["external-boards"], ["console-backend"]). */
   capabilities?: string[]
   /** UI schema declaration for settings / views */
   ui?: {
@@ -18,6 +18,7 @@ export interface ModuleManifest {
     description?: string
     editMode?: boolean
     navTabs?: ModuleUiNavTab[]
+    consoleView?: ModuleUiConsoleView
     files?: ModuleUiFile[]
     fields?: ModuleUiField[]
     actions?: ModuleUiAction[]
@@ -32,6 +33,12 @@ export interface ModuleUiNavTab {
   order?: number
   when?: 'hasSlots' | 'always'
   entry?: string
+  layout?: 'default' | 'full'
+}
+
+export interface ModuleUiConsoleView {
+  label?: string
+  entry: string
 }
 
 export interface ModuleUiFile {
@@ -90,6 +97,7 @@ export interface ModuleInfo {
   installedVersion?: string | null
   sha256?: string | null
   files?: ModuleUiFileState[]
+  actions?: ModuleUiAction[]
 }
 
 /** JSON-RPC 2.0 message structures */

@@ -246,6 +246,15 @@ export interface ModuleUiNavTab {
   when?: 'hasSlots' | 'always'
   /** Optional relative HTML path served by the module (e.g. "ui/index.html") for custom tab views. */
   entry?: string
+  /** Set to "full" for edge-to-edge full-viewport workbenches (e.g. serial console). */
+  layout?: 'default' | 'full'
+}
+
+export interface ModuleUiConsoleView {
+  /** Tab label shown inside a board's sheet (default: "控制台"). */
+  label?: string
+  /** Relative HTML path served from the module's ui/ directory (e.g. "ui/index.html"). */
+  entry: string
 }
 
 export interface ModuleUiFile {
@@ -270,6 +279,13 @@ export interface ModuleUiFileState {
   updatedAt?: string | null
 }
 
+export interface ModuleUiAction {
+  id: string
+  label: string
+  description?: string
+  danger?: boolean
+}
+
 export interface ModuleManifest {
   id: string
   name: string
@@ -285,6 +301,7 @@ export interface ModuleManifest {
     description?: string
     editMode?: boolean
     navTabs?: ModuleUiNavTab[]
+    consoleView?: ModuleUiConsoleView
     files?: ModuleUiFile[]
     fields?: Array<{
       key: string
@@ -296,12 +313,7 @@ export interface ModuleManifest {
       optional?: boolean
       default?: unknown
     }>
-    actions?: Array<{
-      id: string
-      label: string
-      description?: string
-      danger?: boolean
-    }>
+    actions?: ModuleUiAction[]
   }
 }
 
@@ -319,6 +331,8 @@ export interface ModuleInfo {
   installedVersion?: string | null
   sha256?: string | null
   files?: ModuleUiFileState[]
+  /** Optional runtime-computed actions emitted by the module (overrides manifest.ui.actions when set). */
+  actions?: ModuleUiAction[]
 }
 
 export interface ModuleConfigState {

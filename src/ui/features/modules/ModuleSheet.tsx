@@ -29,7 +29,7 @@ export function ModuleSheet({
   const fields = useMemo(() => m.ui?.fields ?? [], [m.ui?.fields])
   const primaryFields = useMemo(() => fields.filter(f => !f.optional), [fields])
   const optionalFields = useMemo(() => fields.filter(f => f.optional), [fields])
-  const actions = m.ui?.actions ?? []
+  const actions = module.actions ?? m.ui?.actions ?? []
   const files = module.files ?? []
   const editMode = Boolean(m.ui?.editMode && fields.length > 0)
   const customSlots = isCustomSlotsModule(m.id)
