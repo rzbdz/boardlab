@@ -284,6 +284,7 @@ export interface ModuleManifest {
       description?: string
       placeholder?: string
       required?: boolean
+      optional?: boolean
       default?: unknown
     }>
     actions?: Array<{

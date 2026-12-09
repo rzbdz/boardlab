@@ -27,6 +27,8 @@ export function ModuleSheet({
   const { state, busy, run, toast, confirm } = useShell()
   const m = module.manifest
   const fields = useMemo(() => m.ui?.fields ?? [], [m.ui?.fields])
+  const primaryFields = useMemo(() => fields.filter(f => !f.optional), [fields])
+  const optionalFields = useMemo(() => fields.filter(f => f.optional), [fields])
   const actions = m.ui?.actions ?? []
   const files = module.files ?? []
   const editMode = Boolean(m.ui?.editMode && fields.length > 0)
@@ -161,74 +163,88 @@ export function ModuleSheet({
               <p className="field-hint">加载配置中…</p>
             ) : (
               <form className="stack-16" onSubmit={event => void handleSave(event)}>
-                {fields.map(f => {
-                  const fieldId = `mod-field-${m.id}-${f.key}`
-                  const disabled = editMode && !editing
-                  if (f.type === 'boolean') {
-                    return (
-                      <div key={f.key} className="mod-switch-row">
-                        <div className="mod-switch-text">
-                          <span className="field-label">{f.label}</span>
-                          {f.description && <span className="field-hint">{f.description}</span>}
+                {(() => {
+                  const renderField = (f: (typeof fields)[number]) => {
+                    const fieldId = `mod-field-${m.id}-${f.key}`
+                    const disabled = editMode && !editing
+                    if (f.type === 'boolean') {
+                      return (
+                        <div key={f.key} className="mod-switch-row">
+                          <div className="mod-switch-text">
+                            <span className="field-label">{f.label}</span>
+                            {f.description && <span className="field-hint">{f.description}</span>}
+                          </div>
+                          <Switch
+                            checked={Boolean(config[f.key])}
+                            disabled={disabled}
+                            label={f.label}
+                            onChange={next => setConfig({ ...config, [f.key]: next })}
+                          />
                         </div>
-                        <Switch
-                          checked={Boolean(config[f.key])}
-                          disabled={disabled}
-                          label={f.label}
-                          onChange={next => setConfig({ ...config, [f.key]: next })}
-                        />
-                      </div>
-                    )
-                  }
-                  if (f.type === 'password') {
+                      )
+                    }
+                    if (f.type === 'password') {
+                      return (
+                        <Field key={f.key} label={f.label} hint={f.description} htmlFor={fieldId}>
+                          <input
+                            id={fieldId}
+                            className="input"
+                            type="password"
+                            autoComplete="off"
+                            disabled={disabled}
+                            value={String(config[f.key] ?? '')}
+                            placeholder={savedPasswords[f.key] ? '已保存' : (f.placeholder || '')}
+                            onChange={event => setConfig({ ...config, [f.key]: event.target.value })}
+                          />
+                        </Field>
+                      )
+                    }
+                    if (f.type === 'text') {
+                      return (
+                        <Field key={f.key} label={f.label} hint={f.description} htmlFor={fieldId}>
+                          <textarea
+                            id={fieldId}
+                            className="textarea"
+                            rows={4}
+                            disabled={disabled}
+                            value={String(config[f.key] ?? '')}
+                            placeholder={f.placeholder}
+                            onChange={event => setConfig({ ...config, [f.key]: event.target.value })}
+                          />
+                        </Field>
+                      )
+                    }
                     return (
                       <Field key={f.key} label={f.label} hint={f.description} htmlFor={fieldId}>
                         <input
                           id={fieldId}
-                          className="input"
-                          type="password"
-                          autoComplete="off"
+                          className={`input ${f.type === 'number' ? 'mono' : ''}`.trim()}
+                          type={f.type === 'number' ? 'number' : 'text'}
                           disabled={disabled}
-                          value={String(config[f.key] ?? '')}
-                          placeholder={savedPasswords[f.key] ? '已保存' : (f.placeholder || '')}
-                          onChange={event => setConfig({ ...config, [f.key]: event.target.value })}
-                        />
-                      </Field>
-                    )
-                  }
-                  if (f.type === 'text') {
-                    return (
-                      <Field key={f.key} label={f.label} hint={f.description} htmlFor={fieldId}>
-                        <textarea
-                          id={fieldId}
-                          className="textarea"
-                          rows={4}
-                          disabled={disabled}
+                          required={f.required}
                           value={String(config[f.key] ?? '')}
                           placeholder={f.placeholder}
-                          onChange={event => setConfig({ ...config, [f.key]: event.target.value })}
+                          onChange={event => setConfig({
+                            ...config,
+                            [f.key]: f.type === 'number' ? Number(event.target.value) : event.target.value,
+                          })}
                         />
                       </Field>
                     )
                   }
                   return (
-                    <Field key={f.key} label={f.label} hint={f.description} htmlFor={fieldId}>
-                      <input
-                        id={fieldId}
-                        className={`input ${f.type === 'number' ? 'mono' : ''}`.trim()}
-                        type={f.type === 'number' ? 'number' : 'text'}
-                        disabled={disabled}
-                        required={f.required}
-                        value={String(config[f.key] ?? '')}
-                        placeholder={f.placeholder}
-                        onChange={event => setConfig({
-                          ...config,
-                          [f.key]: f.type === 'number' ? Number(event.target.value) : event.target.value,
-                        })}
-                      />
-                    </Field>
+                    <>
+                      {primaryFields.map(renderField)}
+                      {optionalFields.length > 0 && (
+                        <Disclosure summary="可选设置">
+                          <div className="stack-16">
+                            {optionalFields.map(renderField)}
+                          </div>
+                        </Disclosure>
+                      )}
+                    </>
                   )
-                })}
+                })()}
 
                 <div className="sheet-actions">
                   {fields.length > 0 && (!editMode || editing) && (

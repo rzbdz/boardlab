@@ -65,6 +65,7 @@ export interface ModuleUiField {
   description?: string
   placeholder?: string
   required?: boolean
+  optional?: boolean
   default?: unknown
 }
 
