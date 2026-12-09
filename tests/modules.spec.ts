@@ -371,8 +371,8 @@ rl.on('line', (line) => {
 
     try {
       const mods = svc.modules()
-      expect(mods.map(m => m.manifest.id)).toContain('power-custom-slots')
-      expect(mods.find(m => m.manifest.id === 'power-custom-slots')?.running).toBe(true)
+      expect(mods.map(m => m.manifest.id)).toContain('control-custom-slots')
+      expect(mods.find(m => m.manifest.id === 'control-custom-slots')?.running).toBe(true)
 
       svc.saveScriptSlot('user:troy', {
         slot: 4,
@@ -384,12 +384,12 @@ rl.on('line', (line) => {
       await svc.lock('gemini', 'user:troy', 'test custom module')
 
       // Module config reflects saved custom slot
-      const cfg = svc.moduleConfig('power-custom-slots')
+      const cfg = svc.moduleConfig('control-custom-slots')
       expect(cfg.config.slots).toEqual([
         expect.objectContaining({ slot: 4, label: '米家插座-gemini' }),
       ])
 
-      // Reset and fastboot execute through out-of-process power-custom-slots module (not in-process runner)
+      // Reset and fastboot execute through out-of-process control-custom-slots module (not in-process runner)
       await svc.reset('gemini', { holder: 'user:troy' })
       await svc.fastboot('gemini', { holder: 'user:troy' })
       expect(inProcessScriptCalls).toBe(0)
@@ -407,16 +407,16 @@ rl.on('line', (line) => {
       await svc.lock('bad-board', 'user:troy', 'test fail')
       await expect(svc.reset('bad-board', { holder: 'user:troy' })).rejects.toThrow(/脚本退出码 2：boom/)
 
-      // Disable power-custom-slots: custom slots and boards disappear, saving/removing custom slots is rejected
-      const off = svc.toggleModule('user:troy', 'power-custom-slots', false)
+      // Disable control-custom-slots: custom slots and boards disappear, saving/removing custom slots is rejected
+      const off = svc.toggleModule('user:troy', 'control-custom-slots', false)
       expect(off.enabled).toBe(false)
       expect(svc.slots()).toEqual([])
       expect(svc.boards()).toEqual([])
       expect(() => svc.saveScriptSlot('user:troy', { slot: 6, resetScript: '#!/bin/sh\necho x' })).toThrow(/自定义槽位模块已禁用/)
       expect(() => svc.removeScriptSlot('user:troy', 4)).toThrow(/自定义槽位模块已禁用/)
 
-      // Re-enable power-custom-slots: slots & boards return
-      const on = svc.toggleModule('user:troy', 'power-custom-slots', true)
+      // Re-enable control-custom-slots: slots & boards return
+      const on = svc.toggleModule('user:troy', 'control-custom-slots', true)
       expect(on.enabled).toBe(true)
       expect(svc.slots().map(s => s.slot)).toEqual([4, 5])
       expect(svc.boards().map(b => b.name)).toEqual(['gemini', 'bad-board'])
@@ -561,7 +561,7 @@ rl.on('line', (line) => {
       // 2. Sync built-in official source directly from real GitLab (modulesDir is null, so no local fallback)
       const officialSync = await client.syncModuleSources('official') as { source: { lastError: string | null }, moduleCount: number }
       expect(officialSync.source.lastError).toBeNull()
-      expect(officialSync.moduleCount).toBeGreaterThanOrEqual(2)
+      expect(officialSync.moduleCount).toBeGreaterThanOrEqual(4)
 
       // 3. Add a custom source using the .git URL (auto-normalized to /-/raw/main/dist/registry.json)
       const mirror = await client.saveModuleSource({
@@ -573,30 +573,41 @@ rl.on('line', (line) => {
       expect(mirror.url).toBe('https://gitlab.dc.com:8443/troy/boardlab-hub/-/raw/main/dist/registry.json')
       const mirrorSync = await client.syncModuleSources('gitlab-mirror') as { source: { lastError: string | null }, moduleCount: number }
       expect(mirrorSync.source.lastError).toBeNull()
-      expect(mirrorSync.moduleCount).toBeGreaterThanOrEqual(2)
+      expect(mirrorSync.moduleCount).toBeGreaterThanOrEqual(4)
 
-      // 4. Market aggregates both real GitLab modules across official + gitlab-mirror
+      // 4. Market aggregates all four real GitLab modules across official + gitlab-mirror
       const market = (await client.moduleMarket()).modules
-      const haEntry = market.find(m => m.id === 'power-home-assistant')!
-      const customSlotsEntry = market.find(m => m.id === 'power-custom-slots')!
+      const haEntry = market.find(m => m.id === 'control-home-assistant')!
+      const customSlotsEntry = market.find(m => m.id === 'control-custom-slots')!
+      const scanEntry = market.find(m => m.id === 'tools-scan')!
+      const fwEntry = market.find(m => m.id === 'firmware-default')!
       expect(haEntry).toBeDefined()
       expect(customSlotsEntry).toBeDefined()
+      expect(scanEntry).toBeDefined()
+      expect(fwEntry).toBeDefined()
+      expect(haEntry.latestVersion).toBe('0.1.1')
+      expect(customSlotsEntry.latestVersion).toBe('0.1.1')
+      expect(scanEntry.latestVersion).toBe('0.1.0')
+      expect(fwEntry.latestVersion).toBe('0.1.0')
       expect(haEntry.sources.map(s => s.sourceId)).toEqual(['official', 'gitlab-mirror'])
       expect(customSlotsEntry.sources.map(s => s.sourceId)).toEqual(['official', 'gitlab-mirror'])
 
-      // 5. Install power-custom-slots from real GitLab official source (downloads .tgz + verifies sha256)
-      const installedSlots = await client.installModule({ id: 'power-custom-slots', sourceId: 'official' })
+      // 5. Install control-custom-slots from real GitLab official source (downloads .tgz + verifies sha256)
+      const installedSlots = await client.installModule({ id: 'control-custom-slots', sourceId: 'official' })
       expect(installedSlots.sourceId).toBe('official')
       expect(installedSlots.installKind).toBe('registry')
+      expect(installedSlots.installedVersion).toBe('0.1.1')
       expect(installedSlots.running).toBe(true)
 
-      // 6. Install power-home-assistant from custom GitLab source, then switch source to official
-      const installedHaMirror = await client.installModule({ id: 'power-home-assistant', sourceId: 'gitlab-mirror' })
+      // 6. Install control-home-assistant from custom GitLab source, then switch source to official
+      const installedHaMirror = await client.installModule({ id: 'control-home-assistant', sourceId: 'gitlab-mirror' })
       expect(installedHaMirror.sourceId).toBe('gitlab-mirror')
+      expect(installedHaMirror.installedVersion).toBe('0.1.1')
       expect(installedHaMirror.running).toBe(true)
 
-      const installedHaOfficial = await client.installModule({ id: 'power-home-assistant', sourceId: 'official' })
+      const installedHaOfficial = await client.installModule({ id: 'control-home-assistant', sourceId: 'official' })
       expect(installedHaOfficial.sourceId).toBe('official')
+      expect(installedHaOfficial.installedVersion).toBe('0.1.1')
       expect(installedHaOfficial.running).toBe(true)
 
       // 7. Local developer Link + Reload + Uninstall (without deleting developer source dir)
@@ -666,4 +677,129 @@ createInterface({ input: process.stdin }).on('line', (l) => {
       db.close()
     }
   }, 30_000)
+
+  it('migrates legacy power-* IDs to control-*, supports module file upload/restore, tools-scan gating, and firmware-default single-file boot auto-prepend', async () => {
+    const { BoardService } = await import('../src/server/service.ts')
+    const { serve } = await import('../src/server/http.ts')
+    const { BoardsClient } = await import('../src/shared/client.ts')
+
+    const modulesRoot = join(tempDir, 'modules-v2')
+    const managedDir = join(tempDir, 'managed-v2')
+    const haDir = join(modulesRoot, 'control', 'home-assistant')
+    const scanDir = join(modulesRoot, 'tools', 'scan')
+    const fwDir = join(modulesRoot, 'firmware', 'default')
+    mkdirSync(join(scanDir, 'assets'), { recursive: true })
+    mkdirSync(join(fwDir, 'assets'), { recursive: true })
+    mkdirSync(haDir, { recursive: true })
+
+    const stubEntry = `
+import { createInterface } from 'node:readline';
+createInterface({ input: process.stdin }).on('line', (l) => {
+  const m = JSON.parse(l.trim());
+  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { ok: true } }) + '\n');
+});
+`
+    writeFileSync(join(haDir, 'index.mjs'), stubEntry)
+    writeFileSync(join(haDir, 'manifest.json'), JSON.stringify({
+      id: 'control-home-assistant', name: 'HA Control', category: 'control', version: '0.1.1',
+      entry: 'node index.mjs', contracts: ['lab.power@1'],
+    }))
+
+    writeFileSync(join(scanDir, 'index.mjs'), stubEntry)
+    writeFileSync(join(scanDir, 'assets', 'minor-board-info.bin'), Buffer.from('DEFAULT-MINOR-FW'))
+    writeFileSync(join(scanDir, 'manifest.json'), JSON.stringify({
+      id: 'tools-scan', name: '一键扫描', category: 'tools', version: '0.1.0',
+      entry: 'node index.mjs', contracts: ['lab.scan@1'],
+      ui: {
+        title: '扫描配置', editMode: true,
+        navTabs: [{ key: 'scan', label: '扫描', icon: 'radar', order: 20, when: 'hasSlots' }],
+        files: [{ key: 'minor-board-info', label: 'minor-board-info', defaultPath: 'assets/minor-board-info.bin', maxSizeMb: 4 }],
+        fields: [{ key: 'usbId', label: 'USB ID', type: 'string', default: '361c:1001' }],
+      },
+    }))
+
+    writeFileSync(join(fwDir, 'index.mjs'), stubEntry)
+    writeFileSync(join(fwDir, 'assets', 'FSBL.bin'), Buffer.from('DEFAULT-FSBL'))
+    writeFileSync(join(fwDir, 'assets', 'u-boot-opensbi.itb'), Buffer.from('DEFAULT-UBOOT'))
+    writeFileSync(join(fwDir, 'manifest.json'), JSON.stringify({
+      id: 'firmware-default', name: '默认引导固件', category: 'firmware', version: '0.1.0',
+      entry: 'node index.mjs', contracts: ['lab.firmware@1'],
+      ui: {
+        title: '默认固件',
+        files: [
+          { key: 'fsbl', label: 'FSBL', defaultPath: 'assets/FSBL.bin', maxSizeMb: 4 },
+          { key: 'u-boot-opensbi', label: 'U-Boot', defaultPath: 'assets/u-boot-opensbi.itb', maxSizeMb: 4 },
+        ],
+      },
+    }))
+
+    const db = openDatabase(join(tempDir, 'v2.sqlite'))
+    // Seed legacy power-home-assistant config row to test automatic migration -> control-home-assistant
+    db.prepare(`INSERT INTO modules(id, enabled, config, install_kind) VALUES('power-home-assistant', 1, '{"url":"http://ha.local:8123"}', 'local-link')`).run()
+
+    const stagedFiles: string[] = []
+    const svc = new BoardService({
+      db,
+      modulesDir: modulesRoot,
+      managedModulesDir: managedDir,
+      ha: { verify: async () => 'ok', call: async () => {}, discover: async () => ({ devices: [], slots: [], unassigned: [] }) },
+      mux: { open: async () => { throw new Error('unused') }, gate: async () => {}, online: () => false, stopAll: async () => [], start: async (_a, a) => a, stop: async () => {} },
+      hardware: {
+        usb: () => [{ path: '1-1', usbId: '361c:1001', serial: null, product: null }],
+        serialAdapters: () => [],
+        fastboot: {
+          run: async (args) => {
+            if (args.includes('stage')) stagedFiles.push(args[args.indexOf('stage') + 1]!)
+            return 'OKAY'
+          },
+        },
+        scripts: { run: async () => ({ code: 0, output: '', timedOut: false }) },
+      },
+      sleep: async () => {},
+    })
+    const sock = join(tempDir, 'v2.sock')
+    const server = await serve(svc, { port: 0, socketPath: sock, uiDir: null })
+    const client = new BoardsClient(sock, 'user:troy')
+
+    try {
+      // 1. Legacy power-home-assistant migrated to control-home-assistant with preserved config
+      const mods = (await client.modules()).modules
+      expect(mods.some(m => m.manifest.id === 'control-home-assistant')).toBe(true)
+      expect(mods.some(m => m.manifest.id === 'power-home-assistant')).toBe(false)
+      const haConf = await client.moduleConfig('control-home-assistant')
+      expect(haConf.config.url).toBe('http://ha.local:8123')
+
+      // 2. Module file upload & restore-default on tools-scan
+      const scanModBefore = await client.module('tools-scan')
+      expect(scanModBefore.files?.[0]?.isCustom).toBe(false)
+      const uploaded = await client.uploadModuleFile('tools-scan', 'minor-board-info', 'custom-minor.bin', Buffer.from('CUSTOM-MINOR-FW').toString('base64'))
+      expect(uploaded.isCustom).toBe(true)
+      expect(uploaded.filename).toBe('custom-minor.bin')
+      expect(uploaded.size).toBe(15)
+      const restored = await client.restoreModuleFile('tools-scan', 'minor-board-info')
+      expect(restored.isCustom).toBe(false)
+      expect(restored.size).toBe(16)
+
+      // 3. Disabling tools-scan blocks startScan
+      await client.toggleModule('tools-scan', false)
+      await expect(svc.startScan('user:troy', { confirmed: true })).rejects.toThrow(/一键扫描模块已禁用/)
+      await client.toggleModule('tools-scan', true)
+
+      // 4. firmware-default auto-prepends default fsbl + u-boot-opensbi on single-file boot
+      svc.confirmSlots('user:troy', [{ slot: 1, resetEntity: 'switch.r1', fastbootEntity: 'button.f1' }])
+      svc.addBoard('user:troy', { name: 'k3-test', slot: 1, chips: [{ die: 'die0', downloadUsbPath: '1-1', usbId: '361c:1001' }] })
+      const lock = await svc.lock('k3-test', 'user:troy', 'boot test')
+      const kernelPath = join(tempDir, 'Image.itb')
+      writeFileSync(kernelPath, Buffer.from('KERNEL-IMAGE'))
+      await svc.boot('k3-test', { holder: 'user:troy', token: lock.token }, { files: [kernelPath] })
+      expect(stagedFiles).toHaveLength(3)
+      expect(stagedFiles[0]).toMatch(/FSBL\.bin$/)
+      expect(stagedFiles[1]).toMatch(/u-boot-opensbi\.itb$/)
+      expect(stagedFiles[2]).toBe(kernelPath)
+    } finally {
+      await server.close()
+      svc.modulesManager.stopAll()
+      db.close()
+    }
+  })
 })

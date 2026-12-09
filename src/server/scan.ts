@@ -24,8 +24,26 @@ export interface ScanHardware {
 }
 
 /** `bootSettleMaxMs` bounds the wait for quiet before a reset round, since a booting board keeps printing for a while. */
-export interface ScanTiming { windowMs: number, quietMs: number, settleMaxMs: number, minorMs: number, rounds: number, bootSettleMaxMs?: number }
-export const DEFAULT_TIMING: ScanTiming = { windowMs: 4000, quietMs: 1200, settleMaxMs: 15000, minorMs: 4000, rounds: 2, bootSettleMaxMs: 60000 }
+export interface ScanTiming {
+  windowMs: number
+  quietMs: number
+  settleMaxMs: number
+  minorMs: number
+  rounds: number
+  bootSettleMaxMs?: number
+  usbId?: string
+  productPattern?: string
+}
+export const DEFAULT_TIMING: ScanTiming = {
+  windowMs: 4000,
+  quietMs: 1200,
+  settleMaxMs: 15000,
+  minorMs: 4000,
+  rounds: 2,
+  bootSettleMaxMs: 60000,
+  usbId: K3_ROM_USB_ID,
+  productPattern: PRODUCT_LINE.source,
+}
 
 export interface ScanReporter {
   step(slot: number | null, kind: string, summary: string, data?: unknown): void
@@ -133,18 +151,23 @@ async function identifyChips(hw: ScanHardware, slot: number, responders: Port[],
   const ordered = [...downloads].sort((a, b) => a.path.localeCompare(b.path, undefined, { numeric: true }))
   const chips: ScanRow['chips'] = []
   const unmatched = new Set(responders)
+  const targetUsbId = timing.usbId?.trim() || K3_ROM_USB_ID
+  let productLine = PRODUCT_LINE
+  if (timing.productPattern?.trim()) {
+    try { productLine = new RegExp(timing.productPattern.trim()) } catch { productLine = PRODUCT_LINE }
+  }
   for (const device of ordered) {
     let product: string | null = null
     let serial: Port | null = null
-    if (device.usbId !== K3_ROM_USB_ID) flags.push(`下载口 ${device.path}（${device.usbId}）不是 K3，型号未知`)
-    else if (!minorImage) flags.push('boardd 没有自带 K3 的 minor-board-info 固件，无法读型号')
+    if (device.usbId !== targetUsbId) flags.push(targetUsbId === K3_ROM_USB_ID ? `下载口 ${device.path}（${device.usbId}）不是 K3，型号未知` : `下载口 ${device.path}（${device.usbId}）不是目标下载口（${targetUsbId}），型号未知`)
+    else if (!minorImage) flags.push('没有可用的 minor-board-info 探测固件，无法读型号')
     else {
       responders.forEach(port => { port.buffer = '' })
       const output = await hw.stage(device.path)
       report.evidence(slot, 'fastboot', `stage ${device.path}`, output)
       await hw.sleep(timing.minorMs)
       for (const port of responders) {
-        const match = port.buffer.match(PRODUCT_LINE)
+        const match = port.buffer.match(productLine)
         if (match) { product = match[1]!; serial = port; break }
       }
       report.step(slot, 'minor', product ? `下载口 ${device.path} → ${serial!.alias} 型号 ${product}` : `下载口 ${device.path} 没有读到型号`, { usb: device.path, product, serial: serial?.alias ?? null })

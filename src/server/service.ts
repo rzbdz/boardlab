@@ -6,7 +6,7 @@ import { basename, isAbsolute } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import type {
   Action, Board, BoardDetail, BoardEvent, BoardMode, Chip, Firmware, HaDiscovery, HaSettings, LabSettings, Lease,
-  LocalModulePreview, LockResult, MarketModule, ModuleConfigState, ModuleInfo, ModuleSource,
+  LocalModulePreview, LockResult, MarketModule, ModuleConfigState, ModuleInfo, ModuleSource, ModuleUiFileState,
   Proposal, ProposalKind, Scan, ScanRow, SendResult, Slot, State, TargetDetail, TargetSummary, Waiter,
 } from '../shared/types.ts'
 import { transaction } from './db.ts'
@@ -18,7 +18,7 @@ import { builtinProviders, type ConsoleConfig, type DownloadConfig, type PowerAn
 import { kernelProviders } from './providers/kernel.ts'
 import { DEVICE_PATTERN, deviceFilter, JUMP, type LabConfig, type LabDevice, type LabDriver } from './labs.ts'
 import { formatToml, type TomlTable } from './toml.ts'
-import { runScan, ScanCancelled, type ScanTiming } from './scan.ts'
+import { DEFAULT_TIMING, runScan, ScanCancelled, type ScanTiming } from './scan.ts'
 import type { MuxSession } from './serial-mux.ts'
 import { ModuleManager } from './modules/manager.ts'
 
@@ -519,7 +519,7 @@ export class BoardService {
   }
 
   private haModule(): ModuleInfo | null {
-    return this.modulesManager.get('power-home-assistant')
+    return this.modulesManager.get('control-home-assistant') ?? this.modulesManager.get('power-home-assistant')
   }
 
   haModuleEnabled(): boolean {
@@ -535,7 +535,7 @@ export class BoardService {
   }
 
   private customSlotsModule(): ModuleInfo | null {
-    return this.modulesManager.get('power-custom-slots')
+    return this.modulesManager.get('control-custom-slots') ?? this.modulesManager.get('power-custom-slots')
   }
 
   customSlotsModuleEnabled(): boolean {
@@ -548,6 +548,25 @@ export class BoardService {
     const mod = this.customSlotsModule()
     if (mod && !mod.enabled) throw new BoardError('invalid', '自定义槽位模块已禁用，请先在「模块」中启用')
     if (!mod && this.modulesManager.marketplace) throw new BoardError('invalid', '未安装自定义槽位模块，请先在「模块市场」安装')
+  }
+
+  private scanModule(): ModuleInfo | null {
+    return this.modulesManager.get('tools-scan')
+  }
+
+  scanModuleEnabled(): boolean {
+    const mod = this.scanModule()
+    return mod ? mod.enabled : !this.modulesManager.marketplace
+  }
+
+  private assertScanModuleEnabled(): void {
+    const mod = this.scanModule()
+    if (mod && !mod.enabled) throw new BoardError('invalid', '一键扫描模块已禁用，请先在「模块」中启用')
+    if (!mod && this.modulesManager.marketplace) throw new BoardError('invalid', '未安装一键扫描模块，请先在「模块市场」安装')
+  }
+
+  private defaultFirmwareModule(): ModuleInfo | null {
+    return this.modulesManager.get('firmware-default')
   }
 
   /** Register a target the first time it is used, then give it a builtin provider only where nothing is bound. */
@@ -639,10 +658,12 @@ export class BoardService {
     }
     let message: string | null = null
     try {
-      const powerModuleId = !lab && config.kind === 'ha' && this.haModule()?.enabled
-        ? 'power-home-assistant'
-        : !lab && config.kind === 'script' && this.customSlotsModule()?.enabled
-          ? 'power-custom-slots'
+      const haMod = this.haModule()
+      const customMod = this.customSlotsModule()
+      const powerModuleId = !lab && config.kind === 'ha' && haMod?.enabled
+        ? haMod.manifest.id
+        : !lab && config.kind === 'script' && customMod?.enabled
+          ? customMod.manifest.id
           : null
       let answer: PowerAnswer
       if (powerModuleId) {
@@ -771,8 +792,15 @@ export class BoardService {
     const chip = input.die ? target.chips.find(item => item.die === input.die) : target.chips[0]
     if (!chip?.downloadUsbPath) throw new BoardError('invalid', `${board} 没有登记下载口`)
     if (!input.files.length) throw new BoardError('invalid', '要按顺序给出启动文件，例如 fsbl u-boot-opensbi /path/Image.itb')
+    let rawFiles = [...input.files]
+    // When only a single non-firmware file (e.g. kernel Image.itb) is given and firmware-default is enabled, auto-prepend default fsbl + u-boot-opensbi.
+    if (rawFiles.length === 1 && !FIRMWARE_NAME.test(rawFiles[0]!) && this.defaultFirmwareModule()?.enabled) {
+      if (this.modulesManager.resolveFile('firmware-default', 'fsbl') && this.modulesManager.resolveFile('firmware-default', 'u-boot-opensbi')) {
+        rawFiles = ['fsbl', 'u-boot-opensbi', rawFiles[0]!]
+      }
+    }
     // A bare name is one of boardd's own firmware files; anything else is a file on this machine.
-    const files = input.files.map(path => {
+    const files = rawFiles.map(path => {
       if (FIRMWARE_NAME.test(path)) { const firmware = this.verifiedFirmware(path, target.soc); return { path: firmware.path, sha256: firmware.sha256 } }
       if (!isAbsolute(path)) throw new BoardError('invalid', `启动文件要用绝对路径或 boardd 自带固件的名字：${path}`)
       let data: Buffer
@@ -822,8 +850,20 @@ export class BoardService {
       : { kind: 'local' }
   }
 
-  /** A firmware file by purpose, for the board's SoC when it is known, whose content still matches firmware.json. */
+  /** A firmware file by purpose, preferring enabled firmware/scan modules before falling back to firmware.json. */
   private verifiedFirmware(purpose: string, soc: string | null): Firmware {
+    if ((purpose === 'fsbl' || purpose === 'u-boot-opensbi') && (!soc || soc === 'k3')) {
+      const fromMod = this.modulesManager.resolveFile('firmware-default', purpose)
+      if (fromMod) {
+        return { soc: soc ?? 'k3', purpose, path: fromMod.path, sha256: fromMod.sha256, note: fromMod.isCustom ? '来自默认引导固件模块（自定义上传）' : '来自默认引导固件模块' }
+      }
+    }
+    if (purpose === 'minor-board-info' && (!soc || soc === 'k3')) {
+      const fromScan = this.modulesManager.resolveFile('tools-scan', 'minor-board-info')
+      if (fromScan) {
+        return { soc: soc ?? 'k3', purpose, path: fromScan.path, sha256: fromScan.sha256, note: fromScan.isCustom ? '来自一键扫描模块（自定义上传）' : '来自一键扫描模块' }
+      }
+    }
     const matches = this.firmware().filter(item => item.purpose === purpose && (!soc || item.soc === soc))
     if (!matches.length) throw new BoardError('not-found', `boardd 没有自带${soc ? ` ${soc} 的` : ''}固件 ${purpose}（见仓库的 firmware/firmware.json）`)
     if (matches.length > 1) throw new BoardError('invalid', `有多个 SoC 的固件叫 ${purpose}，这块板的 SoC 未知`)
@@ -924,30 +964,30 @@ export class BoardService {
   }
 
   private syncCustomSlotsModuleConfig() {
-    if (this.customSlotsModule()) {
-      this.modulesManager.saveConfig('power-custom-slots', { slots: this.scriptSlotsSnapshot() })
+    const mod = this.customSlotsModule()
+    if (mod) {
+      this.modulesManager.saveConfig(mod.manifest.id, { slots: this.scriptSlotsSnapshot() })
     }
   }
 
   moduleConfig(id: string): ModuleConfigState {
     this.module(id)
     const conf = this.modulesManager.getConfig(id)
-    // For HA module, seed url from settings if not set
-    if (id === 'power-home-assistant' && !conf.url && this.setting('ha.url')) {
+    if ((id === 'control-home-assistant' || id === 'power-home-assistant') && !conf.url && this.setting('ha.url')) {
       conf.url = this.setting('ha.url')
     }
-    if (id === 'power-custom-slots') {
+    if (id === 'control-custom-slots' || id === 'power-custom-slots') {
       conf.slots = this.scriptSlotsSnapshot()
     }
     return { id, config: conf }
   }
 
   saveModuleConfig(actor: string, id: string, patch: Record<string, unknown>): ModuleConfigState {
-    const mod = this.module(id)
+    this.module(id)
     const current = this.modulesManager.getConfig(id)
     const updated = { ...current, ...patch }
     this.modulesManager.saveConfig(id, updated)
-    if (id === 'power-home-assistant') {
+    if (id === 'control-home-assistant' || id === 'power-home-assistant') {
       if (typeof patch.url === 'string' && patch.url.trim()) {
         try {
           const url = new URL(patch.url.trim())
@@ -974,14 +1014,14 @@ export class BoardService {
   async runModuleAction(actor: string, id: string, action: string, params: Record<string, unknown> = {}): Promise<unknown> {
     const mod = this.module(id)
     const config = { ...this.modulesManager.getConfig(id), ...params }
-    if (id === 'power-home-assistant') {
+    if (id === 'control-home-assistant' || id === 'power-home-assistant') {
       const ha = this.haConfig()
       config.url ??= ha.url
       config.token ??= ha.token
     }
     try {
       const result = await this.modulesManager.runAction(id, action, { config, ...params }) as any
-      if (id === 'power-home-assistant' && action === 'discover' && Array.isArray(result?.slots)) {
+      if ((id === 'control-home-assistant' || id === 'power-home-assistant') && action === 'discover' && Array.isArray(result?.slots)) {
         transaction(this.db, () => {
           for (const slot of result.slots) {
             this.db.prepare(`INSERT INTO slots(slot, reset_entity, fastboot_entity, device, confirmed_at) VALUES(?,?,?,?,?)
@@ -1072,7 +1112,7 @@ export class BoardService {
       } else {
         throw new BoardError('invalid', '安装模块需要提供 (id + sourceId) 或 localPath')
       }
-      if (mod.manifest.id === 'power-custom-slots') this.syncCustomSlotsModuleConfig()
+      if (mod.manifest.id === 'control-custom-slots' || mod.manifest.id === 'power-custom-slots') this.syncCustomSlotsModuleConfig()
       this.hydrateTargets()
       this.changed(null)
       return mod
@@ -1107,6 +1147,33 @@ export class BoardService {
       const msg = (err as Error).message
       if (msg.includes('没有找到')) throw new BoardError('not-found', msg)
       throw new BoardError('hardware', msg)
+    }
+  }
+
+  uploadModuleFile(actor: string, id: string, key: string, filename: string, contentBase64: string): ModuleUiFileState {
+    try {
+      const buf = Buffer.from(contentBase64, 'base64')
+      const state = this.modulesManager.uploadFile(id, key, filename, buf)
+      this.record(actor, null, 'module-file-upload', `${id}:${key} (${state.filename})`, true)
+      this.changed(null)
+      return state
+    } catch (err) {
+      const msg = (err as Error).message
+      this.record(actor, null, 'module-file-upload', `${id}:${key}`, false, msg)
+      throw new BoardError('invalid', msg)
+    }
+  }
+
+  restoreModuleFile(actor: string, id: string, key: string): ModuleUiFileState {
+    try {
+      const state = this.modulesManager.restoreDefaultFile(id, key)
+      this.record(actor, null, 'module-file-restore', `${id}:${key}`, true)
+      this.changed(null)
+      return state
+    } catch (err) {
+      const msg = (err as Error).message
+      this.record(actor, null, 'module-file-restore', `${id}:${key}`, false, msg)
+      throw new BoardError('invalid', msg)
     }
   }
 
@@ -1492,7 +1559,27 @@ export class BoardService {
    * Start a scan. Requires explicit confirmation and every target lease up front; it runs in the background. The slot
    * table is refreshed from Home Assistant first; if HA cannot be read, the stored slots are used.
    */
+  private effectiveScanTiming(): ScanTiming {
+    const base: ScanTiming = { ...DEFAULT_TIMING, ...(this.options.scanTiming ?? {}) }
+    const mod = this.scanModule()
+    if (!mod || !mod.enabled) return base
+    const conf = this.modulesManager.getConfig(mod.manifest.id)
+    const num = (v: unknown, fallback: number | undefined) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : fallback)
+    return {
+      ...base,
+      usbId: typeof conf.usbId === 'string' && conf.usbId.trim() ? conf.usbId.trim() : base.usbId,
+      productPattern: typeof conf.productPattern === 'string' && conf.productPattern.trim() ? conf.productPattern.trim() : base.productPattern,
+      minorMs: num(conf.minorMs, base.minorMs) ?? base.minorMs,
+      windowMs: num(conf.windowMs, base.windowMs) ?? base.windowMs,
+      quietMs: num(conf.quietMs, base.quietMs) ?? base.quietMs,
+      settleMaxMs: num(conf.settleMaxMs, base.settleMaxMs) ?? base.settleMaxMs,
+      bootSettleMaxMs: num(conf.bootSettleMaxMs, base.bootSettleMaxMs),
+      rounds: num(conf.rounds, base.rounds) ?? base.rounds,
+    }
+  }
+
   async startScan(holder: string, input: { slots?: number[], boards?: string[], confirmed: boolean }): Promise<Scan> {
+    this.assertScanModuleEnabled()
     if (!input.confirmed) throw new BoardError('forbidden', '扫描会复位并切换板子，需要用户确认')
     if (this.scanAbort) throw new BoardError('conflict', '已有扫描在进行')
     if (this.haModuleEnabled() && this.setting('ha.url') && this.setting('ha.token')) await this.syncSlots(holder).catch(() => {})
@@ -1550,10 +1637,14 @@ export class BoardService {
       cancelled: () => this.scanAbort?.cancelled ?? false,
     }
     let minorPath: string | null = null
-    if (this.firmware().some(item => item.soc === 'k3' && item.purpose === 'minor-board-info')) {
+    const scanModFile = this.modulesManager.resolveFile('tools-scan', 'minor-board-info')
+    if (scanModFile) {
+      minorPath = scanModFile.path
+    } else if (this.firmware().some(item => item.soc === 'k3' && item.purpose === 'minor-board-info')) {
       try { minorPath = this.verifiedFirmware('minor-board-info', 'k3').path }
       catch (error) { report.step(null, 'prepare', (error as Error).message) }
     }
+    const scanTiming = this.effectiveScanTiming()
     const hw = this.options.hardware
     let status: Scan['status'] = 'done', message: string | null = null, rows: ScanRow[] = []
     const listeners = new Set<string>()
@@ -1574,7 +1665,7 @@ export class BoardService {
         stage: usbPath => stageAndContinue(hw.fastboot, usbPath, minorPath!),
         sleep: this.sleep,
         now: this.now,
-      }, targets.map(({ slot, board }) => ({ slot, board, fastboot: this.slots().find(item => item.slot === slot)!.canFastboot })), minorPath, report, this.options.scanTiming)
+      }, targets.map(({ slot, board }) => ({ slot, board, fastboot: this.slots().find(item => item.slot === slot)!.canFastboot })), minorPath, report, scanTiming)
       this.propose(id, rows)
     } catch (error) {
       status = error instanceof ScanCancelled ? 'cancelled' : 'failed'

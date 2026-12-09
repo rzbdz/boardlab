@@ -3,7 +3,7 @@ import { request } from 'node:http'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type {
-  BoardDetail, HaDiscovery, HaSettings, Lease, LocalModulePreview, LockResult, MarketModule, ModuleConfigState, ModuleInfo, ModuleSource, Scan, SendResult, Slot, State, TargetDetail, TargetSummary,
+  BoardDetail, HaDiscovery, HaSettings, Lease, LocalModulePreview, LockResult, MarketModule, ModuleConfigState, ModuleInfo, ModuleSource, ModuleUiFileState, Scan, SendResult, Slot, State, TargetDetail, TargetSummary,
 } from './types.ts'
 import type { LeaseClaims } from '../kernel/provider.ts'
 import type { RunRecord } from '../kernel/runs.ts'
@@ -92,4 +92,6 @@ export class BoardsClient {
   installModule(input: { id?: string, sourceId?: string, version?: string, localPath?: string, mode?: 'link' | 'copy' }) { return this.call<ModuleInfo>('POST', '/api/modules/install', input) }
   uninstallModule(id: string) { return this.call<{ ok: true }>('POST', '/api/modules/uninstall', { id }) }
   reloadModule(id: string) { return this.call<ModuleInfo>('POST', '/api/modules/reload', { id }) }
+  uploadModuleFile(id: string, key: string, filename: string, contentBase64: string) { return this.call<ModuleUiFileState>('POST', '/api/modules/file/upload', { id, key, filename, contentBase64 }) }
+  restoreModuleFile(id: string, key: string) { return this.call<ModuleUiFileState>('POST', '/api/modules/file/restore', { id, key }) }
 }

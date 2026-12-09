@@ -14,9 +14,43 @@ export interface ModuleManifest {
   ui?: {
     title: string
     description?: string
+    editMode?: boolean
+    navTabs?: ModuleUiNavTab[]
+    files?: ModuleUiFile[]
     fields?: ModuleUiField[]
     actions?: ModuleUiAction[]
   }
+}
+
+export interface ModuleUiNavTab {
+  key: string
+  label: string
+  subtitle?: string
+  icon?: string
+  order?: number
+  when?: 'hasSlots' | 'always'
+}
+
+export interface ModuleUiFile {
+  key: string
+  label: string
+  description?: string
+  defaultPath: string
+  accept?: string
+  maxSizeMb?: number
+}
+
+export interface ModuleUiFileState {
+  key: string
+  label: string
+  description?: string
+  accept?: string
+  maxSizeMb?: number
+  isCustom: boolean
+  filename: string
+  size: number | null
+  sha256: string | null
+  updatedAt?: string | null
 }
 
 export type ModuleFieldType = 'string' | 'password' | 'number' | 'boolean' | 'text'
@@ -51,6 +85,7 @@ export interface ModuleInfo {
   installKind?: 'registry' | 'local-link' | 'local-copy' | 'legacy'
   installedVersion?: string | null
   sha256?: string | null
+  files?: ModuleUiFileState[]
 }
 
 /** JSON-RPC 2.0 message structures */

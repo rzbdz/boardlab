@@ -1,5 +1,5 @@
 /** Browser access to boardd's loopback API. The page acts as the local user, so it never handles lease tokens. */
-import type { BoardDetail, HaDiscovery, HaSettings, LabSettings, LocalModulePreview, LockResult, MarketModule, ModuleConfigState, ModuleInfo, ModuleSource, Scan, SendResult, Slot, State, Action, Lease } from '../shared/types.ts'
+import type { BoardDetail, HaDiscovery, HaSettings, LabSettings, LocalModulePreview, LockResult, MarketModule, ModuleConfigState, ModuleInfo, ModuleSource, ModuleUiFileState, Scan, SendResult, Slot, State, Action, Lease } from '../shared/types.ts'
 
 export class ApiError extends Error { constructor(readonly status: number, message: string) { super(message) } }
 
@@ -66,4 +66,6 @@ export const api = {
   installModule: (input: { id?: string, sourceId?: string, version?: string, localPath?: string, mode?: 'link' | 'copy' }) => call<ModuleInfo>('POST', '/api/modules/install', input),
   uninstallModule: (id: string) => call<{ ok: true }>('POST', '/api/modules/uninstall', { id }),
   reloadModule: (id: string) => call<ModuleInfo>('POST', '/api/modules/reload', { id }),
+  uploadModuleFile: (id: string, key: string, filename: string, contentBase64: string) => call<ModuleUiFileState>('POST', '/api/modules/file/upload', { id, key, filename, contentBase64 }),
+  restoreModuleFile: (id: string, key: string) => call<ModuleUiFileState>('POST', '/api/modules/file/restore', { id, key }),
 }

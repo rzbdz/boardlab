@@ -97,6 +97,18 @@ export function createApi(service: BoardService): (request: IncomingMessage, res
     }),
     'POST /api/modules/uninstall': ({ body, caller }) => { service.uninstallModule(caller.holder, required(body.id, 'id')); return { ok: true } },
     'POST /api/modules/reload': ({ body, caller }) => service.reloadModule(caller.holder, required(body.id, 'id')),
+    'POST /api/modules/file/upload': ({ body, caller }) => service.uploadModuleFile(
+      caller.holder,
+      required(body.id, 'id'),
+      required(body.key, 'key'),
+      required(body.filename, 'filename'),
+      required(body.contentBase64, 'contentBase64'),
+    ),
+    'POST /api/modules/file/restore': ({ body, caller }) => service.restoreModuleFile(
+      caller.holder,
+      required(body.id, 'id'),
+      required(body.key, 'key'),
+    ),
   }
 
   return async (request, response, caller) => {
@@ -107,7 +119,8 @@ export function createApi(service: BoardService): (request: IncomingMessage, res
     response.setHeader('Cache-Control', 'no-store')
     if (!route) return void send(response, 404, { error: '没有这个接口' })
     try {
-      const body = request.method === 'POST' ? await readJson(request) : {}
+      const maxBytes = url.pathname === '/api/modules/file/upload' ? 64 * 1024 * 1024 : 1024 * 1024
+      const body = request.method === 'POST' ? await readJson(request, maxBytes) : {}
       const result = await route({ body, query: url.searchParams, caller, request, response })
       if (typeof result === 'string') response.end(result)
       else send(response, 200, result ?? { ok: true })
@@ -133,12 +146,12 @@ function send(response: ServerResponse, status: number, body: unknown): void {
   response.end(JSON.stringify(body))
 }
 
-async function readJson(request: IncomingMessage): Promise<any> {
+async function readJson(request: IncomingMessage, maxBytes = 1024 * 1024): Promise<any> {
   let size = 0
   const chunks: Buffer[] = []
   for await (const chunk of request) {
     size += chunk.length
-    if (size > 1024 * 1024) throw new BoardError('invalid', '请求太大')
+    if (size > maxBytes) throw new BoardError('invalid', '请求太大')
     chunks.push(chunk)
   }
   if (!size) return {}
