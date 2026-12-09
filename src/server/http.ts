@@ -79,7 +79,7 @@ export function createApi(service: BoardService): (request: IncomingMessage, res
         reboot: body.reboot === true,
       }),
     }),
-    'POST /api/send': ({ body, caller }) => service.send(required(body.board, 'board'), who(caller, body), { die: body.die, text: String(body.text ?? ''), newline: body.newline, wait: body.wait, timeoutMs: body.timeoutMs }),
+    'POST /api/send': ({ body, caller }) => service.send(required(body.board, 'board'), who(caller, body), { die: body.die, text: String(body.text ?? ''), newline: body.newline, wait: body.wait, timeoutMs: body.timeoutMs, interactive: body.interactive === true }),
     'POST /api/stage': async ({ body, caller }) => ({ output: await service.stage(required(body.board, 'board'), who(caller, body), { die: body.die, firmware: required(body.firmware, 'firmware') }) }),
     'POST /api/boot': async ({ body, caller }) => {
       if (!Array.isArray(body.files) || body.files.some((file: unknown) => typeof file !== 'string')) throw new BoardError('invalid', 'files 要是文件路径数组')
@@ -162,7 +162,7 @@ export function createApi(service: BoardService): (request: IncomingMessage, res
     const modProxyMatch = url.pathname.match(/^\/api\/modules\/([^/]+)\/proxy(\/.*)?$/)
     if (modProxyMatch) {
       const modId = decodeURIComponent(modProxyMatch[1]!)
-      const bridge = service.modulesManager.getBridge(modId)
+      const bridge = service.modulesManager.getProxyBridge(modId)
       if (!bridge) return void send(response, 503, { error: `模块 ${modId} 未就绪或未启用` })
       const targetPath = `${modProxyMatch[2] || '/'}${url.search}`
       return void bridge.proxyHttp(request, response, targetPath, caller.holder)
@@ -225,17 +225,19 @@ function streamEvents(service: BoardService, response: ServerResponse) {
   write('hello', { ok: true })
 }
 
-/** Read-only console stream. Input always goes through /api/send under a lease. */
-async function streamConsole(service: BoardService, query: URLSearchParams, request: IncomingMessage, response: ServerResponse) {
+/** Read-only console stream. Input always goes through /api/send under a lease. Pass raw=1 to preserve ANSI codes. */
+async function streamConsole(service: BoardService, query: URLSearchParams, _request: IncomingMessage, response: ServerResponse) {
   let session
   try { session = await service.openConsole(query.get('board') ?? '', query.get('die') ?? undefined) }
   catch (error) { return send(response, error instanceof BoardError ? STATUS[error.code] : 502, { error: (error as Error).message }) }
+  const raw = query.get('raw') === '1' || query.get('raw') === 'true'
+  const format = (text: string) => (raw ? text : stripAnsi(text))
   const write = sse(response)
-  write('history', session.history.slice(-500).map(stripAnsi))
+  write('history', session.history.slice(-500).map(format))
   const decoder = new TextDecoder()
-  session.onOutput(data => write('output', stripAnsi(decoder.decode(data, { stream: true }))))
+  session.onOutput(data => write('output', format(decoder.decode(data, { stream: true }))))
   session.onClose(reason => { write('closed', reason); response.end() })
-  request.on('close', () => session.close())
+  response.on('close', () => session.close())
 }
 
 function serveStatic(uiDir: string, pathname: string, response: ServerResponse) {

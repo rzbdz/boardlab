@@ -125,7 +125,13 @@ export function InstalledGrid({
                   disabled={busy}
                   label={mod.enabled ? `停用 ${m.name}` : `启用 ${m.name}`}
                   onChange={next => {
-                    void run(next ? `已启用 ${m.name}` : `已停用 ${m.name}`, async () => {
+                    const replaced = next && m.category === 'console'
+                      ? modules.find(other => other.enabled && other.manifest.category === 'console' && other.manifest.id !== m.id)
+                      : null
+                    const msg = next
+                      ? (replaced ? `已启用 ${m.name}（已自动停用 ${replaced.manifest.name}）` : `已启用 ${m.name}`)
+                      : `已停用 ${m.name}`
+                    void run(msg, async () => {
                       await api.toggleModule(m.id, next)
                       await onReload()
                     })

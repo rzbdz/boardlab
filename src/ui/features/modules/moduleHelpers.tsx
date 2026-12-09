@@ -7,11 +7,13 @@ import {
   IconModules,
   IconRadar,
   IconSliders,
+  IconTerminal,
   IconZap,
 } from '../../components/index.ts'
 
 const CATEGORY_LABELS: Record<string, string> = {
   all: '全部',
+  console: '控制台',
   control: '控制',
   power: '电源控制',
   firmware: '固件',
@@ -25,9 +27,16 @@ export function moduleCategoryLabel(category: string): string {
   return CATEGORY_LABELS[category] ?? category
 }
 
+export function findActiveConsoleModule(modules: ModuleInfo[]): ModuleInfo | null {
+  return modules.find(
+    m => m.enabled && m.manifest.category === 'console' && Boolean(m.manifest.ui?.consoleView?.entry),
+  ) ?? null
+}
+
 export function moduleIcon(category: string, id?: string): ReactNode {
   if (id === 'tools-scan') return <IconRadar size={18} />
   switch (category) {
+    case 'console': return <IconTerminal size={18} />
     case 'control':
     case 'power': return <IconZap size={18} />
     case 'firmware': return <IconCpu size={18} />

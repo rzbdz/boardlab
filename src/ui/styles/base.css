@@ -312,6 +312,16 @@ code, pre, time, .mono {
   padding: var(--space-8) var(--space-8) var(--space-16);
 }
 
+.main.main-full {
+  max-width: none;
+  margin: 0;
+  padding: var(--space-4);
+  height: calc(100vh - var(--topbar-h));
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
 .page-header {
   display: flex;
   align-items: flex-end;
@@ -397,15 +407,41 @@ code, pre, time, .mono {
     padding: var(--space-5) var(--space-4) var(--space-12);
   }
 
+  .main.main-full {
+    padding: var(--space-3);
+  }
+
   .page-title {
     font-size: var(--text-lg);
   }
 }
 
+.module-tab-full {
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  background: var(--canvas);
+}
+
 .module-tab-frame {
   width: 100%;
-  min-height: calc(100vh - 180px);
+  height: calc(100vh - 172px);
+  min-height: 520px;
   border: 0;
   background: transparent;
   display: block;
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+
+.module-tab-frame.is-full {
+  flex: 1 1 auto;
+  height: 100%;
+  min-height: 0;
+}
+
+.module-tab-frame.is-ready {
+  opacity: 1;
 }

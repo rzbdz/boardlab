@@ -1,8 +1,8 @@
 /** Builds an offline local module registry and fake installable .tar.gz packages inside the preview temp dir. */
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import type { ModuleManifest, RegistryDocument, RegistryModuleEntry, RegistryModuleVersion } from '../src/shared/types.ts'
 
@@ -107,6 +107,20 @@ export function createPreviewHub(stateDir: string, benchSockPath: string): Previ
   const workDir = join(hubDir, 'work')
   mkdirSync(pkgDir, { recursive: true })
   mkdirSync(workDir, { recursive: true })
+
+  const hubConsoleUiDir = resolve('..', 'boardlab-hub', 'console', 'serial-mux', 'ui')
+  const readConsoleUiFile = (name: string, fallback: string) => {
+    const file = join(hubConsoleUiDir, name)
+    return existsSync(file) ? readFileSync(file, 'utf8') : fallback
+  }
+  const consoleUiFiles = {
+    'ui/index.html': readConsoleUiFile('index.html', '<!doctype html><html><body><pre>Console Preview</pre></body></html>'),
+    'ui/style.css': readConsoleUiFile('style.css', 'html,body{margin:0;height:100%}'),
+    'ui/terminal.js': readConsoleUiFile('terminal.js', ''),
+    'ui/app.js': readConsoleUiFile('app.js', ''),
+    'ui/workbench.html': readConsoleUiFile('workbench.html', '<!doctype html><html><body><pre>Console Workbench</pre></body></html>'),
+    'ui/workbench.js': readConsoleUiFile('workbench.js', ''),
+  }
 
   const specs: FakePackageSpec[] = [
     {
@@ -277,6 +291,61 @@ export function createPreviewHub(stateDir: string, benchSockPath: string): Previ
       author: 'SpacemiT Lab',
       description: '将远端机房的 BMC 设备接入本地列表，支持串口查看与内存启动。',
       script: dummyModuleScript('远程机房 BMC 桥接'),
+    },
+    {
+      manifest: {
+        id: 'console-serial-mux',
+        name: 'Serial-Mux 控制台',
+        category: 'console',
+        version: '0.1.0',
+        description: '官方串口控制台工作台，支持多芯片切换、清屏与锁控输入。',
+        entry: 'node index.mjs',
+        contracts: ['lab.console@1'],
+        ui: {
+          title: '控制台设置',
+          editMode: true,
+          navTabs: [
+            {
+              key: 'console-serial-mux',
+              label: '控制台',
+              icon: 'terminal',
+              order: 20,
+              when: 'always',
+              entry: 'ui/workbench.html',
+              layout: 'full',
+            },
+          ],
+          consoleView: { label: '控制台', entry: 'ui/index.html' },
+          fields: [
+            { key: 'serialMuxBin', label: 'serial-mux 路径', type: 'string', placeholder: '留空则自动探测（系统优先）', optional: true },
+            { key: 'serialMuxHome', label: '运行目录', type: 'string', placeholder: '~/.serial-mux', optional: true },
+          ],
+          actions: [{ id: 'env-status', label: '检查环境' }],
+        },
+      },
+      author: 'BoardLab Team',
+      description: '官方串口控制台工作台，支持多芯片切换、清屏与锁控输入。',
+      extraFiles: consoleUiFiles,
+      script: dummyModuleScript('Serial-Mux 控制台'),
+    },
+    {
+      manifest: {
+        id: 'console-alt-demo',
+        name: '第三方终端示例',
+        category: 'console',
+        version: '0.1.0',
+        description: '示例第三方控制台模块，用于演示控制台分类单活互斥切换。',
+        entry: 'node index.mjs',
+        contracts: ['lab.console@1'],
+        ui: {
+          title: '终端设置',
+          consoleView: { label: '扩展终端', entry: 'ui/index.html' },
+        },
+      },
+      author: 'Community',
+      description: '示例第三方控制台模块，用于演示控制台分类单活互斥切换。',
+      extraFiles: consoleUiFiles,
+      script: dummyModuleScript('第三方终端示例'),
     },
   ]
 

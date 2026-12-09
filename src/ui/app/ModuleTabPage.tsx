@@ -1,11 +1,12 @@
 /** Seamless host frame for module-contributed custom sidebar tabs (served from /api/modules/:id/ui/*). */
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 export function ModuleTabPage({
   moduleId,
   entry,
   label,
   subtitle,
+  layout = 'default',
   theme,
   onToast,
   onRefresh,
@@ -14,13 +15,17 @@ export function ModuleTabPage({
   entry: string
   label: string
   subtitle?: string
+  layout?: 'default' | 'full'
   theme: 'light' | 'dark'
   onToast: (text: string, error?: boolean) => void
   onRefresh: () => Promise<void>
 }) {
   const frameRef = useRef<HTMLIFrameElement>(null)
+  const initialThemeRef = useRef(theme)
   const relEntry = entry.replace(/^\/+/, '').replace(/^ui\//, '') || 'index.html'
-  const src = `/api/modules/${encodeURIComponent(moduleId)}/ui/${relEntry}?theme=${theme}`
+  const src = `/api/modules/${encodeURIComponent(moduleId)}/ui/${relEntry}?theme=${initialThemeRef.current}`
+  const [loadedSrc, setLoadedSrc] = useState('')
+  const ready = loadedSrc === src
 
   useEffect(() => {
     frameRef.current?.contentWindow?.postMessage({ type: 'boardlab:theme', theme }, window.location.origin)
@@ -41,6 +46,23 @@ export function ModuleTabPage({
     return () => window.removeEventListener('message', onMessage)
   }, [onToast, onRefresh])
 
+  if (layout === 'full') {
+    return (
+      <div className="module-tab-full">
+        <iframe
+          ref={frameRef}
+          className={`module-tab-frame is-full ${ready ? 'is-ready' : ''}`.trim()}
+          src={src}
+          title={label}
+          onLoad={() => {
+            setLoadedSrc(src)
+            frameRef.current?.contentWindow?.postMessage({ type: 'boardlab:theme', theme }, window.location.origin)
+          }}
+        />
+      </div>
+    )
+  }
+
   return (
     <div>
       <div className="page-header">
@@ -51,10 +73,11 @@ export function ModuleTabPage({
       </div>
       <iframe
         ref={frameRef}
-        className="module-tab-frame"
+        className={`module-tab-frame ${ready ? 'is-ready' : ''}`.trim()}
         src={src}
         title={label}
         onLoad={() => {
+          setLoadedSrc(src)
           frameRef.current?.contentWindow?.postMessage({ type: 'boardlab:theme', theme }, window.location.origin)
         }}
       />

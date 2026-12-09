@@ -1,10 +1,10 @@
-/** Right inset Sheet for a board: 概览 / 控制台 / 连接. */
+/** Right inset Sheet for a board: 概览 / 控制台（按控制台模块显隐） / 连接. */
+import { useEffect } from 'react'
 import type { Board } from '../../../shared/types.ts'
 import { api } from '../../api.ts'
 import { useShell } from '../../app/context.ts'
 import {
   Button,
-  Console,
   KvList,
   Sheet,
   displayHolder,
@@ -12,9 +12,11 @@ import {
   shortLink,
   type KvItem,
 } from '../../components/index.ts'
+import { findActiveConsoleModule } from '../modules/moduleHelpers.tsx'
 import { buildBoardMenu } from './boardMenu.ts'
 import type { BoardPrompt } from './BoardPromptDialog.tsx'
 import { BOARD_MODE_LABEL, boardControlLabel, getBoardRowMeta } from './boardState.ts'
+import { ModuleConsoleFrame } from './ModuleConsoleFrame.tsx'
 
 export type BoardSheetTab = 'overview' | 'console' | 'conn'
 
@@ -24,16 +26,22 @@ export function BoardSheet({
   onTabChange,
   onClose,
   onPrompt,
-  onFlash,
 }: {
   board: Board
   tab: BoardSheetTab
   onTabChange: (tab: BoardSheetTab) => void
   onClose: () => void
   onPrompt: (prompt: BoardPrompt) => void
-  onFlash: (board: Board) => void
 }) {
-  const { state, you, busy, run, toast, confirm } = useShell()
+  const { state, modules, you, busy, run, toast, confirm, refresh } = useShell()
+  const activeConsole = findActiveConsoleModule(modules)
+  const consoleLabel = activeConsole?.manifest.ui?.consoleView?.label || '控制台'
+  const effectiveTab: BoardSheetTab = tab === 'console' && !activeConsole ? 'overview' : tab
+
+  useEffect(() => {
+    if (tab === 'console' && !activeConsole) onTabChange('overview')
+  }, [tab, activeConsole, onTabChange])
+
   const meta = getBoardRowMeta(board, state.slots, you)
   const nextWaiter = board.waiters[0]
   const nextLabel = nextWaiter ? displayHolder(nextWaiter.holder, you).label : null
@@ -46,7 +54,7 @@ export function BoardSheet({
     run,
     confirm,
     onPrompt,
-    onFlash,
+    hasConsole: Boolean(activeConsole),
     excludePrimary: true,
   })
 
@@ -114,15 +122,15 @@ export function BoardSheet({
       menuItems={menuItems}
       tabs={[
         { key: 'overview', label: '概览' },
-        { key: 'console', label: '控制台' },
+        ...(activeConsole ? [{ key: 'console' as const, label: consoleLabel }] : []),
         { key: 'conn', label: '连接' },
       ]}
-      activeTab={tab}
+      activeTab={effectiveTab}
       onTabChange={onTabChange}
-      consoleMode={tab === 'console'}
+      consoleMode={effectiveTab === 'console'}
       onClose={onClose}
     >
-      {tab === 'overview' && (
+      {effectiveTab === 'overview' && (
         <div className="stack-20">
           <KvList items={overviewItems} />
 
@@ -146,20 +154,13 @@ export function BoardSheet({
 
           <div className="sheet-actions">
             {meta.mine && (
-              <>
-                <Button
-                  variant="primary"
-                  disabled={busy || !meta.canControl}
-                  onClick={() => void run(nextLabel ? `已放锁，已交给 ${nextLabel}` : '已放锁', () => api.unlock(board.name))}
-                >
-                  {nextLabel ? `放锁给 ${nextLabel}` : '放锁'}
-                </Button>
-                {(meta.canFlash || meta.canBoot) && (
-                  <Button disabled={busy} onClick={() => onFlash(board)}>
-                    刷写 / 启动
-                  </Button>
-                )}
-              </>
+              <Button
+                variant="primary"
+                disabled={busy || !meta.canControl}
+                onClick={() => void run(nextLabel ? `已放锁，已交给 ${nextLabel}` : '已放锁', () => api.unlock(board.name))}
+              >
+                {nextLabel ? `放锁给 ${nextLabel}` : '放锁'}
+              </Button>
             )}
             {!board.lease && (
               <Button variant="primary" disabled={busy || !meta.canControl} onClick={() => onPrompt({ kind: 'lock', board })}>
@@ -175,18 +176,19 @@ export function BoardSheet({
         </div>
       )}
 
-      {tab === 'console' && (
-        <Console
-          key={board.name}
-          boardName={board.name}
-          dies={board.chips.map(c => ({ die: c.die, online: c.online }))}
+      {effectiveTab === 'console' && activeConsole?.manifest.ui?.consoleView?.entry && (
+        <ModuleConsoleFrame
+          moduleId={activeConsole.manifest.id}
+          entry={activeConsole.manifest.ui.consoleView.entry}
+          label={consoleLabel}
+          board={board}
           canSend={meta.mine && meta.canControl}
-          onSend={(die, text) => api.send(board.name, die, text)}
-          onError={message => toast(message, true)}
+          onToast={toast}
+          onRefresh={refresh}
         />
       )}
 
-      {tab === 'conn' && <KvList items={connItems} />}
+      {effectiveTab === 'conn' && <KvList items={connItems} />}
     </Sheet>
   )
 }

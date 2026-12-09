@@ -901,4 +901,233 @@ createInterface({ input: process.stdin }).on('line', (l) => {
       db.close()
     }
   })
+
+  it('enforces single-active mutual exclusion for console category, bridges console-serial-mux backend, and supports /api/console?raw=1', async () => {
+    const { BoardService } = await import('../src/server/service.ts')
+    const { serve } = await import('../src/server/http.ts')
+    const { createServer: createNetServer } = await import('node:net')
+    const { encodeMessage, FrameDecoder } = await import('../src/server/serial-mux.ts')
+
+    const root = mkdtempSync(join(tmpdir(), 'boardlab-console-mod-'))
+    const db = openDatabase(join(root, 'console.sqlite'))
+    const managedDir = join(root, 'modules')
+    const muxHome = join(root, '.serial-mux')
+    mkdirSync(join(muxHome, 'run'), { recursive: true })
+    mkdirSync(join(muxHome, 'sock'), { recursive: true })
+
+    // Create a fake serial-mux Unix socket daemon for board-k3
+    const alias = 'board-k3'
+    const muxSock = join(muxHome, 'sock', `${alias}.sock`)
+    const receivedInputs: string[] = []
+    const gateState: { latest: { token: string, note: string } | null } = { latest: null }
+    const fakeMux = createNetServer(socket => {
+      const decoder = new FrameDecoder()
+      socket.on('data', chunk => {
+        for (const msg of decoder.push(chunk)) {
+          if (msg.type === 'hello') {
+            socket.write(encodeMessage({ type: 'hello_ack', alias, device: '/dev/ttyUSB0', baud: 115200, transport: 'serial', capabilities: ['input-gate'] }))
+            socket.write(encodeMessage({ type: 'history', lines: ['\x1b[32mK3 Boot OK\x1b[0m'] }))
+          } else if (msg.type === 'input') {
+            receivedInputs.push(Buffer.from(String(msg.data), 'base64').toString('utf8'))
+          } else if (msg.type === 'gate_set') {
+            gateState.latest = { token: String(msg.token), note: String(msg.note) }
+            socket.write(encodeMessage({ type: 'gate_ack', enabled: true }))
+          } else if (msg.type === 'gate_clear') {
+            gateState.latest = null
+            socket.write(encodeMessage({ type: 'gate_ack', enabled: false }))
+          }
+        }
+      })
+    })
+    await new Promise<void>(resolveListen => fakeMux.listen(muxSock, resolveListen))
+    writeFileSync(join(muxHome, 'run', `${alias}.json`), JSON.stringify({
+      alias,
+      device: '/dev/ttyUSB0',
+      baud: 115200,
+      pid: process.pid,
+      socket: muxSock,
+    }))
+
+    // Create a second dummy third-party console module in temp dir
+    const altModDir = join(root, 'console-alt')
+    mkdirSync(join(altModDir, 'ui'), { recursive: true })
+    writeFileSync(join(altModDir, 'manifest.json'), JSON.stringify({
+      id: 'console-alt',
+      name: 'Alt Console',
+      category: 'console',
+      version: '0.1.0',
+      entry: 'node index.mjs',
+      contracts: ['lab.console@1'],
+      ui: { title: 'Alt Console', consoleView: { label: '扩展终端', entry: 'ui/index.html' } },
+    }))
+    writeFileSync(join(altModDir, 'index.mjs'), `import { createInterface } from 'node:readline'
+createInterface({ input: process.stdin }).on('line', l => {
+  if (!l.trim()) return
+  const m = JSON.parse(l)
+  if (m.id !== undefined) process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { ok: true } }) + '\\n')
+})
+`)
+    writeFileSync(join(altModDir, 'ui', 'index.html'), '<!doctype html><html><body>alt</body></html>')
+
+    const svc = new BoardService({
+      db,
+      modulesDir: null,
+      managedModulesDir: managedDir,
+      stateDir: root,
+      ha: { verify: async () => 'ok', call: async () => {}, discover: async () => ({ devices: [], slots: [], unassigned: [] }) },
+      mux: {
+        open: async () => { throw new Error('builtin mux should not be used when console-backend is active') },
+        gate: async () => {},
+        online: () => false,
+        stopAll: async () => [],
+        start: async (_a, a) => a,
+        stop: async () => {},
+      },
+      hardware: { usb: () => [], serialAdapters: () => [], fastboot: { run: async () => '' }, scripts: { run: async () => ({ code: 0, output: '', timedOut: false }) } },
+    })
+
+    const port = await new Promise<number>((resolvePort, reject) => {
+      const s = createNetServer()
+      s.once('error', reject)
+      s.listen(0, '127.0.0.1', () => {
+        const p = (s.address() as { port: number }).port
+        s.close(() => resolvePort(p))
+      })
+    })
+    const server = await serve(svc, { port, socketPath: join(root, 'console.sock'), uiDir: null })
+
+    try {
+      // 1. Install official console-serial-mux (enabled because no console module is active yet)
+      const muxMod = await svc.installModule('user:troy', {
+        localPath: '/home/troy/repo/boardlab/boardlab-hub/console/serial-mux',
+        mode: 'link',
+      })
+      expect(muxMod.enabled).toBe(true)
+      expect(muxMod.manifest.category).toBe('console')
+      expect(muxMod.manifest.ui?.consoleView?.entry).toBe('ui/index.html')
+
+      // Configure serialMuxHome to our fake mux home & disable autoInstall
+      svc.saveModuleConfig('user:troy', 'console-serial-mux', {
+        serialMuxHome: muxHome,
+        autoInstall: false,
+      })
+
+      // Dynamic UI actions: when managed venv binary exists -> shows "更新 serial-mux";
+      // when using configured/system binary -> hides update button completely!
+      const managedBinDir = join(root, 'module-data', 'console-serial-mux', 'serial-mux', '.venv', 'bin')
+      mkdirSync(managedBinDir, { recursive: true })
+      const fakeManagedBin = join(managedBinDir, 'serial-mux')
+      writeFileSync(fakeManagedBin, '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+      svc.saveModuleConfig('user:troy', 'console-serial-mux', {
+        serialMuxHome: muxHome,
+        autoInstall: false,
+        serialMuxBin: '',
+      })
+      const waitActions = async (pred: (actions: Array<{ id: string, label: string }>) => boolean) => {
+        const deadline = Date.now() + 3000
+        while (Date.now() < deadline) {
+          const actions = svc.module('console-serial-mux').actions ?? []
+          if (pred(actions)) return actions
+          await new Promise(r => setTimeout(r, 40))
+        }
+        throw new Error(`Timed out waiting for dynamic actions; got ${JSON.stringify(svc.module('console-serial-mux').actions)}`)
+      }
+      const managedActions = await waitActions(a => a.some(x => x.id === 'install-mux' && x.label === '更新 serial-mux'))
+      expect(managedActions.map(a => a.label)).toContain('更新 serial-mux')
+
+      // Switch to pre-installed external binary -> update button disappears
+      const fakeSystemBin = join(root, 'system-serial-mux')
+      writeFileSync(fakeSystemBin, '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+      svc.saveModuleConfig('user:troy', 'console-serial-mux', {
+        serialMuxHome: muxHome,
+        autoInstall: false,
+        serialMuxBin: fakeSystemBin,
+      })
+      const systemActions = await waitActions(a => !a.some(x => x.id === 'install-mux'))
+      expect(systemActions.map(a => a.id)).toEqual(['env-status'])
+
+      // Wait for ConsoleBackendBridge to receive online alias via SSE
+      const waitOnline = async (expected: boolean) => {
+        const deadline = Date.now() + 5000
+        while (Date.now() < deadline) {
+          const b = svc.boards().find(item => item.name === alias)
+          if (b && b.chips[0]?.online === expected) return
+          await new Promise(r => setTimeout(r, 60))
+        }
+        throw new Error(`Timed out waiting for online=${expected}`)
+      }
+
+      svc.addBoard('user:troy', {
+        name: alias,
+        chips: [{ die: 'die0', serialPath: '/dev/ttyUSB0', alias }],
+      })
+      await waitOnline(true)
+
+      // Lock board -> sets gate via ConsoleBackendBridge (syncGates runs asynchronously after lock)
+      const lockRes = await svc.lock(alias, 'user:troy', 'console bridge test')
+      const gateDeadline = Date.now() + 3000
+      while (!gateState.latest && Date.now() < gateDeadline) {
+        await new Promise(r => setTimeout(r, 25))
+      }
+      expect(gateState.latest).not.toBeNull()
+      expect(gateState.latest?.note).toContain('user:troy')
+      expect(gateState.latest?.token).toBeTruthy()
+
+      // Read SSE /api/console (stripped ANSI) vs /api/console?raw=1 (preserved ANSI)
+      const readHistoryEvent = async (queryStr: string): Promise<string[]> => {
+        const ctrl = new AbortController()
+        const res = await fetch(`http://127.0.0.1:${port}/api/console?${queryStr}`, { signal: ctrl.signal })
+        expect(res.status).toBe(200)
+        const reader = res.body!.getReader()
+        const dec = new TextDecoder()
+        let text = ''
+        while (true) {
+          const { value, done } = await reader.read()
+          if (done) break
+          text += dec.decode(value, { stream: true })
+          const m = text.match(/event: history\ndata: ([^\n]+)/)
+          if (m) {
+            ctrl.abort()
+            return JSON.parse(m[1]!) as string[]
+          }
+        }
+        throw new Error('no history event')
+      }
+
+      const stripped = await readHistoryEvent(`board=${alias}`)
+      expect(stripped).toEqual(['K3 Boot OK'])
+      const raw = await readHistoryEvent(`board=${alias}&raw=1`)
+      expect(raw).toEqual(['\x1b[32mK3 Boot OK\x1b[0m'])
+
+      // Send input through /api/send -> routed through ConsoleBackendBridge to fake serial-mux
+      await svc.send(alias, { holder: 'user:troy', token: lockRes.token }, { text: 'ls', newline: true, timeoutMs: 0 })
+      const inputDeadline = Date.now() + 3000
+      while (!receivedInputs.some(x => x.includes('ls')) && Date.now() < inputDeadline) {
+        await new Promise(r => setTimeout(r, 20))
+      }
+      expect(receivedInputs.some(x => x.includes('ls'))).toBe(true)
+
+      // 2. Installing a second console module does NOT preempt the active console (Scheme A)
+      const altMod = await svc.installModule('user:troy', { localPath: altModDir, mode: 'link' })
+      expect(altMod.enabled).toBe(false)
+      expect(svc.module('console-serial-mux').enabled).toBe(true)
+
+      // 3. Toggling the second console module ON automatically disables the first console module (Scheme A)
+      const switched = svc.toggleModule('user:troy', 'console-alt', true)
+      expect(switched.enabled).toBe(true)
+      expect(svc.module('console-serial-mux').enabled).toBe(false)
+
+      // 4. Disabling all console modules leaves no active console module and marks local mux offline
+      svc.toggleModule('user:troy', 'console-alt', false)
+      expect(svc.modulesManager.activeConsoleModule()).toBeNull()
+      expect(svc.boards().find(b => b.name === alias)?.chips[0]?.online).toBe(false)
+      await expect(svc.openConsole(alias)).rejects.toThrow(/控制台模块已禁用/)
+    } finally {
+      await server.close()
+      svc.modulesManager.stopAll()
+      await new Promise<void>(resolveClose => fakeMux.close(() => resolveClose()))
+      db.close()
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
 })

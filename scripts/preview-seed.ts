@@ -99,8 +99,8 @@ export async function seedPreview(options: {
   })
   await service.syncModuleSources(localUser, 'preview-local')
 
-  // Install the core modules through the service so slots, script slots and scan work, and history records installs.
-  for (const modId of ['control-home-assistant', 'control-custom-slots', 'tools-scan', 'firmware-default']) {
+  // Install the core modules through the service so slots, script slots, scan and console work, and history records installs.
+  for (const modId of ['console-serial-mux', 'control-home-assistant', 'control-custom-slots', 'tools-scan', 'firmware-default']) {
     advance(40_000)
     await service.installModule(localUser, { id: modId, sourceId: 'preview-local' })
   }

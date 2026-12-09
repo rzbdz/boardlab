@@ -101,7 +101,13 @@ export class Bench {
               const gate = this.gates.get(alias)
               if (gate && gate.token !== token) return
               this.sent.push({ alias, data: String(data) })
-              setTimeout(() => all.forEach(fn => fn(Buffer.from(`${data}root@board:~# `))), 5)
+              const str = String(data)
+              let echoed: string
+              if (str === '\x7f' || str === '\b') echoed = '\b \b'
+              else if (str === '\x03') echoed = '^C\r\nroot@board:~# '
+              else if (str.includes('\r') || str.includes('\n')) echoed = `${str.replace(/\r(?!\n)/g, '\r\n')}root@board:~# `
+              else echoed = str
+              setTimeout(() => all.forEach(fn => fn(Buffer.from(echoed))), 5)
             },
             onOutput: fn => { listeners.add(fn); all.add(fn); return () => all.delete(fn) },
             onClose: () => {},

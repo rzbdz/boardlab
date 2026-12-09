@@ -14,11 +14,11 @@ export function buildBoardMenu(options: {
   run: (label: string, fn: () => Promise<unknown>) => Promise<boolean>
   confirm: (opts: ConfirmOptions) => void
   onPrompt: (prompt: BoardPrompt) => void
-  onFlash?: (board: Board) => void
   onOpenSheet?: (tab: 'overview' | 'console') => void
+  hasConsole?: boolean
   excludePrimary?: boolean
 }): MenuItem[] {
-  const { board, slots, you, busy, run, confirm, onPrompt, onFlash, onOpenSheet, excludePrimary = false } = options
+  const { board, slots, you, busy, run, confirm, onPrompt, onOpenSheet, hasConsole = false, excludePrimary = false } = options
   const meta = getBoardRowMeta(board, slots, you)
   const nextWaiter = board.waiters[0]
   const nextLabel = nextWaiter ? displayHolder(nextWaiter.holder, you).label : null
@@ -26,12 +26,14 @@ export function buildBoardMenu(options: {
   const items: MenuItem[] = []
   if (onOpenSheet) {
     items.push({ label: '查看详情', onSelect: () => onOpenSheet('overview') })
-    items.push({
-      label: '打开控制台',
-      disabled: !meta.canConsole,
-      title: meta.canConsole ? undefined : (board.remote && !board.remote.permissions.consoleRead ? '该 Token 未授予串口权限' : '没有在线的串口'),
-      onSelect: () => onOpenSheet('console'),
-    })
+    if (hasConsole) {
+      items.push({
+        label: '打开控制台',
+        disabled: !meta.canConsole,
+        title: meta.canConsole ? undefined : (board.remote && !board.remote.permissions.consoleRead ? '该 Token 未授予串口权限' : '没有在线的串口'),
+        onSelect: () => onOpenSheet('console'),
+      })
+    }
   }
 
   const pushSeparator = () => {
@@ -66,14 +68,7 @@ export function buildBoardMenu(options: {
         }),
       })
     }
-    if (onFlash && (meta.canFlash || meta.canBoot)) {
-      items.push({
-        label: '刷写 / 启动',
-        disabled: busy,
-        onSelect: () => onFlash(board),
-      })
-    }
-    if (!excludePrimary) {
+    if (!excludePrimary && hasConsole) {
       pushSeparator()
       items.push({
         label: nextLabel ? `放锁给 ${nextLabel}` : '放锁',

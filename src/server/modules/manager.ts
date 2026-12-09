@@ -18,10 +18,14 @@ import type {
   ModuleSource,
   ModuleUiFileState,
 } from '../../shared/types.ts'
+import { ConsoleBackendBridge } from './console-bridge.ts'
 import { ExternalBoardBridge } from './external-bridge.ts'
 import { ModuleMarketplace, validateManifest } from './marketplace.ts'
 import { ProcessProvider } from './process-provider.ts'
-import type { ModuleInfo, ModuleManifest } from './types.ts'
+import type { ModuleInfo, ModuleManifest, ModuleUiAction } from './types.ts'
+
+/** Categories where at most one module may be enabled at any time. */
+const EXCLUSIVE_CATEGORIES = new Set(['console'])
 
 const LEGACY_MODULE_ID_MAP: Record<string, string> = {
   'power-home-assistant': 'control-home-assistant',
@@ -64,6 +68,8 @@ export interface ModuleManagerOptions {
 export class ModuleManager {
   private readonly modules = new Map<string, ManagedModuleRecord>()
   private readonly bridges = new Map<string, ExternalBoardBridge>()
+  private readonly consoleBridges = new Map<string, ConsoleBackendBridge>()
+  private readonly dynamicActions = new Map<string, ModuleUiAction[]>()
   private readonly enabledSet = new Set<string>()
   private readonly shaCache = new Map<string, { mtimeMs: number, size: number, sha256: string }>()
   private readonly managedRoot: string | null
@@ -130,28 +136,110 @@ export class ModuleManager {
     if (!this.enabledSet.has(id)) return
     if (method === '$/ipcReady' && typeof params.ipcSocket === 'string' && params.ipcSocket) {
       this.attachBridge(id, params.ipcSocket)
+    } else if (method === '$/uiActions' && Array.isArray(params.actions)) {
+      const actions = params.actions
+        .filter((a): a is Record<string, unknown> => Boolean(a && typeof a === 'object'))
+        .filter(a => typeof a.id === 'string' && a.id && typeof a.label === 'string' && a.label)
+        .map(a => ({
+          id: String(a.id),
+          label: String(a.label),
+          ...(typeof a.description === 'string' ? { description: a.description } : {}),
+          ...(a.danger === true ? { danger: true } : {}),
+        }))
+      this.dynamicActions.set(id, actions)
+      this.onExternalEvent?.({ type: 'changed', board: null })
     }
   }
 
   private attachBridge(id: string, ipcSocket: string): void {
-    const existing = this.bridges.get(id)
-    if (existing && existing.socketPath === ipcSocket) return
-    existing?.stop()
-    const bridge = new ExternalBoardBridge(id, ipcSocket, event => this.onExternalEvent?.(event))
-    this.bridges.set(id, bridge)
-    bridge.start()
+    const rec = this.modules.get(id)
+    const caps = rec?.manifest.capabilities ?? []
+    if (caps.includes('console-backend')) {
+      const existingConsole = this.consoleBridges.get(id)
+      if (!existingConsole || existingConsole.socketPath !== ipcSocket) {
+        existingConsole?.stop()
+        const bridge = new ConsoleBackendBridge(id, ipcSocket, event => this.onExternalEvent?.(event))
+        this.consoleBridges.set(id, bridge)
+        bridge.start()
+      }
+    }
+    if (caps.includes('external-boards') || !caps.includes('console-backend')) {
+      const existing = this.bridges.get(id)
+      if (!existing || existing.socketPath !== ipcSocket) {
+        existing?.stop()
+        const bridge = new ExternalBoardBridge(id, ipcSocket, event => this.onExternalEvent?.(event))
+        this.bridges.set(id, bridge)
+        bridge.start()
+      }
+    }
   }
 
   private detachBridge(id: string): void {
+    this.dynamicActions.delete(id)
     const bridge = this.bridges.get(id)
-    if (!bridge) return
-    this.bridges.delete(id)
-    bridge.stop()
+    if (bridge) {
+      this.bridges.delete(id)
+      bridge.stop()
+    }
+    const consoleBridge = this.consoleBridges.get(id)
+    if (consoleBridge) {
+      this.consoleBridges.delete(id)
+      consoleBridge.stop()
+    }
   }
 
   getBridge(id: string): ExternalBoardBridge | null {
     if (!this.enabledSet.has(id)) return null
     return this.bridges.get(id) ?? null
+  }
+
+  getProxyBridge(id: string): { proxyHttp: ExternalBoardBridge['proxyHttp'] } | null {
+    if (!this.enabledSet.has(id)) return null
+    return this.bridges.get(id) ?? this.consoleBridges.get(id) ?? null
+  }
+
+  activeConsoleModule(): ModuleInfo | null {
+    for (const [id, rec] of this.modules.entries()) {
+      if (this.enabledSet.has(id) && rec.manifest.category === 'console') {
+        return this.toInfo(id, rec)
+      }
+    }
+    return null
+  }
+
+  activeConsoleBackend(): ConsoleBackendBridge | null {
+    for (const [id, rec] of this.modules.entries()) {
+      if (this.enabledSet.has(id) && rec.manifest.category === 'console') {
+        return this.consoleBridges.get(id) ?? null
+      }
+    }
+    return null
+  }
+
+  private hasOtherEnabledInExclusiveCategory(category: string, excludeId: string): boolean {
+    if (!EXCLUSIVE_CATEGORIES.has(category)) return false
+    for (const [id, rec] of this.modules.entries()) {
+      if (id !== excludeId && this.enabledSet.has(id) && rec.manifest.category === category) {
+        return true
+      }
+    }
+    return false
+  }
+
+  private disableOtherModulesInCategory(category: string, keepId: string): string[] {
+    if (!EXCLUSIVE_CATEGORIES.has(category)) return []
+    const disabled: string[] = []
+    for (const [id, rec] of this.modules.entries()) {
+      if (id === keepId || rec.manifest.category !== category || !this.enabledSet.has(id)) continue
+      this.enabledSet.delete(id)
+      this.db.prepare('UPDATE modules SET enabled=0 WHERE id=?').run(id)
+      this.detachBridge(id)
+      if (rec.provider) {
+        rec.provider.stop()
+      }
+      disabled.push(id)
+    }
+    return disabled
   }
 
   getModuleDir(id: string): string | null {
@@ -349,7 +437,8 @@ export class ModuleManager {
       const manifest = validateManifest(JSON.parse(raw), dir)
 
       const dbRow = this.db.prepare('SELECT * FROM modules WHERE id=?').get(manifest.id) as DbModuleRow | undefined
-      const isEnabled = dbRow !== undefined ? dbRow.enabled === 1 : true
+      const rawEnabled = dbRow !== undefined ? dbRow.enabled === 1 : true
+      const isEnabled = rawEnabled && !this.hasOtherEnabledInExclusiveCategory(manifest.category, manifest.id)
       const isSymlink = (() => { try { return lstatSync(dir).isSymbolicLink() } catch { return false } })()
       const defaultKind: ManagedModuleRecord['installKind'] = isSymlink ? 'local-link' : (this.installedDir ? 'registry' : 'legacy')
       const installKind = (dbRow?.install_kind as ManagedModuleRecord['installKind']) || defaultKind
@@ -358,12 +447,13 @@ export class ModuleManager {
       if (dbRow === undefined) {
         this.db.prepare(`
           INSERT INTO modules(id, enabled, config, source_id, install_kind, install_path, installed_version)
-          VALUES(?, 1, '{}', NULL, ?, ?, ?)
-        `).run(manifest.id, installKind, installPath, manifest.version)
-        this.enabledSet.add(manifest.id)
-      } else if (isEnabled) {
-        this.enabledSet.add(manifest.id)
+          VALUES(?, ?, '{}', NULL, ?, ?, ?)
+        `).run(manifest.id, isEnabled ? 1 : 0, installKind, installPath, manifest.version)
+      } else if (rawEnabled && !isEnabled) {
+        this.db.prepare('UPDATE modules SET enabled=0 WHERE id=?').run(manifest.id)
       }
+      if (isEnabled) this.enabledSet.add(manifest.id)
+      else this.enabledSet.delete(manifest.id)
 
       let provider: ProcessProvider | null = null
       if (isEnabled) {
@@ -532,6 +622,7 @@ export class ModuleManager {
       installedVersion: item.installedVersion ?? item.manifest.version,
       sha256: item.sha256,
       ...(files.length ? { files } : {}),
+      ...(this.dynamicActions.has(id) ? { actions: this.dynamicActions.get(id) } : {}),
     }
   }
 
@@ -577,6 +668,7 @@ export class ModuleManager {
     if (target === current) return target
 
     if (target) {
+      this.disableOtherModulesInCategory(item.manifest.category, id)
       this.enabledSet.add(id)
       this.db.prepare('UPDATE modules SET enabled=1 WHERE id=?').run(id)
       item.provider?.stop()
@@ -684,18 +776,20 @@ export class ModuleManager {
       })
 
       const prevConfig = this.getConfig(staged.manifest.id)
+      const shouldEnable = !this.hasOtherEnabledInExclusiveCategory(staged.manifest.category, staged.manifest.id)
       this.db.prepare(`
         INSERT INTO modules(id, enabled, config, source_id, install_kind, install_path, installed_version, sha256)
-        VALUES(?, 1, ?, ?, 'registry', ?, ?, ?)
+        VALUES(?, ?, ?, ?, 'registry', ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
-          enabled=1,
+          enabled=excluded.enabled,
           source_id=excluded.source_id,
           install_kind=excluded.install_kind,
           install_path=excluded.install_path,
           installed_version=excluded.installed_version,
           sha256=excluded.sha256
-      `).run(staged.manifest.id, JSON.stringify(prevConfig), staged.source.id, dest, staged.version, staged.sha256)
-      this.enabledSet.add(staged.manifest.id)
+      `).run(staged.manifest.id, shouldEnable ? 1 : 0, JSON.stringify(prevConfig), staged.source.id, dest, staged.version, staged.sha256)
+      if (shouldEnable) this.enabledSet.add(staged.manifest.id)
+      else this.enabledSet.delete(staged.manifest.id)
       const rec = this.loadModuleDir(dest)
       if (!rec) throw new Error(`安装后加载模块 ${staged.manifest.id} 失败`)
       return this.toInfo(staged.manifest.id, rec)
@@ -718,18 +812,20 @@ export class ModuleManager {
         symlinkSync(absPath, target, 'dir')
       })
       const prevConfig = this.getConfig(manifest.id)
+      const shouldEnable = !this.hasOtherEnabledInExclusiveCategory(manifest.category, manifest.id)
       this.db.prepare(`
         INSERT INTO modules(id, enabled, config, source_id, install_kind, install_path, installed_version, sha256)
-        VALUES(?, 1, ?, NULL, 'local-link', ?, ?, NULL)
+        VALUES(?, ?, ?, NULL, 'local-link', ?, ?, NULL)
         ON CONFLICT(id) DO UPDATE SET
-          enabled=1,
+          enabled=excluded.enabled,
           source_id=NULL,
           install_kind='local-link',
           install_path=excluded.install_path,
           installed_version=excluded.installed_version,
           sha256=NULL
-      `).run(manifest.id, JSON.stringify(prevConfig), absPath, manifest.version)
-      this.enabledSet.add(manifest.id)
+      `).run(manifest.id, shouldEnable ? 1 : 0, JSON.stringify(prevConfig), absPath, manifest.version)
+      if (shouldEnable) this.enabledSet.add(manifest.id)
+      else this.enabledSet.delete(manifest.id)
       const rec = this.loadModuleDir(dest)
       if (!rec) throw new Error(`挂载本地模块 ${manifest.id} 失败`)
       return this.toInfo(manifest.id, rec)
@@ -748,18 +844,20 @@ export class ModuleManager {
         }, null, 2) + '\n')
       })
       const prevConfig = this.getConfig(staged.manifest.id)
+      const shouldEnable = !this.hasOtherEnabledInExclusiveCategory(staged.manifest.category, staged.manifest.id)
       this.db.prepare(`
         INSERT INTO modules(id, enabled, config, source_id, install_kind, install_path, installed_version, sha256)
-        VALUES(?, 1, ?, NULL, 'local-copy', ?, ?, ?)
+        VALUES(?, ?, ?, NULL, 'local-copy', ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
-          enabled=1,
+          enabled=excluded.enabled,
           source_id=NULL,
           install_kind='local-copy',
           install_path=excluded.install_path,
           installed_version=excluded.installed_version,
           sha256=excluded.sha256
-      `).run(staged.manifest.id, JSON.stringify(prevConfig), dest, staged.manifest.version, staged.sha256)
-      this.enabledSet.add(staged.manifest.id)
+      `).run(staged.manifest.id, shouldEnable ? 1 : 0, JSON.stringify(prevConfig), dest, staged.manifest.version, staged.sha256)
+      if (shouldEnable) this.enabledSet.add(staged.manifest.id)
+      else this.enabledSet.delete(staged.manifest.id)
       const rec = this.loadModuleDir(dest)
       if (!rec) throw new Error(`导入本地模块 ${staged.manifest.id} 失败`)
       return this.toInfo(staged.manifest.id, rec)
@@ -800,7 +898,7 @@ export class ModuleManager {
   }
 
   stopAll(): void {
-    for (const id of [...this.bridges.keys()]) {
+    for (const id of [...new Set([...this.bridges.keys(), ...this.consoleBridges.keys()])]) {
       this.detachBridge(id)
     }
     for (const item of this.modules.values()) {
