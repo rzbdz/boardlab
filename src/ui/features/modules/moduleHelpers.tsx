@@ -10,12 +10,29 @@ import {
   IconZap,
 } from '../../components/index.ts'
 
+const CATEGORY_LABELS: Record<string, string> = {
+  all: '全部',
+  control: '控制',
+  power: '电源控制',
+  firmware: '固件',
+  tools: '工具',
+  remote: '远程互联',
+  lab: '实验室',
+  notify: '通知',
+}
+
+export function moduleCategoryLabel(category: string): string {
+  return CATEGORY_LABELS[category] ?? category
+}
+
 export function moduleIcon(category: string, id?: string): ReactNode {
   if (id === 'tools-scan') return <IconRadar size={18} />
   switch (category) {
+    case 'control':
     case 'power': return <IconZap size={18} />
     case 'firmware': return <IconCpu size={18} />
     case 'tools': return <IconSliders size={18} />
+    case 'remote':
     case 'lab':
     case 'notify': return <IconGlobe size={18} />
     default: return <IconModules size={18} />

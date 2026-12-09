@@ -802,4 +802,103 @@ createInterface({ input: process.stdin }).on('line', (l) => {
       db.close()
     }
   })
+
+  it('persists module auto-sync settings, validates integer minutes, and runs scheduled sync', async () => {
+    const { BoardService } = await import('../src/server/service.ts')
+    const { serve } = await import('../src/server/http.ts')
+    const db = openDatabase(join(tempDir, 'auto-sync.sqlite'))
+    const managedDir = join(tempDir, 'auto-sync-modules')
+    const hubReg = join(tempDir, 'auto-sync-registry.json')
+    writeFileSync(hubReg, JSON.stringify({
+      version: 1,
+      name: 'Test Hub',
+      generatedAt: new Date().toISOString(),
+      modules: [],
+    }))
+
+    const svc = new BoardService({
+      db,
+      modulesDir: null,
+      managedModulesDir: managedDir,
+      ha: { verify: async () => 'ok', call: async () => {}, discover: async () => ({ devices: [], slots: [], unassigned: [] }) },
+      mux: { open: async () => { throw new Error('unused') }, gate: async () => {}, online: () => false, stopAll: async () => [], start: async (_a, alias) => alias, stop: async () => {} },
+      hardware: { usb: () => [], serialAdapters: () => [], fastboot: { run: async () => '' }, scripts: { run: async () => ({ code: 0, output: '', timedOut: false }) } },
+    })
+
+    // Disable default remote official source and add a local file:// registry source
+    db.prepare("UPDATE module_sources SET enabled=0 WHERE id='official'").run()
+    svc.saveModuleSource('user:troy', { id: 'local-test', name: 'Local Test', url: `file://${hubReg}`, enabled: true })
+
+    const sock = join(tempDir, 'auto-sync.sock')
+    const { createServer: createNetServer } = await import('node:net')
+    const port = await new Promise<number>((resolvePort, reject) => {
+      const s = createNetServer()
+      s.once('error', reject)
+      s.listen(0, '127.0.0.1', () => {
+        const p = (s.address() as { port: number }).port
+        s.close(() => resolvePort(p))
+      })
+    })
+    const server = await serve(svc, { port, socketPath: sock, uiDir: null })
+
+    try {
+      // Defaults: enabled=true, intervalMinutes=10
+      expect(svc.state('user:troy').moduleSync).toEqual({
+        enabled: true,
+        intervalMinutes: 10,
+        lastAutoSyncAt: null,
+        lastAutoSyncOk: null,
+        lastAutoSyncMessage: null,
+      })
+
+      const getRes = await fetch(`http://127.0.0.1:${port}/api/settings/module-sync`)
+      expect(getRes.status).toBe(200)
+      expect(await getRes.json()).toMatchObject({ enabled: true, intervalMinutes: 10 })
+
+      // Rejects invalid minutes (float, 0, negative)
+      for (const bad of [0, -3, 2.5, '10']) {
+        const res = await fetch(`http://127.0.0.1:${port}/api/settings/module-sync`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ enabled: true, intervalMinutes: bad }),
+        })
+        expect(res.status).toBe(400)
+      }
+
+      // Updates interval to 15 minutes
+      const updateRes = await fetch(`http://127.0.0.1:${port}/api/settings/module-sync`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: true, intervalMinutes: 15 }),
+      })
+      expect(updateRes.status).toBe(200)
+      expect(await updateRes.json()).toMatchObject({ enabled: true, intervalMinutes: 15 })
+
+      // Auto-sync executes when enabled and records last status
+      svc.startModuleAutoSync()
+      await svc.runAutoModuleSync()
+      const afterSync = svc.moduleSyncSettings()
+      expect(afterSync.lastAutoSyncAt).toBeTruthy()
+      expect(afterSync.lastAutoSyncOk).toBe(true)
+      expect(afterSync.lastAutoSyncMessage).toContain('1/1')
+
+      // Disabling auto-sync keeps stored intervalMinutes and skips execution
+      const offRes = await fetch(`http://127.0.0.1:${port}/api/settings/module-sync`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled: false }),
+      })
+      expect(offRes.status).toBe(200)
+      expect(await offRes.json()).toMatchObject({ enabled: false, intervalMinutes: 15 })
+
+      const prevAt = svc.moduleSyncSettings().lastAutoSyncAt
+      await svc.runAutoModuleSync()
+      expect(svc.moduleSyncSettings().lastAutoSyncAt).toBe(prevAt)
+    } finally {
+      svc.stopModuleAutoSync()
+      await server.close()
+      svc.modulesManager.stopAll()
+      db.close()
+    }
+  })
 })

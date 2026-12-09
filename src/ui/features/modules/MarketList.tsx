@@ -1,10 +1,10 @@
-/** Marketplace view: SearchField and grouped list of modules across all enabled sources. */
+/** Marketplace view: category filter tabs, SearchField and grouped list of modules across all enabled sources. */
 import { useMemo, useState } from 'react'
 import type { MarketModule } from '../../../shared/types.ts'
 import { api } from '../../api.ts'
 import { useShell } from '../../app/context.ts'
 import { Button, EmptyState, GroupedList, Panel, Row, SearchField } from '../../components/index.ts'
-import { moduleIcon } from './moduleHelpers.tsx'
+import { moduleCategoryLabel, moduleIcon } from './moduleHelpers.tsx'
 
 export function MarketList({
   market,
@@ -21,15 +21,37 @@ export function MarketList({
 }) {
   const { busy, run } = useShell()
   const [query, setQuery] = useState('')
+  const [category, setCategory] = useState<string>('all')
+
+  const categories = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const item of market) {
+      const cat = item.category || 'other'
+      counts.set(cat, (counts.get(cat) ?? 0) + 1)
+    }
+    return [
+      { key: 'all', label: moduleCategoryLabel('all'), count: market.length },
+      ...[...counts.entries()].map(([key, count]) => ({
+        key,
+        label: moduleCategoryLabel(key),
+        count,
+      })),
+    ]
+  }, [market])
+
+  const activeCategory = categories.some(c => c.key === category) ? category : 'all'
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase()
-    if (!q) return market
     return market.filter(item => {
+      if (activeCategory !== 'all' && (item.category || 'other') !== activeCategory) return false
+      if (!q) return true
       const hay = `${item.name} ${item.id} ${item.description ?? ''} ${item.contracts.join(' ')}`.toLowerCase()
       return hay.includes(q)
     })
-  }, [market, query])
+  }, [market, query, activeCategory])
+
+  const hasFilter = Boolean(query.trim() || activeCategory !== 'all')
 
   return (
     <div className="stack-16">
@@ -42,6 +64,24 @@ export function MarketList({
         />
       </div>
 
+      {market.length > 0 && (
+        <div className="mod-cat-tabs" role="tablist" aria-label="按分类筛选模块市场">
+          {categories.map(cat => (
+            <button
+              key={cat.key}
+              type="button"
+              role="tab"
+              aria-selected={activeCategory === cat.key}
+              className={`mod-cat-tab ${activeCategory === cat.key ? 'active' : ''}`.trim()}
+              onClick={() => setCategory(cat.key)}
+            >
+              <span>{cat.label}</span>
+              <span className="mod-cat-count">{cat.count}</span>
+            </button>
+          ))}
+        </div>
+      )}
+
       {loading && market.length === 0 ? (
         <Panel>
           <EmptyState description="正在加载模块市场…" />
@@ -50,9 +90,9 @@ export function MarketList({
         <Panel>
           <EmptyState
             title="没有匹配的模块"
-            description={query.trim() ? '换个关键词试试，或清空搜索条件。' : '当前没有可用模块，可以前往「来源」检查并同步。'}
-            action={query.trim()
-              ? <Button onClick={() => setQuery('')}>清空搜索</Button>
+            description={hasFilter ? '换个分类或关键词试试，或清空筛选条件。' : '当前没有可用模块，可以前往「来源」检查并同步。'}
+            action={hasFilter
+              ? <Button onClick={() => { setQuery(''); setCategory('all') }}>清空筛选</Button>
               : <Button onClick={onOpenSources}>查看来源</Button>}
           />
         </Panel>

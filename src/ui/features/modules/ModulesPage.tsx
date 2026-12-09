@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { MarketModule, ModuleSource } from '../../../shared/types.ts'
 import { api } from '../../api.ts'
 import { useShell } from '../../app/context.ts'
-import { Button, Segmented, type SegmentedOption } from '../../components/index.ts'
+import { Button, IconRefresh, Segmented, type SegmentedOption } from '../../components/index.ts'
 import { InstalledGrid } from './InstalledGrid.tsx'
 import { LocalInstallDialog } from './LocalInstallDialog.tsx'
 import { MarketList } from './MarketList.tsx'
@@ -21,7 +21,7 @@ function parseTab(subRoute: string): ModulesTab {
 }
 
 export function ModulesPage() {
-  const { modules, busy, subRoute, run, toast, navigate, refresh } = useShell()
+  const { modules, busy, refreshKey, subRoute, run, toast, navigate, refresh } = useShell()
   const activeTab = parseTab(subRoute)
 
   const [sources, setSources] = useState<ModuleSource[]>([])
@@ -36,8 +36,8 @@ export function ModulesPage() {
     navigate('modules', next === 'installed' ? '' : next)
   }
 
-  const loadMarketAndSources = useCallback(async (refreshRemote = false) => {
-    setMarketLoading(true)
+  const loadMarketAndSources = useCallback(async (refreshRemote = false, silent = false) => {
+    if (!silent) setMarketLoading(true)
     try {
       const [marketRes, sourcesRes] = await Promise.all([
         api.moduleMarket(refreshRemote),
@@ -46,15 +46,19 @@ export function ModulesPage() {
       setMarket(marketRes.modules)
       setSources(sourcesRes.sources)
     } catch (error) {
-      toast((error as Error).message, true)
+      if (!silent) toast((error as Error).message, true)
     } finally {
-      setMarketLoading(false)
+      if (!silent) setMarketLoading(false)
     }
   }, [toast])
 
   useEffect(() => {
     void loadMarketAndSources(false)
   }, [loadMarketAndSources])
+
+  useEffect(() => {
+    if (refreshKey > 0) void loadMarketAndSources(false, true)
+  }, [refreshKey, loadMarketAndSources])
 
   const reloadAll = useCallback(async (refreshRemote = false) => {
     await Promise.all([refresh(), loadMarketAndSources(refreshRemote)])
@@ -96,9 +100,21 @@ export function ModulesPage() {
               </Button>
             </>
           ) : (
-            <Button disabled={busy} onClick={() => setLocalDialogOpen(true)}>
-              本地安装
-            </Button>
+            <>
+              <Button
+                disabled={busy}
+                onClick={() => void run('已同步全部来源', async () => {
+                  await api.syncModuleSources()
+                  await reloadAll(false)
+                })}
+              >
+                <IconRefresh size={14} />
+                同步
+              </Button>
+              <Button disabled={busy} onClick={() => setLocalDialogOpen(true)}>
+                本地安装
+              </Button>
+            </>
           )}
         </div>
       </div>

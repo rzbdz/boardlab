@@ -84,6 +84,7 @@ export const ACTION_LABELS: Record<string, string> = {
   'module-source-save': '保存模块源',
   'module-source-remove': '删除模块源',
   'module-source-sync': '同步模块源',
+  'module-sync-config': '配置模块定时同步',
   gate: '串口闸门',
   'console-restore': '恢复串口',
 }

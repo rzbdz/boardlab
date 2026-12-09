@@ -101,6 +101,11 @@ export function createApi(service: BoardService): (request: IncomingMessage, res
     'POST /api/boards/add': ({ body, caller }) => { service.addBoard(caller.holder, body); return { ok: true } },
     'POST /api/boards/remove': ({ body, caller }) => { service.removeBoard(caller.holder, required(body.name, 'name')); return { ok: true } },
     'POST /api/board': ({ body, caller }) => { service.updateBoard(caller.holder, required(body.name, 'name'), { notes: body.notes, slot: body.slot }); return { ok: true } },
+    'GET /api/settings/module-sync': () => service.moduleSyncSettings(),
+    'POST /api/settings/module-sync': ({ body, caller }) => service.configureModuleSync(caller.holder, {
+      enabled: body.enabled,
+      intervalMinutes: body.intervalMinutes,
+    }),
     'GET /api/modules': () => ({ modules: service.modules() }),
     'GET /api/module': ({ query }) => service.module(required(query.get('id'), 'id')),
     'POST /api/modules/toggle': ({ body, caller }) => service.toggleModule(caller.holder, required(body.id, 'id'), typeof body.enabled === 'boolean' ? body.enabled : undefined),

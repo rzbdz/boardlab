@@ -88,6 +88,7 @@ export async function main(argv: string[]): Promise<void> {
   const shutdown = async (exitCode: number) => {
     if (closing) return
     closing = true
+    try { service?.stopModuleAutoSync() } catch {}
     try { service?.modulesManager.stopAll() } catch {}
     try { await running?.close() } catch {}
     if (benchServer) {
@@ -137,6 +138,7 @@ export async function main(argv: string[]): Promise<void> {
       localUser,
       setNow: ms => { clockOffset = ms === null ? 0 : ms - Date.now() },
     })
+    service.startModuleAutoSync()
 
     const uiDir = resolve('dist/ui')
     const extraHosts = host && host !== '127.0.0.1' ? [host] : []

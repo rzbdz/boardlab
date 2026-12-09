@@ -6,7 +6,7 @@ import { basename, isAbsolute } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import type {
   Action, Board, BoardDetail, BoardEvent, BoardMode, Chip, FastbootStatus, Firmware, HaDiscovery, HaSettings, LabSettings, Lease,
-  LocalModulePreview, LockResult, MarketModule, ModuleConfigState, ModuleInfo, ModuleSource, ModuleUiFileState,
+  LocalModulePreview, LockResult, MarketModule, ModuleConfigState, ModuleInfo, ModuleSource, ModuleSyncSettings, ModuleUiFileState,
   Proposal, ProposalKind, Scan, ScanRow, SendResult, Slot, State, TargetDetail, TargetSummary, Waiter,
 } from '../shared/types.ts'
 import { transaction } from './db.ts'
@@ -113,6 +113,9 @@ export class BoardService {
   private readonly labDevices = new Map<string, LabDevice>()
   private readonly modulesDir: string | null
   readonly modulesManager: ModuleManager
+  private moduleAutoSyncActive = false
+  private moduleAutoSyncTimer: ReturnType<typeof setInterval> | null = null
+  private moduleAutoSyncInFlight = false
 
   constructor(private readonly options: ServiceOptions) {
     this.db = options.db
@@ -172,7 +175,8 @@ export class BoardService {
       .map(toProposal)
       .filter(item => item.slot === null || visibleSlots.has(item.slot))
     return {
-      boards: this.boards(), slots, ha: this.haSettings(), labs: this.labSettings(), firmware: this.firmware(),
+      boards: this.boards(), slots, ha: this.haSettings(), labs: this.labSettings(),
+      moduleSync: this.moduleSyncSettings(), firmware: this.firmware(),
       proposals,
       scan: this.latestScan(), you, now: this.iso(),
     }
@@ -1395,6 +1399,101 @@ export class BoardService {
     this.record(actor, null, 'module-source-sync', `全部源 (${okCount}/${results.length})`, okCount > 0 || results.length === 0)
     this.changed(null)
     return { results }
+  }
+
+  // ---------- Module Auto-Sync Settings ----------
+
+  moduleSyncSettings(): ModuleSyncSettings {
+    const enabledRaw = this.setting('module_sync.enabled')
+    const enabled = enabledRaw === null ? true : enabledRaw === '1'
+    const intervalRaw = Number(this.setting('module_sync.interval_minutes'))
+    const intervalMinutes = Number.isInteger(intervalRaw) && intervalRaw >= 1 ? intervalRaw : 10
+    const okRaw = this.setting('module_sync.last_ok')
+    return {
+      enabled,
+      intervalMinutes,
+      lastAutoSyncAt: this.setting('module_sync.last_at'),
+      lastAutoSyncOk: okRaw === null ? null : okRaw === '1',
+      lastAutoSyncMessage: this.setting('module_sync.last_message'),
+    }
+  }
+
+  configureModuleSync(actor: string, input: { enabled: boolean, intervalMinutes?: number }): ModuleSyncSettings {
+    if (typeof input.enabled !== 'boolean') {
+      throw new BoardError('invalid', 'enabled 必须是布尔值')
+    }
+    const current = this.moduleSyncSettings()
+    let nextMinutes = current.intervalMinutes
+    if (input.intervalMinutes !== undefined) {
+      if (typeof input.intervalMinutes !== 'number' || !Number.isInteger(input.intervalMinutes) || input.intervalMinutes < 1 || input.intervalMinutes > 43200) {
+        throw new BoardError('invalid', '同步间隔必须是 1 到 43200 之间的整数分钟')
+      }
+      nextMinutes = input.intervalMinutes
+    }
+    this.setSetting('module_sync.enabled', input.enabled ? '1' : '0')
+    this.setSetting('module_sync.interval_minutes', String(nextMinutes))
+    const detail = input.enabled ? `每 ${nextMinutes} 分钟` : '已关闭'
+    this.record(actor, null, 'module-sync-config', detail, true)
+    if (this.moduleAutoSyncActive) this.rescheduleModuleAutoSync()
+    this.changed(null)
+    return this.moduleSyncSettings()
+  }
+
+  startModuleAutoSync(): void {
+    this.moduleAutoSyncActive = true
+    this.rescheduleModuleAutoSync()
+  }
+
+  stopModuleAutoSync(): void {
+    this.moduleAutoSyncActive = false
+    if (this.moduleAutoSyncTimer) {
+      clearInterval(this.moduleAutoSyncTimer)
+      this.moduleAutoSyncTimer = null
+    }
+  }
+
+  private rescheduleModuleAutoSync(): void {
+    if (this.moduleAutoSyncTimer) {
+      clearInterval(this.moduleAutoSyncTimer)
+      this.moduleAutoSyncTimer = null
+    }
+    if (!this.moduleAutoSyncActive) return
+    const cfg = this.moduleSyncSettings()
+    if (!cfg.enabled) return
+    const ms = cfg.intervalMinutes * 60_000
+    this.moduleAutoSyncTimer = setInterval(() => {
+      void this.runAutoModuleSync()
+    }, ms)
+    this.moduleAutoSyncTimer.unref()
+  }
+
+  async runAutoModuleSync(): Promise<void> {
+    if (this.moduleAutoSyncInFlight || !this.modulesManager.marketplace) return
+    const cfg = this.moduleSyncSettings()
+    if (!cfg.enabled) return
+    this.moduleAutoSyncInFlight = true
+    try {
+      const results = await this.modulesManager.syncAllSources()
+      const okCount = results.filter(r => r.ok).length
+      const allOk = results.length === 0 || okCount === results.length
+      const failed = results.filter(r => !r.ok)
+      const msg = results.length === 0
+        ? '没有已启用的模块源'
+        : allOk
+          ? `已同步 ${okCount}/${results.length} 个来源`
+          : `成功 ${okCount}/${results.length} 个来源（${failed.map(f => `${f.id}: ${f.error ?? '失败'}`).join('；')}）`
+      this.setSetting('module_sync.last_at', this.iso())
+      this.setSetting('module_sync.last_ok', allOk ? '1' : '0')
+      this.setSetting('module_sync.last_message', msg)
+      this.changed(null)
+    } catch (err) {
+      this.setSetting('module_sync.last_at', this.iso())
+      this.setSetting('module_sync.last_ok', '0')
+      this.setSetting('module_sync.last_message', (err as Error).message)
+      this.changed(null)
+    } finally {
+      this.moduleAutoSyncInFlight = false
+    }
   }
 
   async moduleMarket(refresh = false): Promise<MarketModule[]> {

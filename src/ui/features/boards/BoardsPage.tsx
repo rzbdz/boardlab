@@ -106,7 +106,7 @@ export function BoardsPage() {
         <Panel>
           <EmptyState
             title="还没有槽位和板子"
-            description="先到「模块」启用并配置 Home Assistant 或自定义槽位，再到「扫描」发现板子。"
+            description="请先到「模块」启用并配置带板子插槽功能的模块。"
             action={<Button variant="primary" onClick={() => navigate('modules')}>去模块</Button>}
           />
         </Panel>
