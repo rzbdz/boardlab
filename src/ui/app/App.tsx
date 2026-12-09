@@ -208,7 +208,6 @@ export function App() {
   }, [state, sidebarItems, route.section, navigate])
 
   const ActivePage = PAGES[route.section] ?? BoardsPage
-  const isWideLegacy = route.section === 'modules'
 
   return (
     <div className="shell">
@@ -233,7 +232,7 @@ export function App() {
 
         {!connected && <p className="conn-banner">与 boardd 的连接中断，正在重试…</p>}
 
-        <main className={`main ${isWideLegacy ? 'main-wide' : ''}`.trim()}>
+        <main className="main">
           {!state ? (
             <Panel><EmptyState description="加载中…" /></Panel>
           ) : (

@@ -312,10 +312,6 @@ code, pre, time, .mono {
   padding: var(--space-8) var(--space-8) var(--space-16);
 }
 
-.main.main-wide {
-  max-width: 1200px;
-}
-
 .page-header {
   display: flex;
   align-items: flex-end;
