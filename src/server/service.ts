@@ -21,6 +21,7 @@ import { DEVICE_PATTERN, deviceFilter, JUMP, type LabConfig, type LabDevice, typ
 import { formatToml, type TomlTable } from './toml.ts'
 import { DEFAULT_TIMING, runScan, ScanCancelled, type ScanTiming } from './scan.ts'
 import type { MuxSession } from './serial-mux.ts'
+import type { DynamicToolAdapter, McpToolDefinition } from './mcp/types.ts'
 import { ModuleManager } from './modules/manager.ts'
 import { ExternalBridgeError } from './modules/external-bridge.ts'
 import { defaultRepoRoot, readBuildInfo, type UpdateCheckResult, type UpdateDriver } from './updates.ts'
@@ -1893,6 +1894,51 @@ export class BoardService {
       const msg = (err as Error).message
       if (msg.includes('没有找到')) throw new BoardError('not-found', msg)
       throw new BoardError('invalid', msg)
+    }
+  }
+
+  mcpToolAdapter(): DynamicToolAdapter {
+    return {
+      listTools: (): McpToolDefinition[] => this.modulesManager.listActiveMcpTools().map(({ moduleName, fullName, tool }) => ({
+        name: fullName,
+        description: `[模块 ${moduleName}] ${tool.description}${tool.requiresLock ? '（需要先持有目标 board 的锁）' : ''}`,
+        inputSchema: tool.inputSchema && typeof tool.inputSchema === 'object'
+          ? { type: 'object', ...tool.inputSchema }
+          : { type: 'object', properties: {} },
+        annotations: {
+          ...(typeof tool.readOnlyHint === 'boolean' ? { readOnlyHint: tool.readOnlyHint } : {}),
+          ...(typeof tool.destructiveHint === 'boolean' ? { destructiveHint: tool.destructiveHint } : {}),
+          ...(typeof tool.idempotentHint === 'boolean' ? { idempotentHint: tool.idempotentHint } : {}),
+        },
+      })),
+      callTool: (fullName, args, caller) => {
+        const entry = this.modulesManager.listActiveMcpTools().find(item => item.fullName === fullName)
+        if (!entry) return null
+        return (async () => {
+          const boardArg = typeof args.board === 'string' && args.board.trim() ? args.board.trim() : null
+          let lease: { holder: string, purpose: string } | null = null
+          if (entry.tool.requiresLock) {
+            if (!boardArg) throw new BoardError('invalid', `工具 ${fullName} 需要提供 board 参数并持有该板子的锁`)
+            const held = this.authorize(boardArg, caller)
+            lease = { holder: held.holder, purpose: held.purpose }
+          }
+          try {
+            const res = await this.modulesManager.invokeMcpTool(entry.moduleId, entry.tool.name, {
+              arguments: args,
+              caller: { holder: caller.holder },
+              config: this.modulesManager.getConfig(entry.moduleId),
+              lease,
+            })
+            this.record(caller.holder, boardArg, 'module-mcp', `${entry.moduleId}:${entry.tool.name}`, true)
+            return res
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err)
+            this.record(caller.holder, boardArg, 'module-mcp', `${entry.moduleId}:${entry.tool.name}`, false, msg)
+            if (err instanceof BoardError) throw err
+            throw new BoardError('hardware', msg)
+          }
+        })()
+      },
     }
   }
 

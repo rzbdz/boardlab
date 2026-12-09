@@ -203,6 +203,42 @@ export class ProcessProvider implements Provider {
     })
   }
 
+  async callMcpTool(
+    name: string,
+    params: {
+      arguments: Record<string, unknown>
+      caller: { holder: string }
+      config: Record<string, unknown>
+      lease: { holder: string, purpose: string } | null
+    },
+  ): Promise<unknown> {
+    if (!this.running) {
+      if (!this.stopped) this.start()
+      else throw new KernelError('failed', `模块 ${this.id} 未运行`)
+    }
+    const id = this.nextId++
+    const request: JsonRpcRequest = {
+      jsonrpc: '2.0',
+      id,
+      method: 'mcp/call',
+      params: { name, ...params },
+    }
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id)
+        reject(new KernelError('failed', `模块 MCP 工具 ${name} 调用超时`))
+      }, 30_000)
+      this.pending.set(id, { resolve, reject, timer })
+      try {
+        this.process!.stdin!.write(JSON.stringify(request) + '\n')
+      } catch (err) {
+        clearTimeout(timer)
+        this.pending.delete(id)
+        reject(err)
+      }
+    })
+  }
+
   notify(method: string, params: Record<string, unknown> = {}): void {
     this.sendNotification(method, params)
   }

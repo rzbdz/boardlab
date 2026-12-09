@@ -70,19 +70,23 @@ export function shortenLinks(text: string): string {
 }
 
 export function isAgentHolder(holder: string): boolean {
-  return holder.startsWith('claude:')
+  return holder.startsWith('claude:') || holder.startsWith('mcp:') || holder.startsWith('agent:')
 }
 
-/** Display name for a holder: "你" when it matches the viewer, "Claude" for claude:* agents, stripped user: otherwise. */
+/** Display name for a holder: "你" when it matches the viewer, friendly agent label for claude/mcp/agent, stripped user: otherwise. */
 export function displayHolder(holder: string, you?: string): { label: string, tooltip?: string, isAgent: boolean, isYou: boolean } {
   if (you && holder === you) return { label: '你', isAgent: false, isYou: true }
-  if (isAgentHolder(holder)) return { label: 'Claude', tooltip: holder, isAgent: true, isYou: false }
+  if (holder.startsWith('claude:')) return { label: 'Claude', tooltip: holder, isAgent: true, isYou: false }
+  if (holder.startsWith('mcp:')) return { label: 'MCP', tooltip: holder, isAgent: true, isYou: false }
+  if (holder.startsWith('agent:')) return { label: 'Agent', tooltip: holder, isAgent: true, isYou: false }
   if (holder.startsWith('user:')) return { label: holder.slice(5), isAgent: false, isYou: false }
   return { label: holder, isAgent: false, isYou: false }
 }
 
 /** Raw short name without "你" substitution (useful for the topbar user button). */
 export function shortHolder(holder: string): string {
-  if (isAgentHolder(holder)) return 'Claude'
+  if (holder.startsWith('claude:')) return 'Claude'
+  if (holder.startsWith('mcp:')) return 'MCP'
+  if (holder.startsWith('agent:')) return 'Agent'
   return holder.startsWith('user:') ? holder.slice(5) : holder
 }

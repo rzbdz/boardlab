@@ -22,7 +22,7 @@ import { ConsoleBackendBridge } from './console-bridge.ts'
 import { ExternalBoardBridge } from './external-bridge.ts'
 import { ModuleMarketplace, validateManifest } from './marketplace.ts'
 import { ProcessProvider } from './process-provider.ts'
-import type { ModuleInfo, ModuleManifest, ModuleUiAction } from './types.ts'
+import type { ModuleInfo, ModuleManifest, ModuleMcpTool, ModuleUiAction } from './types.ts'
 
 /** Categories where at most one module may be enabled at any time. */
 const EXCLUSIVE_CATEGORIES = new Set(['console'])
@@ -70,6 +70,7 @@ export class ModuleManager {
   private readonly bridges = new Map<string, ExternalBoardBridge>()
   private readonly consoleBridges = new Map<string, ConsoleBackendBridge>()
   private readonly dynamicActions = new Map<string, ModuleUiAction[]>()
+  private readonly dynamicMcpTools = new Map<string, ModuleMcpTool[]>()
   private readonly enabledSet = new Set<string>()
   private readonly shaCache = new Map<string, { mtimeMs: number, size: number, sha256: string }>()
   private readonly managedRoot: string | null
@@ -148,6 +149,21 @@ export class ModuleManager {
         }))
       this.dynamicActions.set(id, actions)
       this.onExternalEvent?.({ type: 'changed', board: null })
+    } else if (method === '$/mcpTools' && Array.isArray(params.tools)) {
+      const tools = params.tools
+        .filter((t): t is Record<string, unknown> => Boolean(t && typeof t === 'object'))
+        .filter(t => typeof t.name === 'string' && /^[a-zA-Z0-9_-]{1,48}$/.test(t.name) && typeof t.description === 'string' && t.description.trim())
+        .map(t => ({
+          name: String(t.name),
+          description: String(t.description).trim(),
+          ...(t.inputSchema && typeof t.inputSchema === 'object' ? { inputSchema: t.inputSchema as Record<string, unknown> } : {}),
+          ...(typeof t.readOnlyHint === 'boolean' ? { readOnlyHint: t.readOnlyHint } : {}),
+          ...(typeof t.destructiveHint === 'boolean' ? { destructiveHint: t.destructiveHint } : {}),
+          ...(typeof t.idempotentHint === 'boolean' ? { idempotentHint: t.idempotentHint } : {}),
+          ...(t.requiresLock === true ? { requiresLock: true } : {}),
+        }))
+      this.dynamicMcpTools.set(id, tools)
+      this.onExternalEvent?.({ type: 'changed', board: null })
     }
   }
 
@@ -176,6 +192,7 @@ export class ModuleManager {
 
   private detachBridge(id: string): void {
     this.dynamicActions.delete(id)
+    this.dynamicMcpTools.delete(id)
     const bridge = this.bridges.get(id)
     if (bridge) {
       this.bridges.delete(id)
@@ -623,6 +640,7 @@ export class ModuleManager {
       sha256: item.sha256,
       ...(files.length ? { files } : {}),
       ...(this.dynamicActions.has(id) ? { actions: this.dynamicActions.get(id) } : {}),
+      ...(enabled && this.getMcpTools(id).length ? { mcpTools: this.getMcpTools(id) } : {}),
     }
   }
 
@@ -889,6 +907,53 @@ export class ModuleManager {
       rmSync(dest, { recursive: true, force: true })
     }
     this.db.prepare('DELETE FROM modules WHERE id=?').run(id)
+  }
+
+  getMcpTools(id: string): ModuleMcpTool[] {
+    const item = this.modules.get(id)
+    if (!item) return []
+    const byName = new Map<string, ModuleMcpTool>()
+    for (const tool of item.manifest.mcp?.tools ?? []) {
+      byName.set(tool.name, tool)
+    }
+    for (const tool of this.dynamicMcpTools.get(id) ?? []) {
+      byName.set(tool.name, tool)
+    }
+    return [...byName.values()]
+  }
+
+  listActiveMcpTools(): Array<{ moduleId: string, moduleName: string, fullName: string, tool: ModuleMcpTool }> {
+    const result: Array<{ moduleId: string, moduleName: string, fullName: string, tool: ModuleMcpTool }> = []
+    for (const [id, item] of this.modules.entries()) {
+      if (!this.enabledSet.has(id)) continue
+      const safeMod = id.replace(/[^a-zA-Z0-9_]/g, '_')
+      for (const tool of this.getMcpTools(id)) {
+        const safeTool = tool.name.replace(/[^a-zA-Z0-9_]/g, '_')
+        result.push({
+          moduleId: id,
+          moduleName: item.manifest.name,
+          fullName: `mod_${safeMod}_${safeTool}`,
+          tool,
+        })
+      }
+    }
+    return result.sort((a, b) => a.fullName.localeCompare(b.fullName))
+  }
+
+  async invokeMcpTool(
+    moduleId: string,
+    toolName: string,
+    params: {
+      arguments: Record<string, unknown>
+      caller: { holder: string }
+      config: Record<string, unknown>
+      lease: { holder: string, purpose: string } | null
+    },
+  ): Promise<unknown> {
+    const item = this.modules.get(moduleId)
+    if (!item) throw new Error(`没有找到模块：${moduleId}`)
+    if (!this.enabledSet.has(moduleId) || !item.provider) throw new Error(`模块 ${moduleId} 未启用`)
+    return item.provider.callMcpTool(toolName, params)
   }
 
   async runAction(id: string, action: string, params: Record<string, unknown> = {}): Promise<unknown> {

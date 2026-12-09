@@ -54,6 +54,23 @@ export function validateManifest(manifest: unknown, where: string): ModuleManife
   if (!Array.isArray(m.contracts) || !m.contracts.every(c => typeof c === 'string')) {
     throw new Error(`${where}: manifest.json 的 contracts 必须是字符串数组`)
   }
+  if (m.mcp !== undefined) {
+    if (!m.mcp || typeof m.mcp !== 'object') throw new Error(`${where}: manifest.json 的 mcp 必须是对象`)
+    const tools = (m.mcp as { tools?: unknown }).tools
+    if (tools !== undefined) {
+      if (!Array.isArray(tools)) throw new Error(`${where}: manifest.json 的 mcp.tools 必须是数组`)
+      for (const tool of tools) {
+        if (!tool || typeof tool !== 'object') throw new Error(`${where}: manifest.json 的 mcp.tools 条目无效`)
+        const t = tool as Record<string, unknown>
+        if (typeof t.name !== 'string' || !/^[a-zA-Z0-9_-]{1,48}$/.test(t.name)) {
+          throw new Error(`${where}: manifest.json 的 mcp tool 名称不合法`)
+        }
+        if (typeof t.description !== 'string' || !t.description.trim()) {
+          throw new Error(`${where}: manifest.json 的 mcp tool ${t.name} 缺少 description`)
+        }
+      }
+    }
+  }
   return manifest as ModuleManifest
 }
 

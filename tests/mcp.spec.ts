@@ -1,12 +1,14 @@
-import { execFileSync } from 'node:child_process'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { execFileSync, spawn } from 'node:child_process'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { PassThrough } from 'node:stream'
+import { pathToFileURL } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 import { openDatabase } from '../src/server/db.ts'
 import { serve } from '../src/server/http.ts'
 import { runMcpStdio } from '../src/server/mcp/stdio.ts'
+import { validateManifest } from '../src/server/modules/marketplace.ts'
 import { BoardService } from '../src/server/service.ts'
 import type { UpdateDriver } from '../src/server/updates.ts'
 import { Bench } from './fakes/bench.ts'
@@ -440,4 +442,313 @@ describe('BoardLab MCP server (Streamable HTTP & stdio)', () => {
       headers: { 'X-Boards-Holder': 'claude:demo' },
     })
   })
+
+  it('exposes static and runtime ($/mcpTools) module MCP tools, enforces requiresLock, and pushes notifications/tools/list_changed', async () => {
+    const root = makeTempDir()
+    const db = openDatabase(join(root, 'boards.sqlite'))
+    const emptyReg = join(root, 'empty.json')
+    writeFileSync(emptyReg, JSON.stringify({ schemaVersion: 1, name: 'Empty', updatedAt: new Date().toISOString(), modules: [] }))
+
+    // Create a local module declaring both static manifest.mcp.tools and runtime $/mcpTools push
+    const modDir = join(root, 'tools-telemetry')
+    mkdirSync(modDir, { recursive: true })
+    writeFileSync(join(modDir, 'manifest.json'), JSON.stringify({
+      id: 'tools-telemetry',
+      name: 'Telemetry Sensor',
+      category: 'tools',
+      version: '0.1.0',
+      entry: 'node index.mjs',
+      contracts: ['lab.telemetry@1'],
+      mcp: {
+        tools: [
+          {
+            name: 'read_temp',
+            description: 'Read board temperature in Celsius',
+            readOnlyHint: true,
+            inputSchema: {
+              type: 'object',
+              properties: { board: { type: 'string' } },
+              required: ['board'],
+            },
+          },
+          {
+            name: 'set_voltage',
+            description: 'Adjust rail voltage on a locked board',
+            destructiveHint: true,
+            requiresLock: true,
+            inputSchema: {
+              type: 'object',
+              properties: {
+                board: { type: 'string' },
+                volts: { type: 'number' },
+              },
+              required: ['board', 'volts'],
+            },
+          },
+        ],
+      },
+    }, null, 2))
+    writeFileSync(join(modDir, 'index.mjs'), `import { createInterface } from 'node:readline'
+const rl = createInterface({ input: process.stdin })
+rl.on('line', line => {
+  if (!line.trim()) return
+  const msg = JSON.parse(line)
+  if (msg.method === 'mcp/call') {
+    const { name, arguments: args, lease, config } = msg.params
+    if (name === 'read_temp') {
+      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { board: args.board, tempC: 42.5, unit: 'C', config } }) + '\\n')
+      return
+    }
+    if (name === 'set_voltage') {
+      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { board: args.board, volts: args.volts, leaseHolder: lease?.holder ?? null } }) + '\\n')
+      return
+    }
+    if (name === 'calibrate') {
+      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { calibrated: true, mode: args.mode ?? 'auto' } }) + '\\n')
+      return
+    }
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: 'unknown tool ' + name } }) + '\\n')
+    return
+  }
+  if (msg.method === 'action/publish_dynamic') {
+    process.stdout.write(JSON.stringify({
+      jsonrpc: '2.0',
+      method: '$/mcpTools',
+      params: {
+        tools: [{
+          name: 'calibrate',
+          description: 'Run runtime sensor calibration',
+          inputSchema: { type: 'object', properties: { mode: { type: 'string' } } },
+        }],
+      },
+    }) + '\\n')
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { ok: true } }) + '\\n')
+    return
+  }
+  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { ok: true } }) + '\\n')
+})
+`)
+
+    // Validate manifest error cases too
+    expect(() => validateManifest({
+      id: 'bad-mod', name: 'Bad', category: 'tools', version: '0.1.0', entry: 'node index.mjs', contracts: [],
+      mcp: { tools: [{ name: 'bad tool!', description: 'x' }] },
+    }, 'test')).toThrow(/不合法/)
+
+    const bench = new Bench([])
+    const service = new BoardService({
+      ...bench.options(db),
+      modulesDir: null,
+      managedModulesDir: join(root, 'modules'),
+      labs: {},
+    })
+    db.prepare(`UPDATE module_sources SET enabled=0, url=? WHERE id='official'`).run(pathToFileURL(emptyReg).href)
+    service.addBoard('user:troy', {
+      name: 'k3-lab-1',
+      chips: [{ die: 'die0', serialPath: '/dev/ttyUSB0', alias: 'k3-lab-1' }],
+    })
+    await service.installModule('user:troy', { localPath: modDir, mode: 'link' })
+
+    const port = 39600 + Math.floor(Math.random() * 400)
+    const socketPath = join(root, 'boardd.sock')
+    const server = await serve(service, { port, socketPath, uiDir: null })
+    const baseUrl = `http://127.0.0.1:${port}`
+
+    const sseCtrl = new AbortController()
+    const sseMessages: Array<{ method?: string }> = []
+    let sseReaderDone: Promise<void> | null = null
+
+    try {
+      const init = await mcpPost(baseUrl, {
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'initialize',
+        params: { protocolVersion: '2025-03-26', clientInfo: { name: 'phase3-test' } },
+      })
+      const sid = init.sessionId!
+
+      // Open SSE channel for notifications/tools/list_changed
+      const sseRes = await fetch(`${baseUrl}/mcp`, {
+        method: 'GET',
+        headers: { Accept: 'text/event-stream', 'Mcp-Session-Id': sid },
+        signal: sseCtrl.signal,
+      })
+      expect(sseRes.status).toBe(200)
+      sseReaderDone = (async () => {
+        const reader = sseRes.body!.getReader()
+        const dec = new TextDecoder()
+        let buf = ''
+        try {
+          while (true) {
+            const { value, done } = await reader.read()
+            if (done) break
+            buf += dec.decode(value, { stream: true })
+            let idx
+            while ((idx = buf.indexOf('\n\n')) >= 0) {
+              const block = buf.slice(0, idx)
+              buf = buf.slice(idx + 2)
+              const data = block.split('\n').find(l => l.startsWith('data:'))?.slice(5).trim()
+              if (data) sseMessages.push(JSON.parse(data))
+            }
+          }
+        } catch {}
+      })()
+
+      const waitSseCount = async (expected: number) => {
+        const deadline = Date.now() + 4000
+        while (sseMessages.length < expected && Date.now() < deadline) {
+          await new Promise(r => setTimeout(r, 20))
+        }
+        expect(sseMessages.length).toBeGreaterThanOrEqual(expected)
+      }
+
+      // 1. Static module MCP tools appear in tools/list and boardlab_modules
+      const list1 = await mcpPost(baseUrl, { jsonrpc: '2.0', id: 2, method: 'tools/list' }, { 'Mcp-Session-Id': sid })
+      const names1 = (list1.json.result.tools as Array<{ name: string }>).map(t => t.name)
+      expect(names1).toContain('mod_tools_telemetry_read_temp')
+      expect(names1).toContain('mod_tools_telemetry_set_voltage')
+
+      const modsRes = await mcpPost(baseUrl, {
+        jsonrpc: '2.0',
+        id: 3,
+        method: 'tools/call',
+        params: { name: 'boardlab_modules', arguments: {} },
+      }, { 'Mcp-Session-Id': sid })
+      const telMod = modsRes.json.result.structuredContent.modules.find((m: { manifest: { id: string } }) => m.manifest.id === 'tools-telemetry')
+      expect(telMod.mcpTools.map((t: { name: string }) => t.name)).toEqual(['read_temp', 'set_voltage'])
+
+      // 2. Read-only module tool succeeds without lock
+      const tempRes = await mcpPost(baseUrl, {
+        jsonrpc: '2.0',
+        id: 4,
+        method: 'tools/call',
+        params: { name: 'mod_tools_telemetry_read_temp', arguments: { board: 'k3-lab-1' } },
+      }, { 'Mcp-Session-Id': sid })
+      expect(tempRes.json.result.isError).toBeUndefined()
+      expect(tempRes.json.result.structuredContent.tempC).toBe(42.5)
+
+      // 3. requiresLock tool is blocked before lock, succeeds after session lock (receiving lease metadata!)
+      const voltBlocked = await mcpPost(baseUrl, {
+        jsonrpc: '2.0',
+        id: 5,
+        method: 'tools/call',
+        params: { name: 'mod_tools_telemetry_set_voltage', arguments: { board: 'k3-lab-1', volts: 3.3 } },
+      }, { 'Mcp-Session-Id': sid })
+      expect(voltBlocked.json.result.isError).toBe(true)
+      expect(voltBlocked.json.result.content[0].text).toContain('[locked]')
+
+      await mcpPost(baseUrl, {
+        jsonrpc: '2.0',
+        id: 6,
+        method: 'tools/call',
+        params: { name: 'board_lock', arguments: { board: 'k3-lab-1', purpose: 'voltage test' } },
+      }, { 'Mcp-Session-Id': sid })
+
+      const voltOk = await mcpPost(baseUrl, {
+        jsonrpc: '2.0',
+        id: 7,
+        method: 'tools/call',
+        params: { name: 'mod_tools_telemetry_set_voltage', arguments: { board: 'k3-lab-1', volts: 3.3 } },
+      }, { 'Mcp-Session-Id': sid })
+      expect(voltOk.json.result.isError).toBeUndefined()
+      expect(voltOk.json.result.structuredContent.volts).toBe(3.3)
+      expect(voltOk.json.result.structuredContent.leaseHolder).toMatch(/^mcp:phase3-test-/)
+
+      await mcpPost(baseUrl, {
+        jsonrpc: '2.0',
+        id: 8,
+        method: 'tools/call',
+        params: { name: 'board_unlock', arguments: { board: 'k3-lab-1' } },
+      }, { 'Mcp-Session-Id': sid })
+
+      // 4. Runtime $/mcpTools notification dynamically registers a new tool & broadcasts notifications/tools/list_changed
+      await service.runModuleAction('user:troy', 'tools-telemetry', 'publish_dynamic', {})
+      await waitSseCount(1)
+      expect(sseMessages[0]?.method).toBe('notifications/tools/list_changed')
+
+      const list2 = await mcpPost(baseUrl, { jsonrpc: '2.0', id: 9, method: 'tools/list' }, { 'Mcp-Session-Id': sid })
+      const names2 = (list2.json.result.tools as Array<{ name: string }>).map(t => t.name)
+      expect(names2).toContain('mod_tools_telemetry_calibrate')
+
+      const calRes = await mcpPost(baseUrl, {
+        jsonrpc: '2.0',
+        id: 10,
+        method: 'tools/call',
+        params: { name: 'mod_tools_telemetry_calibrate', arguments: { mode: 'fast' } },
+      }, { 'Mcp-Session-Id': sid })
+      expect(calRes.json.result.structuredContent).toEqual({ calibrated: true, mode: 'fast' })
+
+      // 5. Disabling module removes its MCP tools & broadcasts notifications/tools/list_changed
+      service.toggleModule('user:troy', 'tools-telemetry', false)
+      await waitSseCount(2)
+      expect(sseMessages[1]?.method).toBe('notifications/tools/list_changed')
+
+      const list3 = await mcpPost(baseUrl, { jsonrpc: '2.0', id: 11, method: 'tools/list' }, { 'Mcp-Session-Id': sid })
+      const names3 = (list3.json.result.tools as Array<{ name: string }>).map(t => t.name)
+      expect(names3).not.toContain('mod_tools_telemetry_read_temp')
+      expect(names3).not.toContain('mod_tools_telemetry_calibrate')
+
+      const callAfterDisable = await mcpPost(baseUrl, {
+        jsonrpc: '2.0',
+        id: 12,
+        method: 'tools/call',
+        params: { name: 'mod_tools_telemetry_read_temp', arguments: { board: 'k3-lab-1' } },
+      }, { 'Mcp-Session-Id': sid })
+      expect(callAfterDisable.json.result.isError).toBe(true)
+      expect(callAfterDisable.json.result.content[0].text).toContain('[not-found]')
+
+      // Verify audit history recorded module-mcp calls
+      const hist = service.history(20)
+      expect(hist.actions.some(a => a.kind === 'module-mcp' && a.detail === 'tools-telemetry:read_temp' && a.ok)).toBe(true)
+      expect(hist.actions.some(a => a.kind === 'module-mcp' && a.detail === 'tools-telemetry:set_voltage' && a.ok)).toBe(true)
+
+      // 6. Verify real compiled `dist/cli.js mcp --state-dir ...` stdio child process receives live notifications/tools/list_changed
+      const child = spawn(process.execPath, [resolve('dist/cli.js'), 'mcp', '--state-dir', root, '--as', 'mcp:cli-e2e'], {
+        stdio: ['pipe', 'pipe', 'pipe'],
+      })
+      const cliLines: Array<Record<string, any>> = []
+      let cliBuf = ''
+      child.stdout.setEncoding('utf8')
+      child.stdout.on('data', chunk => {
+        cliBuf += chunk
+        let idx
+        while ((idx = cliBuf.indexOf('\n')) >= 0) {
+          const line = cliBuf.slice(0, idx).trim()
+          cliBuf = cliBuf.slice(idx + 1)
+          if (line) cliLines.push(JSON.parse(line))
+        }
+      })
+      const waitCli = async (pred: () => boolean) => {
+        const deadline = Date.now() + 5000
+        while (!pred() && Date.now() < deadline) await new Promise(r => setTimeout(r, 20))
+        expect(pred()).toBe(true)
+      }
+      try {
+        child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26' } }) + '\n')
+        await waitCli(() => cliLines.some(m => m.id === 1))
+        expect(cliLines.find(m => m.id === 1)?.result?.serverInfo?.name).toBe('boardlab')
+
+        // Give SSE subscription a moment to attach, then re-enable tools-telemetry -> stdio receives tools/list_changed!
+        await new Promise(r => setTimeout(r, 100))
+        service.toggleModule('user:troy', 'tools-telemetry', true)
+        await waitCli(() => cliLines.some(m => m.method === 'notifications/tools/list_changed'))
+
+        child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }) + '\n')
+        await waitCli(() => cliLines.some(m => m.id === 2))
+        const cliTools = (cliLines.find(m => m.id === 2)?.result?.tools as Array<{ name: string }>).map(t => t.name)
+        expect(cliTools).toContain('mod_tools_telemetry_read_temp')
+
+        child.stdin.end()
+        await new Promise<void>(resolveExit => child.once('exit', () => resolveExit()))
+      } finally {
+        if (child.exitCode === null) child.kill('SIGTERM')
+      }
+    } finally {
+      sseCtrl.abort()
+      await sseReaderDone
+      await server.close()
+      service.modulesManager.stopAll()
+      db.close()
+    }
+  }, 15_000)
 })

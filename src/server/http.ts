@@ -336,7 +336,7 @@ async function handleBinaryUpload(
 /** The page always listens on loopback; extra hosts (such as a Tailscale address) are opt-in. */
 export async function serve(service: BoardService, options: ServeOptions): Promise<{ http: Server[], unix: Server, mcp: BoardMcpServer, close(): Promise<void> }> {
   const api = createApi(service)
-  const mcp = new BoardMcpServer(service, undefined, {
+  const mcp = new BoardMcpServer(service, service.mcpToolAdapter(), {
     ...options.mcpOptions,
     mcpToken: options.mcpToken ?? options.mcpOptions?.mcpToken,
   })

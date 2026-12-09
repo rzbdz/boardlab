@@ -76,6 +76,7 @@ export const ACTION_LABELS: Record<string, string> = {
   'module-enable': '启用模块',
   'module-disable': '禁用模块',
   'module-action': '执行模块动作',
+  'module-mcp': '模块 MCP 调用',
   'module-install': '安装模块',
   'module-uninstall': '卸载模块',
   'module-reload': '重载模块',
@@ -123,7 +124,9 @@ export function spacedName(label: string): string {
 }
 
 export function normalizeActorKey(actor: string): string {
-  if (isAgentHolder(actor)) return 'claude'
+  if (actor.startsWith('claude:')) return 'claude'
+  if (actor.startsWith('mcp:')) return 'mcp'
+  if (actor.startsWith('agent:')) return 'agent'
   return actor
 }
 

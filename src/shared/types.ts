@@ -343,6 +343,16 @@ export interface ModuleUiAction {
   danger?: boolean
 }
 
+export interface ModuleMcpTool {
+  name: string
+  description: string
+  inputSchema?: Record<string, unknown>
+  readOnlyHint?: boolean
+  destructiveHint?: boolean
+  idempotentHint?: boolean
+  requiresLock?: boolean
+}
+
 export interface ModuleManifest {
   id: string
   name: string
@@ -353,6 +363,10 @@ export interface ModuleManifest {
   contracts: string[]
   /** Optional generic capabilities declared by the module (e.g. ["external-boards"]). */
   capabilities?: string[]
+  /** Optional MCP tools exposed by this module when enabled. */
+  mcp?: {
+    tools?: ModuleMcpTool[]
+  }
   ui?: {
     title: string
     description?: string
@@ -390,6 +404,8 @@ export interface ModuleInfo {
   files?: ModuleUiFileState[]
   /** Optional runtime-computed actions emitted by the module (overrides manifest.ui.actions when set). */
   actions?: ModuleUiAction[]
+  /** Optional MCP tools currently exposed by this module when enabled. */
+  mcpTools?: ModuleMcpTool[]
 }
 
 export interface ModuleConfigState {

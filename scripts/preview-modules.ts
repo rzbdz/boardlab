@@ -72,6 +72,11 @@ const rl = createInterface({ input: process.stdin })
 rl.on('line', (line) => {
   if (!line.trim()) return
   const msg = JSON.parse(line)
+  if (msg.method === 'mcp/call') {
+    const args = msg.params?.arguments || {}
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { ok: true, module: ${JSON.stringify(label)}, tool: msg.params?.name, board: args.board ?? null, voltageV: 5.02, currentA: 1.48, powerW: 7.43 } }) + '\\n')
+    return
+  }
   process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { ok: true, message: ${JSON.stringify(`${label} 已就绪（预览模式）`)} } }) + '\\n')
 })
 `
@@ -236,6 +241,22 @@ export function createPreviewHub(stateDir: string, benchSockPath: string): Previ
         description: '通过 INA226 / USB 电流表记录开发板启动与负载功耗曲线。',
         entry: 'node index.mjs',
         contracts: ['lab.telemetry@1'],
+        mcp: {
+          tools: [
+            {
+              name: 'read_power',
+              description: '读取指定开发板当前实时电压、电流与功耗（预览模拟数据）',
+              readOnlyHint: true,
+              inputSchema: {
+                type: 'object',
+                properties: {
+                  board: { type: 'string', description: '目标开发板名称' },
+                },
+                required: ['board'],
+              },
+            },
+          ],
+        },
         ui: {
           title: '功耗采样配置',
           fields: [
