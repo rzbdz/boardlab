@@ -5,7 +5,7 @@
 ## 启动文件从哪来
 
 - 内核、DTB、initrd 和改过的 FSBL、U-Boot/OpenSBI 都来自 byy（`ssh byy`）。先在任务的 byy 产物目录里找 `boot-manifest.toml`（怎么写见 `upstream-build-on-byy` 技能），有就按它选文件、核对 sha256、照它的加载顺序和 FIT 配置；没有就在报告里写明查过哪里。manifest 里的 `boot-tested` 是历史记录，不代表这次能起来。
-- 只改了内核：FSBL 和 U-Boot/OpenSBI 用 boardd 自带的 `fsbl` 和 `u-boot-opensbi`（`boards firmware` 列出，来源见 `/home/troy/repo/boardlab/firmware/README.md`），只有内核从 byy 拿这次编的。
+- 只改了内核：FSBL 和 U-Boot/OpenSBI 用 boardd 自带的 `fsbl` 和 `u-boot-opensbi`（`boards firmware` 列出，来源见 `/home/troy/repo/boardlab/boardlab/firmware/README.md`），只有内核从 byy 拿这次编的。
 - 改了 OpenSBI 或 U-Boot：必须用 byy 上这次编出来的，不能拿旧的顶替。
 - 按任务和板子选文件，不要只挑最新的。没指定构建的冒烟测试，选一套互相兼容的并说明选了什么、有什么局限；能起来不等于验证了某个没指定的改动。
 - fastboot 的内核要打成 FIT（`Image.itb`：内核加各板的 DTB），见下一节。
@@ -15,7 +15,7 @@
 K3 用 [fit/spacemit/k3/make-its.sh](fit/spacemit/k3/make-its.sh)，在本机跑，通过 `ssh byy` 干活：
 
 ```sh
-/home/troy/repo/boardlab/skills/boards/fit/spacemit/k3/make-its.sh <byy 上的 O= 目录> <byy 上本任务的新产物目录>
+/home/troy/repo/boardlab/boardlab/skills/boards/fit/spacemit/k3/make-its.sh <byy 上的 O= 目录> <byy 上本任务的新产物目录>
 ```
 
 - 板子和 DTB 的对应关系在 [fit/spacemit/k3/boards.csv](fit/spacemit/k3/boards.csv)：`product_name,dtb,note` 一行一块板。`product_name` 是板子 EEPROM 里的名字，U-Boot 选 description 等于它的 configuration，找不到就用默认的；第一行是默认。加板子只加一行，不改脚本。
@@ -32,7 +32,7 @@ K3 用 [fit/spacemit/k3/make-its.sh](fit/spacemit/k3/make-its.sh)，在本机跑
 - 串口里看到 `K3_SMOKE_READY` 才算起来了。
 - 要重做（换 SDK rootfs、改 `/init`）就用 [fit/spacemit/k3/make-smoke-initramfs.sh](fit/spacemit/k3/make-smoke-initramfs.sh)，在本机跑，通过 `ssh byy` 干活，输出到新的日期目录；旧的有任务在用就留着：
   ```sh
-  /home/troy/repo/boardlab/skills/boards/fit/spacemit/k3/make-smoke-initramfs.sh /home/troy/k3-sdk/linux-6.18/rootfs-self.cpio.gz /home/troy/upstream-tools/initramfs/k3-smoke-<日期>
+  /home/troy/repo/boardlab/boardlab/skills/boards/fit/spacemit/k3/make-smoke-initramfs.sh /home/troy/k3-sdk/linux-6.18/rootfs-self.cpio.gz /home/troy/upstream-tools/initramfs/k3-smoke-<日期>
   ```
 - 不要借别的任务的 initramfs：那些是为它们的板子改过的，标记也是它们的。
 

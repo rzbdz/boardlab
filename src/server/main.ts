@@ -20,7 +20,7 @@ export async function startBoardd(options: { stateDir: string, port?: number, ho
     mux: { open: (alias, token) => mux.open(alias, { token }), gate: (alias, gate) => mux.gate(alias, gate), online: alias => mux.daemons().some(daemon => daemon.alias === alias && !!daemon.device), stopAll: () => stopAll(mux), start: (adapter, alias) => startAlias(mux, adapter, alias), stop: alias => stopAlias(mux, alias) },
     hardware: { usb: () => listUsb(), serialAdapters: () => listSerialAdapters(), fastboot: fastbootTool, scripts: scriptRunner },
     firmwareDir: options.firmwareDir,
-    modulesDir: options.modulesDir === undefined ? (process.env.BOARDS_MODULES_DIR || '/home/troy/repo/boardlab-modules') : options.modulesDir,
+    modulesDir: options.modulesDir === undefined ? (process.env.BOARDS_MODULES_DIR || '/home/troy/repo/boardlab/boardlab-hub') : options.modulesDir,
     managedModulesDir: join(options.stateDir, 'modules'),
     labs: {},
   })
