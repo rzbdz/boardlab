@@ -347,7 +347,7 @@ rl.on('line', (line) => {
     let inProcessScriptCalls = 0
     const svc = new BoardService({
       db,
-      modulesDir: '/home/troy/repo/boardlab-modules',
+      modulesDir: '/home/troy/repo/boardlab/boardlab-hub',
       ha: {
         verify: async () => 'ok',
         call: async () => {},
