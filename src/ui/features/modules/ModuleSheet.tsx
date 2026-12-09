@@ -1,5 +1,5 @@
 /** Right inset Sheet for a module: settings, actions, files, custom slots, updates, details and uninstall. */
-import { useEffect, useMemo, useState, type FormEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import type { MarketModuleSourceOffer, ModuleInfo } from '../../../shared/types.ts'
 import { api } from '../../api.ts'
 import { useShell } from '../../app/context.ts'
@@ -27,6 +27,12 @@ export function ModuleSheet({
   const { state, busy, run, toast, confirm } = useShell()
   const m = module.manifest
   const fields = useMemo(() => m.ui?.fields ?? [], [m.ui?.fields])
+  const fieldsRef = useRef(fields)
+  fieldsRef.current = fields
+  const fieldsKey = useMemo(
+    () => fields.map(f => `${f.key}:${f.type}:${String(f.default ?? '')}`).join('|'),
+    [fields],
+  )
   const primaryFields = useMemo(() => fields.filter(f => !f.optional), [fields])
   const optionalFields = useMemo(() => fields.filter(f => f.optional), [fields])
   const actions = module.actions ?? m.ui?.actions ?? []
@@ -41,11 +47,17 @@ export function ModuleSheet({
   const [loading, setLoading] = useState(fields.length > 0 && !customSlots)
   const [actionResult, setActionResult] = useState<{ label: string, text: string, pre: boolean } | null>(null)
 
+  // Reset transient sheet state only when switching to another module or editMode changes.
+  // Do NOT depend on `fields` array identity, which changes on every SSE/refresh poll and would wipe actionResult & unsaved edits.
   useEffect(() => {
-    let mounted = true
     setActionResult(null)
     setEditing(!editMode)
-    if (fields.length === 0) {
+  }, [m.id, editMode])
+
+  useEffect(() => {
+    let mounted = true
+    const currentFields = fieldsRef.current
+    if (currentFields.length === 0) {
       setLoading(false)
       return () => { mounted = false }
     }
@@ -55,7 +67,7 @@ export function ModuleSheet({
         if (!mounted) return
         const next: Record<string, unknown> = { ...res.config }
         const pwdFlags: Record<string, boolean> = {}
-        for (const f of fields) {
+        for (const f of currentFields) {
           if (f.type === 'password') {
             const hasVal = Boolean(res.config[f.key]) || (isHaModule(m.id) && f.key === 'token' && state.ha.hasToken)
             pwdFlags[f.key] = hasVal
@@ -75,7 +87,7 @@ export function ModuleSheet({
         if (mounted) setLoading(false)
       })
     return () => { mounted = false }
-  }, [m.id, editMode, fields, state.ha.hasToken, toast])
+  }, [m.id, fieldsKey, state.ha.hasToken, toast])
 
   const handleSave = async (event: FormEvent) => {
     event.preventDefault()
