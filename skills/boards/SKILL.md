@@ -26,5 +26,3 @@ description: 通过 BoardLab MCP（优先）或 boards CLI 操作实验室开发
    - 持锁期间可进行烧录（`board_flash`）、擦除或 `saveenv` 等持久修改，但结论中必须写明具体改动、镜像来源与 sha256。
 5. **留证据**：结论必须附上实际的 `board_log` 输出或 `board_show` 状态，不要凭记忆判断「已启动」。
 6. **版本提醒**：若工具返回中包含 `updateNotice`，在合适时机简短提示用户可升级 BoardLab 或模块（详情见 `boardlab_updates`）。
-
-要在板子上启动编好的内核、FSBL 或 U-Boot/OpenSBI（含 FIT 打包、冒烟 initramfs、byy 产物核对、fastboot 内存启动或 TFTP/PXE 约定），先读 [boot.md](boot.md)。
