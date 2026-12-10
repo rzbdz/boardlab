@@ -187,7 +187,7 @@ boards mcp config
 - **`stdio` transport**: `boards mcp` (one lightweight bridge process per agent session, talking to `boardd` over the local Unix socket).
 - **Streamable HTTP transport**: `http://127.0.0.1:38127/mcp`.
 
-Key agent behaviors and safety guarantees (see [docs/mcp-architecture.md](docs/mcp-architecture.md)):
+Key agent behaviors and safety guarantees (see [src/server/mcp/AGENTS.md](src/server/mcp/AGENTS.md)):
 
 - **Dynamic tools and resources** — Exposes built-in `board_*` and `boardlab_*` tools, dynamic `mod_*` tools registered by enabled modules, and read-only resources (`boardlab://state`, `boardlab://updates`, `boardlab://firmware`, `boardlab://boards/{name}/log`).
 - **Non-human identity enforcement** — MCP sessions always act under an agent holder prefix (`claude:<session>`, `dsh:...`, `workspace:...`, `agent:...`, or `mcp:...`) and are rejected if configured as `user:*`. Human-only operations such as `steal` are inaccessible over MCP.
@@ -377,8 +377,9 @@ pnpm run preview        # Launch Web UI on a fake bench (seeded boards, leases, 
 | `src/shared/` | Shared TypeScript types (`boardlab/types`) and client SDK (`boardlab/client`) |
 | `src/ui/` | React Web UI (`app/`, shared `components/`, domain `features/`, design-token `styles/`) |
 | `skills/boards/` | Claude Code skill teaching MCP and CLI board workflows |
-| `docs/` | Architecture references ([Web UI Architecture](docs/ui-architecture.md), [MCP Server Architecture](docs/mcp-architecture.md)) |
 | `tests/` | Unit and integration test suites using simulated hardware |
+
+Each source directory has its own `AGENTS.md` with the rules for that layer, under the baseline in the root [AGENTS.md](AGENTS.md).
 
 `boardd` executes directly from `dist/`, so running `pnpm run build` updates what the next `boardd` start runs. Restart a live `boardd` instance only when no boards are locked.
 
@@ -386,6 +387,7 @@ pnpm run preview        # Launch Web UI on a fake bench (seeded boards, leases, 
 
 Please read [AGENTS.md](AGENTS.md) before contributing—its repository guidelines apply equally to human contributors and AI agents.
 
+- Contribute every change upstream as a merge request. BoardLab does not carry downstream patches: no local-only changes to a deployed checkout, its `dist/` or installed modules.
 - Develop every change on a dedicated topic branch rather than directly on `main`.
 - Keep commits atomic, self-contained, and organized by functional module; fold fixups into the commit they belong to before merging.
 - Sign off every commit under the Developer Certificate of Origin (`git commit -s`), without AI attribution trailers.

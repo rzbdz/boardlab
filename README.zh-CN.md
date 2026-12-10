@@ -187,7 +187,7 @@ boards mcp config
 - **`stdio` 模式**：`boards mcp`（每个 Agent 会话启动一个轻量桥接进程，经本地 Unix Socket 连接 `boardd`）。
 - **Streamable HTTP 模式**：`http://127.0.0.1:38127/mcp`。
 
-针对 AI Agent 的关键机制与安全约束（详见 [docs/mcp-architecture.md](docs/mcp-architecture.md)）：
+针对 AI Agent 的关键机制与安全约束（详见 [src/server/mcp/AGENTS.md](src/server/mcp/AGENTS.md)）：
 
 - **动态工具与只读资源** — 自动暴露内置 `board_*`、`boardlab_*` 工具与已启用模块动态注册的 `mod_*` 工具，并提供 `boardlab://state`、`boardlab://updates`、`boardlab://firmware`、`boardlab://boards/{name}/log` 等只读资源。
 - **非人类身份隔离** — MCP 会话的持有人固定为 `claude:<会话>`、`dsh:...`、`workspace:...`、`agent:...` 或 `mcp:...`，严禁使用 `user:*` 身份，从协议层杜绝 Agent 调用抢锁（`steal`）等仅限人工的操作。
@@ -377,8 +377,9 @@ pnpm run preview        # 使用模拟硬件与预置数据启动 Web 界面预�
 | `src/shared/` | 前后端与外部调用方共享的类型定义（`boardlab/types`）及客户端 SDK（`boardlab/client`） |
 | `src/ui/` | React Web 前端（`app/` 外壳、公共组件 `components/`、按业务划分的 `features/` 与基于设计令牌的 `styles/`） |
 | `skills/boards/` | 供 Claude Code 使用的开发板操作规范 Skill |
-| `docs/` | 架构文档（[Web UI 架构](docs/ui-architecture.md)、[MCP 服务端结构](docs/mcp-architecture.md)） |
 | `tests/` | 基于模拟硬件的单元与集成测试 |
+
+每个源码目录都有自己的 `AGENTS.md`，写明这一层的规范；全仓库的基本规范见根目录的 [AGENTS.md](AGENTS.md)。
 
 `boardd` 直接运行检出目录下 `dist/` 中的构建产物，执行 `pnpm run build` 会改变下次启动时运行的代码；仅在所有板卡均未持锁时才可重启线上 `boardd` 服务。
 
@@ -386,6 +387,7 @@ pnpm run preview        # 使用模拟硬件与预置数据启动 Web 界面预�
 
 提交改动前请先阅读 [AGENTS.md](AGENTS.md)，其中的仓库规范对人类开发者与 AI Agent 同样适用：
 
+- 所有改动都以合并请求的形式提交到上游。BoardLab 不接受下游补丁：不要只在部署的检出、它的 `dist/` 或已安装的模块里做本地改动。
 - 所有改动均在独立分支上开发，不在 `main` 分支直接提交。
 - 保持提交干净、原子且各自独立可工作，按功能模块组织；同一分支上引入代码的修复应在合并前折叠（squash/fixup）回对应提交。
 - 每个提交信息末尾须附上你本人的 DCO 签名行（`git commit -s`），不要添加 AI 署名行（如 `Co-Authored-By`）。
