@@ -28,10 +28,39 @@ export function moduleCategoryLabel(category: string): string {
   return CATEGORY_LABELS[category] ?? category
 }
 
+export function moduleExclusiveGroups(mod: ModuleInfo): string[] {
+  const groups = new Set<string>()
+  if (mod.manifest.capabilities?.includes('console-backend')) {
+    groups.add('console-backend')
+  }
+  if (typeof mod.manifest.exclusiveGroup === 'string' && mod.manifest.exclusiveGroup.trim()) {
+    groups.add(mod.manifest.exclusiveGroup.trim())
+  }
+  return [...groups]
+}
+
+export function findConflictingEnabledModules(modules: ModuleInfo[], target: ModuleInfo): ModuleInfo[] {
+  const groups = new Set(moduleExclusiveGroups(target))
+  if (groups.size === 0) return []
+  return modules.filter(
+    other => other.enabled
+      && other.manifest.id !== target.manifest.id
+      && moduleExclusiveGroups(other).some(g => groups.has(g)),
+  )
+}
+
+export function findActiveConsoleModules(modules: ModuleInfo[]): ModuleInfo[] {
+  return modules
+    .filter(m => m.enabled && Boolean(m.manifest.ui?.consoleView?.entry))
+    .sort((a, b) => {
+      const aBackend = a.manifest.capabilities?.includes('console-backend') ? 0 : 1
+      const bBackend = b.manifest.capabilities?.includes('console-backend') ? 0 : 1
+      return aBackend - bBackend || a.manifest.name.localeCompare(b.manifest.name)
+    })
+}
+
 export function findActiveConsoleModule(modules: ModuleInfo[]): ModuleInfo | null {
-  return modules.find(
-    m => m.enabled && m.manifest.category === 'console' && Boolean(m.manifest.ui?.consoleView?.entry),
-  ) ?? null
+  return findActiveConsoleModules(modules)[0] ?? null
 }
 
 export function moduleIcon(category: string, id?: string): ReactNode {
@@ -52,9 +81,23 @@ export function moduleIcon(category: string, id?: string): ReactNode {
 export function sourceOriginLabel(mod: ModuleInfo): string {
   if (mod.installKind === 'local-link') return '本地链接'
   if (mod.installKind === 'local-copy') return '本地复制'
+  if (mod.installKind === 'legacy') return '本地目录'
   if (mod.sourceName) return mod.sourceName
   if (mod.sourceId) return mod.sourceId
   return '本地'
+}
+
+export function localInstallBadge(mod: ModuleInfo): { label: string, title: string } | null {
+  if (mod.installKind === 'local-link') {
+    return { label: '本地链接', title: `本地链接目录：${mod.dir}` }
+  }
+  if (mod.installKind === 'local-copy') {
+    return { label: '本地复制', title: '从本机目录或压缩包复制安装' }
+  }
+  if (mod.installKind === 'legacy') {
+    return { label: '本地目录', title: `本地目录：${mod.dir}` }
+  }
+  return null
 }
 
 export function findUpdateOffer(

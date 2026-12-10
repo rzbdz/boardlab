@@ -12,13 +12,13 @@ import {
   shortLink,
   type KvItem,
 } from '../../components/index.ts'
-import { findActiveConsoleModule } from '../modules/moduleHelpers.tsx'
+import { findActiveConsoleModules } from '../modules/moduleHelpers.tsx'
 import { buildBoardMenu } from './boardMenu.ts'
 import type { BoardPrompt } from './BoardPromptDialog.tsx'
 import { BOARD_MODE_LABEL, boardControlLabel, getBoardRowMeta } from './boardState.ts'
 import { ModuleConsoleFrame } from './ModuleConsoleFrame.tsx'
 
-export type BoardSheetTab = 'overview' | 'console' | 'conn'
+export type BoardSheetTab = 'overview' | 'conn' | 'console' | `console:${string}`
 
 export function BoardSheet({
   board,
@@ -34,13 +34,26 @@ export function BoardSheet({
   onPrompt: (prompt: BoardPrompt) => void
 }) {
   const { state, modules, you, busy, run, toast, confirm, refresh } = useShell()
-  const activeConsole = findActiveConsoleModule(modules)
-  const consoleLabel = activeConsole?.manifest.ui?.consoleView?.label || '控制台'
-  const effectiveTab: BoardSheetTab = tab === 'console' && !activeConsole ? 'overview' : tab
+  const consoleModules = findActiveConsoleModules(modules)
+  const consoleTabs = consoleModules.map(mod => ({
+    key: `console:${mod.manifest.id}` as BoardSheetTab,
+    label: mod.manifest.ui?.consoleView?.label || (consoleModules.length > 1 ? mod.manifest.name : '控制台'),
+    mod,
+  }))
+  const resolvedConsole = tab === 'console'
+    ? consoleTabs[0] ?? null
+    : tab.startsWith('console:')
+      ? consoleTabs.find(item => item.key === tab) ?? null
+      : null
+  const effectiveTab: BoardSheetTab = (tab === 'console' || tab.startsWith('console:'))
+    ? (resolvedConsole ? resolvedConsole.key : 'overview')
+    : tab
 
   useEffect(() => {
-    if (tab === 'console' && !activeConsole) onTabChange('overview')
-  }, [tab, activeConsole, onTabChange])
+    if ((tab === 'console' || tab.startsWith('console:')) && !resolvedConsole) {
+      onTabChange('overview')
+    }
+  }, [tab, resolvedConsole, onTabChange])
 
   const meta = getBoardRowMeta(board, state.slots, you)
   const nextWaiter = board.waiters[0]
@@ -54,7 +67,7 @@ export function BoardSheet({
     run,
     confirm,
     onPrompt,
-    hasConsole: Boolean(activeConsole),
+    hasConsole: consoleTabs.length > 0,
     excludePrimary: true,
   })
 
@@ -122,12 +135,12 @@ export function BoardSheet({
       menuItems={menuItems}
       tabs={[
         { key: 'overview', label: '概览' },
-        ...(activeConsole ? [{ key: 'console' as const, label: consoleLabel }] : []),
+        ...consoleTabs.map(item => ({ key: item.key, label: item.label })),
         { key: 'conn', label: '连接' },
       ]}
       activeTab={effectiveTab}
       onTabChange={onTabChange}
-      consoleMode={effectiveTab === 'console'}
+      consoleMode={Boolean(resolvedConsole)}
       onClose={onClose}
     >
       {effectiveTab === 'overview' && (
@@ -176,11 +189,12 @@ export function BoardSheet({
         </div>
       )}
 
-      {effectiveTab === 'console' && activeConsole?.manifest.ui?.consoleView?.entry && (
+      {resolvedConsole?.mod.manifest.ui?.consoleView?.entry && (
         <ModuleConsoleFrame
-          moduleId={activeConsole.manifest.id}
-          entry={activeConsole.manifest.ui.consoleView.entry}
-          label={consoleLabel}
+          key={resolvedConsole.mod.manifest.id}
+          moduleId={resolvedConsole.mod.manifest.id}
+          entry={resolvedConsole.mod.manifest.ui.consoleView.entry}
+          label={resolvedConsole.label}
           board={board}
           canSend={meta.mine && meta.canControl}
           onToast={toast}

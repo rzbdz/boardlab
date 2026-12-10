@@ -361,8 +361,10 @@ export interface ModuleManifest {
   description?: string
   entry: string
   contracts: string[]
-  /** Optional generic capabilities declared by the module (e.g. ["external-boards"]). */
+  /** Optional generic capabilities declared by the module (e.g. ["external-boards"], ["console-backend"]). */
   capabilities?: string[]
+  /** Optional mutual-exclusion group name; at most one enabled module may hold a given group. */
+  exclusiveGroup?: string
   /** Optional MCP tools exposed by this module when enabled. */
   mcp?: {
     tools?: ModuleMcpTool[]

@@ -382,6 +382,54 @@ describe('script slots', () => {
     expect([...bench.names.values()]).not.toContain('gemini')
   })
 
+  it('serializes concurrent console bindings from restores and proposal applies', async () => {
+    const bench = new Bench([{ slot: 4, serial: ['/dev/serial/by-path/a', '/dev/serial/by-path/b'], usb: [] }])
+    const db = openDatabase(join(dir, 'boards.sqlite'))
+    const base = bench.options(db, { firmwareDir: join(dir, 'firmware') })
+    const inFlight = new Map<string, number>()
+    const maxInFlight = new Map<string, number>()
+    const svc = new BoardService({
+      ...base,
+      mux: {
+        ...base.mux,
+        start: async (adapter, alias) => {
+          const current = (inFlight.get(alias) ?? 0) + 1
+          inFlight.set(alias, current)
+          maxInFlight.set(alias, Math.max(maxInFlight.get(alias) ?? 0, current))
+          try {
+            await new Promise(resolve => setTimeout(resolve, 15))
+            return await base.mux.start(adapter, alias)
+          } finally {
+            inFlight.set(alias, (inFlight.get(alias) ?? 1) - 1)
+          }
+        },
+      },
+    })
+    svc.saveScriptSlot('user:troy', { slot: 4, resetScript: 'echo off-on' })
+    svc.addBoard('user:troy', {
+      name: 'gemini',
+      slot: 4,
+      chips: [
+        { die: 'die0', serialPath: '/dev/serial/by-path/a', alias: 'gemini-die0' },
+        { die: 'die1', serialPath: '/dev/serial/by-path/b', alias: 'gemini-die1' },
+      ],
+    })
+    db.prepare(`INSERT INTO proposals(id, scan_id, kind, board, slot, summary, change, status) VALUES(?,?,?,?,?,?,?,'pending')`)
+      .run('prop-1', 'scan-1', 'serial-moved', 'gemini', 4, 'gemini.die0 串口更新', JSON.stringify({ die: 'die0', serialPath: '/dev/serial/by-path/a' }))
+
+    const [first, second] = await Promise.all([
+      svc.restoreConsoles(),
+      svc.restoreConsoles(),
+      svc.resolveProposals('user:troy', ['prop-1'], 'apply'),
+    ])
+    expect(first).toEqual([])
+    expect(second).toEqual([])
+    expect(maxInFlight.get('gemini-die0')).toBe(1)
+    expect(maxInFlight.get('gemini-die1')).toBe(1)
+    expect(inFlight.get('gemini-die0')).toBe(0)
+    expect(inFlight.get('gemini-die1')).toBe(0)
+  })
+
   it('runs scripts with bash or their own interpreter, with the slot in the environment, and stops hung ones', async () => {
     const { scriptRunner } = await import('../src/server/hardware.ts')
     expect(await scriptRunner.run('echo "slot $BOARDS_SLOT $BOARDS_ACTION"; echo oops >&2; exit 3', { BOARDS_SLOT: '5', BOARDS_ACTION: 'reset' }, 5000))
