@@ -24,7 +24,7 @@ import type { MuxSession } from './serial-mux.ts'
 import type { DynamicToolAdapter, McpToolDefinition } from './mcp/types.ts'
 import { ModuleManager } from './modules/manager.ts'
 import { ExternalBridgeError } from './modules/external-bridge.ts'
-import { defaultRepoRoot, readBuildInfo, type UpdateCheckResult, type UpdateDriver } from './updates.ts'
+import { defaultRepoRoot, readBuildInfo, readSourceInfo, reconcileBoardlabUpdate, type CurrentBuildInfo, type SourceBuildInfo, type UpdateCheckResult, type UpdateDriver } from './updates.ts'
 
 export class BoardError extends Error {
   constructor(readonly code: 'not-found' | 'invalid' | 'locked' | 'forbidden' | 'conflict' | 'hardware', message: string) { super(message) }
@@ -1614,9 +1614,27 @@ export class BoardService {
     this.setSetting('update.cached_check', JSON.stringify({ check, checkedAt: this.iso() }))
   }
 
-  private currentBuildInfo() {
+  private currentBuildInfo(): CurrentBuildInfo {
     if (this.updateDriver) return this.updateDriver.current()
     return readBuildInfo(defaultRepoRoot())
+  }
+
+  private sourceBuildInfo(running: CurrentBuildInfo): SourceBuildInfo {
+    if (this.updateDriver?.source) return this.updateDriver.source()
+    if (this.updateDriver) return { commit: running.commit, shortCommit: running.shortCommit, tag: running.tag }
+    return readSourceInfo(defaultRepoRoot())
+  }
+
+  private upgradeBlockReason(): string | null {
+    const lockedBoards = this.boards().filter(b => b.lease !== null)
+    if (lockedBoards.length > 0) {
+      const names = lockedBoards.map(b => `${b.name}（${b.lease!.holder}）`).join('、')
+      return `当前有 ${lockedBoards.length} 块板子持锁中（${names}）`
+    }
+    if (this.latestScan()?.status === 'running') {
+      return '当前正在执行扫描'
+    }
+    return null
   }
 
   private computeModuleUpdates(): ModuleUpdateItem[] {
@@ -1652,52 +1670,18 @@ export class BoardService {
 
   updatesSummary(): UpdatesSummary {
     const channel = this.updateChannel()
-    const current = this.currentBuildInfo()
+    const running = this.currentBuildInfo()
+    const source = this.sourceBuildInfo(running)
     const cached = this.cachedBoardlabCheck()
-    const matchingCache = cached && cached.check.channel === channel ? cached : null
     const ignoredMap = this.ignoredBoardlabMap()
-    const ignoredVer = ignoredMap[channel] ?? null
-
-    let boardlab: BoardlabUpdateInfo
-    if (matchingCache) {
-      const c = matchingCache.check
-      const isIgnored = Boolean(c.updateAvailable && c.latestVersion && ignoredVer === c.latestVersion)
-      boardlab = {
-        channel,
-        currentVersion: current.version,
-        currentCommit: current.shortCommit,
-        currentTag: current.tag,
-        latestVersion: c.latestVersion,
-        latestCommit: c.latestCommit,
-        latestSummary: c.latestSummary,
-        behindCount: c.behindCount,
-        status: c.status,
-        updateAvailable: c.updateAvailable,
-        ignored: isIgnored,
-        ignoredVersion: ignoredVer,
-        checkedAt: matchingCache.checkedAt,
-        error: c.error,
-        upgrading: this.boardlabUpgrading,
-      }
-    } else {
-      boardlab = {
-        channel,
-        currentVersion: current.version,
-        currentCommit: current.shortCommit,
-        currentTag: current.tag,
-        latestVersion: null,
-        latestCommit: null,
-        latestSummary: null,
-        behindCount: null,
-        status: 'unknown',
-        updateAvailable: false,
-        ignored: false,
-        ignoredVersion: ignoredVer,
-        checkedAt: null,
-        error: null,
-        upgrading: this.boardlabUpgrading,
-      }
-    }
+    const boardlab = reconcileBoardlabUpdate({
+      channel,
+      running,
+      source,
+      cached,
+      ignoredVersion: ignoredMap[channel] ?? null,
+      upgrading: this.boardlabUpgrading,
+    })
 
     const modules = this.computeModuleUpdates()
     const pendingModuleCount = modules.filter(m => !m.ignored).length
@@ -1795,13 +1779,9 @@ export class BoardService {
     if (!this.updateDriver) {
       throw new BoardError('invalid', '当前实例未启用 BoardLab 升级驱动')
     }
-    const lockedBoards = this.boards().filter(b => b.lease !== null)
-    if (lockedBoards.length > 0) {
-      const names = lockedBoards.map(b => `${b.name}（${b.lease!.holder}）`).join('、')
-      throw new BoardError('conflict', `当前有 ${lockedBoards.length} 块板子持锁中（${names}），请全部放锁后再升级`)
-    }
-    if (this.latestScan()?.status === 'running') {
-      throw new BoardError('conflict', '当前正在执行扫描，请等待扫描结束后再升级')
+    const blocked = this.upgradeBlockReason()
+    if (blocked) {
+      throw new BoardError('conflict', `${blocked}，请全部放锁或等待扫描结束后再升级`)
     }
     if (this.boardlabUpgrading) {
       throw new BoardError('conflict', 'BoardLab 正在升级中，请勿重复操作')
@@ -1815,18 +1795,28 @@ export class BoardService {
       this.setSetting('update.channel', channel)
     }
 
+    const preSummary = this.updatesSummary().boardlab
+    const isLocalDeploy = preSummary.channel === channel && preSummary.status === 'undeployed'
+
     this.boardlabUpgrading = true
     this.changed(null)
     try {
-      const check = await this.updateDriver.check(channel)
-      const res = await this.updateDriver.upgrade(channel, check.latestVersion)
+      const targetRef = isLocalDeploy
+        ? (preSummary.sourceCommit ?? preSummary.latestVersion)
+        : (await this.updateDriver.check(channel)).latestVersion
+      const res = await this.updateDriver.upgrade(channel, targetRef, {
+        canRestart: () => this.upgradeBlockReason(),
+      })
       const ignored = this.ignoredBoardlabMap()
       delete ignored[channel]
       this.setIgnoredBoardlabMap(ignored)
-      const postCheck = await this.updateDriver.check(channel).catch(() => null)
-      if (postCheck) this.saveCachedBoardlabCheck(postCheck)
-      else this.setSetting('update.cached_check', null)
-      this.record(actor, null, 'boardlab-upgrade', `${res.fromVersion} → ${res.toVersion} (${channel})`, true, res.message)
+      if (!res.deployOnly) {
+        const postCheck = await this.updateDriver.check(channel).catch(() => null)
+        if (postCheck) this.saveCachedBoardlabCheck(postCheck)
+        else this.setSetting('update.cached_check', null)
+      }
+      const suffix = res.deployOnly ? `${channel}, 部署` : channel
+      this.record(actor, null, 'boardlab-upgrade', `${res.fromVersion} → ${res.toVersion} (${suffix})`, true, res.message)
       this.changed(null)
       return res
     } catch (err) {

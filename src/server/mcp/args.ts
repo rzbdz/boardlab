@@ -28,8 +28,13 @@ export function asStringArray(v: unknown, name: string): string[] {
 
 export function formatUpdateNotice(updates: UpdatesSummary): string | null {
   const parts: string[] = []
-  if (updates.hasBoardlabUpdate && updates.boardlab.latestVersion) {
-    parts.push(`BoardLab (${updates.boardlab.channel}) 有新版本 ${updates.boardlab.latestVersion} 可用`)
+  if (updates.hasBoardlabUpdate) {
+    if (updates.boardlab.status === 'undeployed') {
+      const target = updates.boardlab.sourceCommit ?? updates.boardlab.latestVersion ?? '最新提交'
+      parts.push(`BoardLab 源码已是最新（${target}），但尚未部署`)
+    } else if (updates.boardlab.latestVersion) {
+      parts.push(`BoardLab (${updates.boardlab.channel}) 有新版本 ${updates.boardlab.latestVersion} 可用`)
+    }
   }
   if (updates.pendingModuleCount > 0) {
     parts.push(`${updates.pendingModuleCount} 个模块有新版本可用`)

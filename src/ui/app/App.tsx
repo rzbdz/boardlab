@@ -160,11 +160,11 @@ export function App() {
     if (location.hash !== nextHash) history.replaceState(null, '', nextHash)
   }, [])
 
-  const run = useCallback(async (label: string, fn: () => Promise<unknown>): Promise<boolean> => {
+  const run = useCallback(async (label: string | ((result: unknown) => string), fn: () => Promise<unknown>): Promise<boolean> => {
     setBusy(true)
     try {
-      await fn()
-      toast(label)
+      const result = await fn()
+      toast(typeof label === 'function' ? label(result) : label)
       return true
     } catch (error) {
       toast((error as Error).message, true)

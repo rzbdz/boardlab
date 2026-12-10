@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process'
+import { execFile, execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -8,7 +8,8 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { openDatabase } from '../src/server/db.ts'
 import { serve } from '../src/server/http.ts'
 import { BoardService } from '../src/server/service.ts'
-import { parseRemoteSemverTags, type CurrentBuildInfo, type UpdateCheckResult, type UpdateDriver } from '../src/server/updates.ts'
+import { createGitUpdateDriver, parseRemoteSemverTags, type CurrentBuildInfo, type ExecFn, type UpdateCheckResult, type UpdateDriver } from '../src/server/updates.ts'
+import { formatUpdateNotice } from '../src/server/mcp/args.ts'
 import { BoardsClient } from '../src/shared/client.ts'
 import { compareSemver } from '../src/shared/semver.ts'
 import type { ModuleManifest, RegistryDocument, UpdateChannel, UpgradeResult } from '../src/shared/types.ts'
@@ -341,6 +342,258 @@ describe('BoardLab updates, ignores, channels, and lock-gated upgrade', () => {
       expect(summary.modules.find(m => m.id === 'tools-beta')?.ignored).toBe(false)
     } finally {
       await server.close()
+      service.modulesManager.stopAll()
+      db.close()
+    }
+  })
+})
+
+function git(args: string[], cwd: string): string {
+  return execFileSync('git', ['-c', 'commit.gpgsign=false', '-c', 'tag.gpgsign=false', ...args], {
+    cwd,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  }).trim()
+}
+
+function makeTempGitPair(): { root: string, bareDir: string, workDir: string, c1: string, c1Short: string } {
+  const root = makeTempDir('updates-git-')
+  const bareDir = join(root, 'origin.git')
+  const workDir = join(root, 'checkout')
+  mkdirSync(bareDir, { recursive: true })
+  git(['init', '--bare', '-b', 'main'], bareDir)
+  git(['clone', bareDir, workDir], root)
+  git(['config', 'user.name', 'Test User'], workDir)
+  git(['config', 'user.email', 'test@example.com'], workDir)
+  writeFileSync(join(workDir, '.gitignore'), 'dist/\n')
+  writeFileSync(join(workDir, 'package.json'), JSON.stringify({ name: 'boardlab-test', version: '0.1.0' }) + '\n')
+  writeFileSync(join(workDir, 'README.md'), 'v1\n')
+  git(['add', '.'], workDir)
+  git(['commit', '-m', 'initial commit'], workDir)
+  git(['push', '-u', 'origin', 'main'], workDir)
+  const c1 = git(['rev-parse', 'HEAD'], workDir)
+  const c1Short = git(['rev-parse', '--short', 'HEAD'], workDir)
+  mkdirSync(join(workDir, 'dist'), { recursive: true })
+  writeFileSync(join(workDir, 'dist', 'build-info.json'), JSON.stringify({
+    version: '0.1.0',
+    commit: c1,
+    shortCommit: c1Short,
+    tag: null,
+    builtAt: '2026-01-01T00:00:00.000Z',
+  }, null, 2) + '\n')
+  return { root, bareDir, workDir, c1, c1Short }
+}
+
+function makeStubExec(calls: Array<{ cmd: string, args: string[] }>): ExecFn {
+  return async (cmd, args, cwd, timeoutMs = 20_000) => {
+    calls.push({ cmd, args: [...args] })
+    if (cmd === 'pnpm') return 'ok'
+    return await new Promise((resolvePromise, rejectPromise) => {
+      execFile(cmd, args, { cwd, timeout: timeoutMs, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } }, (err, stdout, stderr) => {
+        if (err) rejectPromise(new Error(`${stderr || stdout || err.message}`.trim()))
+        else resolvePromise(String(stdout ?? '').trim())
+      })
+    })
+  }
+}
+
+describe('running build snapshot, undeployed detection, and deploy-only upgrade', () => {
+  it('snapshots running build-info.json at startup and ignores later rewrites', () => {
+    const { workDir, c1, c1Short } = makeTempGitPair()
+    const driver = createGitUpdateDriver(workDir)
+    expect(driver.current()).toEqual({
+      version: '0.1.0',
+      commit: c1,
+      shortCommit: c1Short,
+      tag: null,
+      builtAt: '2026-01-01T00:00:00.000Z',
+    })
+
+    // Advance HEAD and rewrite dist/build-info.json as a later build would.
+    writeFileSync(join(workDir, 'README.md'), 'v2\n')
+    git(['add', 'README.md'], workDir)
+    git(['commit', '-m', 'second commit'], workDir)
+    const c2 = git(['rev-parse', 'HEAD'], workDir)
+    const c2Short = git(['rev-parse', '--short', 'HEAD'], workDir)
+    writeFileSync(join(workDir, 'dist', 'build-info.json'), JSON.stringify({
+      version: '0.2.0',
+      commit: c2,
+      shortCommit: c2Short,
+      tag: 'v0.2.0',
+      builtAt: '2026-01-02T00:00:00.000Z',
+    }) + '\n')
+
+    // Running build snapshot must stay at c1 while source() reflects HEAD (c2).
+    expect(driver.current().commit).toBe(c1)
+    expect(driver.current().shortCommit).toBe(c1Short)
+    expect(driver.current().version).toBe('0.1.0')
+    expect(driver.source?.().commit).toBe(c2)
+    expect(driver.source?.().shortCommit).toBe(c2Short)
+  })
+
+  it('reports undeployed when HEAD is ahead of running build and equals origin/main, even if remote is unreachable', async () => {
+    const { bareDir, workDir, c1Short } = makeTempGitPair()
+    const driver = createGitUpdateDriver(workDir)
+
+    // Advance checkout HEAD and push to origin/main without rebuilding/restarting.
+    writeFileSync(join(workDir, 'README.md'), 'v2\n')
+    git(['add', 'README.md'], workDir)
+    git(['commit', '-m', 'feat: new commit'], workDir)
+    git(['push', 'origin', 'main'], workDir)
+    const c2Short = git(['rev-parse', '--short', 'HEAD'], workDir)
+
+    const previewCheck = await driver.check('preview')
+    expect(previewCheck.status).toBe('undeployed')
+    expect(previewCheck.updateAvailable).toBe(true)
+    expect(previewCheck.currentCommit).toBe(c1Short)
+    expect(previewCheck.latestCommit).toBe(c2Short)
+
+    // Remove the bare remote so git fetch/ls-remote fail; must still report undeployed.
+    rmSync(bareDir, { recursive: true, force: true })
+    const offlinePreview = await driver.check('preview')
+    expect(offlinePreview.status).toBe('undeployed')
+    expect(offlinePreview.updateAvailable).toBe(true)
+    expect(offlinePreview.latestCommit).toBe(c2Short)
+
+    const offlineStable = await driver.check('stable')
+    expect(offlineStable.status).toBe('undeployed')
+    expect(offlineStable.updateAvailable).toBe(true)
+    expect(offlineStable.latestCommit).toBe(c2Short)
+  })
+
+  it('deploys without git fetch/pull in undeployed state, calls restart hook, and skips restart when lock callback blocks', async () => {
+    const { bareDir, workDir, c1Short } = makeTempGitPair()
+    const calls: Array<{ cmd: string, args: string[] }> = []
+    let restartCount = 0
+    const driver = createGitUpdateDriver(workDir, {
+      exec: makeStubExec(calls),
+      scheduleRestart: () => { restartCount += 1 },
+    })
+
+    // Advance HEAD and break remote so any network git op would fail.
+    writeFileSync(join(workDir, 'README.md'), 'v2\n')
+    git(['add', 'README.md'], workDir)
+    git(['commit', '-m', 'feat: local pulled commit'], workDir)
+    const c2Short = git(['rev-parse', '--short', 'HEAD'], workDir)
+    rmSync(bareDir, { recursive: true, force: true })
+
+    const res = await driver.upgrade('preview', c2Short)
+    expect(res.ok).toBe(true)
+    expect(res.deployOnly).toBe(true)
+    expect(res.fromVersion).toBe(c1Short)
+    expect(res.toVersion).toBe(c2Short)
+    expect(res.restartScheduled).toBe(true)
+    expect(restartCount).toBe(1)
+
+    // Assert zero git fetch/pull/checkout/ls-remote calls occurred.
+    const gitSubcmds = calls.filter(c => c.cmd === 'git').map(c => c.args[0])
+    expect(gitSubcmds).toEqual(['status'])
+    expect(calls.some(c => c.cmd === 'pnpm' && c.args[0] === 'install')).toBe(true)
+    expect(calls.some(c => c.cmd === 'pnpm' && c.args[0] === 'run' && c.args[1] === 'build')).toBe(true)
+
+    // Pre-restart lock callback returning a reason skips restart and returns ok with restartScheduled=false.
+    restartCount = 0
+    const blocked = await driver.upgrade('preview', c2Short, {
+      canRestart: () => '当前有 1 块板子持锁中（k3-1）',
+    })
+    expect(blocked.ok).toBe(true)
+    expect(blocked.restartScheduled).toBe(false)
+    expect(blocked.message).toContain('持锁中')
+    expect(restartCount).toBe(0)
+  })
+
+  it('goes through fetch/checkout/pull when checkout HEAD is behind origin/main', async () => {
+    const { root, bareDir, workDir } = makeTempGitPair()
+    const calls: Array<{ cmd: string, args: string[] }> = []
+    let restartCount = 0
+    const driver = createGitUpdateDriver(workDir, {
+      exec: makeStubExec(calls),
+      scheduleRestart: () => { restartCount += 1 },
+    })
+
+    // Push a newer commit from a second clone so workDir is behind origin/main.
+    const otherDir = join(root, 'other')
+    git(['clone', bareDir, otherDir], root)
+    git(['config', 'user.name', 'Other'], otherDir)
+    git(['config', 'user.email', 'other@example.com'], otherDir)
+    writeFileSync(join(otherDir, 'README.md'), 'v2 from remote\n')
+    git(['add', 'README.md'], otherDir)
+    git(['commit', '-m', 'remote commit'], otherDir)
+    git(['push', 'origin', 'main'], otherDir)
+    const remoteShort = git(['rev-parse', '--short', 'HEAD'], otherDir)
+
+    const check = await driver.check('preview')
+    expect(check.status).toBe('update-available')
+    expect(check.behindCount).toBe(1)
+    expect(check.latestCommit).toBe(remoteShort)
+
+    calls.length = 0
+    const res = await driver.upgrade('preview', check.latestVersion)
+    expect(res.ok).toBe(true)
+    expect(res.deployOnly).toBe(false)
+    expect(res.restartScheduled).toBe(true)
+    expect(restartCount).toBe(1)
+
+    const gitSubcmds = calls.filter(c => c.cmd === 'git').map(c => c.args[0])
+    expect(gitSubcmds).toContain('fetch')
+    expect(gitSubcmds).toContain('pull')
+    expect(git(['rev-parse', '--short', 'HEAD'], workDir)).toBe(remoteShort)
+  })
+
+  it('service.updatesSummary reports undeployed locally without any network check and records deploy history', async () => {
+    const { root, bareDir, workDir, c1Short } = makeTempGitPair()
+    const calls: Array<{ cmd: string, args: string[] }> = []
+    let restartCount = 0
+    const driver = createGitUpdateDriver(workDir, {
+      exec: makeStubExec(calls),
+      scheduleRestart: () => { restartCount += 1 },
+    })
+
+    // Advance HEAD and delete remote; never call checkUpdates()!
+    writeFileSync(join(workDir, 'README.md'), 'v2\n')
+    git(['add', 'README.md'], workDir)
+    git(['commit', '-m', 'feat: pulled without rebuild'], workDir)
+    const c2Short = git(['rev-parse', '--short', 'HEAD'], workDir)
+    rmSync(bareDir, { recursive: true, force: true })
+
+    const db = openDatabase(join(root, 'boards.sqlite'))
+    const bench = new Bench([])
+    const service = new BoardService({
+      ...bench.options(db),
+      modulesDir: null,
+      labs: {},
+      updateDriver: driver,
+    })
+
+    try {
+      // Switch setting directly to preview without network check.
+      db.prepare(`INSERT OR REPLACE INTO settings(key, value) VALUES('update.channel', 'preview')`).run()
+
+      const summary = service.updatesSummary()
+      expect(summary.boardlab.status).toBe('undeployed')
+      expect(summary.boardlab.updateAvailable).toBe(true)
+      expect(summary.hasBoardlabUpdate).toBe(true)
+      expect(summary.boardlab.runningCommit).toBe(c1Short)
+      expect(summary.boardlab.sourceCommit).toBe(c2Short)
+      expect(summary.boardlab.checkedAt).toBeNull()
+      expect(calls).toHaveLength(0)
+
+      const notice = formatUpdateNotice(summary)
+      expect(notice).toContain(c2Short)
+      expect(notice).toContain('未部署')
+
+      // Deploy via service.upgradeBoardlab: no network check, history records `(preview, 部署)`.
+      const upg = await service.upgradeBoardlab('user:troy')
+      expect(upg.ok).toBe(true)
+      expect(upg.deployOnly).toBe(true)
+      expect(upg.restartScheduled).toBe(true)
+      expect(restartCount).toBe(1)
+      expect(calls.filter(c => c.cmd === 'git').map(c => c.args[0])).toEqual(['status'])
+
+      const actions = service.history(10).actions
+      const rec = actions.find(a => a.kind === 'boardlab-upgrade')
+      expect(rec?.detail).toBe(`${c1Short} → ${c2Short} (preview, 部署)`)
+    } finally {
       service.modulesManager.stopAll()
       db.close()
     }

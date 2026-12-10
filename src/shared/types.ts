@@ -198,6 +198,7 @@ export type UpdateChannel = 'stable' | 'preview'
 
 export type BoardlabUpdateStatus =
   | 'up-to-date'
+  | 'undeployed'
   | 'update-available'
   | 'no-tags'
   | 'ahead'
@@ -209,6 +210,14 @@ export interface BoardlabUpdateInfo {
   currentVersion: string
   currentCommit: string | null
   currentTag: string | null
+  /** Build identity of the currently running boardd process (snapshotted at startup). */
+  runningVersion: string
+  runningCommit: string | null
+  runningTag: string | null
+  builtAt: string | null
+  /** Current local git checkout HEAD identity. */
+  sourceCommit: string | null
+  sourceTag: string | null
   latestVersion: string | null
   latestCommit: string | null
   latestSummary: string | null
@@ -244,6 +253,7 @@ export interface UpgradeResult {
   channel: UpdateChannel
   fromVersion: string
   toVersion: string
+  deployOnly?: boolean
   restartScheduled: boolean
   message: string
 }
