@@ -54,6 +54,11 @@ export function validateManifest(manifest: unknown, where: string): ModuleManife
   if (!Array.isArray(m.contracts) || !m.contracts.every(c => typeof c === 'string')) {
     throw new Error(`${where}: manifest.json 的 contracts 必须是字符串数组`)
   }
+  if (m.exclusiveGroup !== undefined) {
+    if (typeof m.exclusiveGroup !== 'string' || !/^[a-z0-9][a-z0-9_.:-]{0,63}$/i.test(m.exclusiveGroup.trim())) {
+      throw new Error(`${where}: manifest.json 的 exclusiveGroup 格式不合法`)
+    }
+  }
   if (m.mcp !== undefined) {
     if (!m.mcp || typeof m.mcp !== 'object') throw new Error(`${where}: manifest.json 的 mcp 必须是对象`)
     const tools = (m.mcp as { tools?: unknown }).tools

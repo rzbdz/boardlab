@@ -24,8 +24,17 @@ import { ModuleMarketplace, validateManifest } from './marketplace.ts'
 import { ProcessProvider } from './process-provider.ts'
 import type { ModuleInfo, ModuleManifest, ModuleMcpTool, ModuleUiAction } from './types.ts'
 
-/** Categories where at most one module may be enabled at any time. */
-const EXCLUSIVE_CATEGORIES = new Set(['console'])
+/** Exclusive resource groups a module belongs to. At most one enabled module may hold each group. */
+export function moduleExclusiveGroups(manifest: Pick<ModuleManifest, 'capabilities' | 'exclusiveGroup'>): string[] {
+  const groups = new Set<string>()
+  if (manifest.capabilities?.includes('console-backend')) {
+    groups.add('console-backend')
+  }
+  if (typeof manifest.exclusiveGroup === 'string' && manifest.exclusiveGroup.trim()) {
+    groups.add(manifest.exclusiveGroup.trim())
+  }
+  return [...groups]
+}
 
 const LEGACY_MODULE_ID_MAP: Record<string, string> = {
   'power-home-assistant': 'control-home-assistant',
@@ -63,6 +72,8 @@ export interface ModuleManagerOptions {
   socketPath?: string | null
   /** Callback fired whenever an external-board module emits board/lease events. */
   onExternalEvent?: (event: BoardEvent) => void
+  /** Callback fired when a console-backend module attaches its IPC bridge (for hot-switch restore). */
+  onConsoleBackendReady?: (moduleId: string) => void
 }
 
 export class ModuleManager {
@@ -77,6 +88,7 @@ export class ModuleManager {
   private readonly stateDir: string | null
   private socketPath: string | null
   private readonly onExternalEvent?: (event: BoardEvent) => void
+  private readonly onConsoleBackendReady?: (moduleId: string) => void
   private readonly installedDir: string | null
   readonly marketplace: ModuleMarketplace | null
 
@@ -90,6 +102,7 @@ export class ModuleManager {
     this.stateDir = options.stateDir ?? (options.managedRoot ? dirname(options.managedRoot) : null)
     this.socketPath = options.socketPath ?? null
     this.onExternalEvent = options.onExternalEvent
+    this.onConsoleBackendReady = options.onConsoleBackendReady
     this.installedDir = this.managedRoot ? join(this.managedRoot, 'installed') : null
     if (this.managedRoot && this.installedDir) {
       mkdirSync(this.installedDir, { recursive: true })
@@ -177,6 +190,7 @@ export class ModuleManager {
         const bridge = new ConsoleBackendBridge(id, ipcSocket, event => this.onExternalEvent?.(event))
         this.consoleBridges.set(id, bridge)
         bridge.start()
+        this.onConsoleBackendReady?.(id)
       }
     }
     if (caps.includes('external-boards') || !caps.includes('console-backend')) {
@@ -217,7 +231,7 @@ export class ModuleManager {
 
   activeConsoleModule(): ModuleInfo | null {
     for (const [id, rec] of this.modules.entries()) {
-      if (this.enabledSet.has(id) && rec.manifest.category === 'console') {
+      if (this.enabledSet.has(id) && rec.manifest.capabilities?.includes('console-backend')) {
         return this.toInfo(id, rec)
       }
     }
@@ -226,34 +240,52 @@ export class ModuleManager {
 
   activeConsoleBackend(): ConsoleBackendBridge | null {
     for (const [id, rec] of this.modules.entries()) {
-      if (this.enabledSet.has(id) && rec.manifest.category === 'console') {
+      if (this.enabledSet.has(id) && rec.manifest.capabilities?.includes('console-backend')) {
         return this.consoleBridges.get(id) ?? null
       }
     }
     return null
   }
 
-  private hasOtherEnabledInExclusiveCategory(category: string, excludeId: string): boolean {
-    if (!EXCLUSIVE_CATEGORIES.has(category)) return false
+  private hasConflictingEnabledModule(manifest: Pick<ModuleManifest, 'capabilities' | 'exclusiveGroup'>, excludeId: string): boolean {
+    const groups = new Set(moduleExclusiveGroups(manifest))
+    if (groups.size === 0) return false
     for (const [id, rec] of this.modules.entries()) {
-      if (id !== excludeId && this.enabledSet.has(id) && rec.manifest.category === category) {
+      if (id === excludeId || !this.enabledSet.has(id)) continue
+      if (moduleExclusiveGroups(rec.manifest).some(g => groups.has(g))) {
         return true
       }
     }
     return false
   }
 
-  private disableOtherModulesInCategory(category: string, keepId: string): string[] {
-    if (!EXCLUSIVE_CATEGORIES.has(category)) return []
+  private stopConsoleBackendAndProvider(id: string, provider: ProcessProvider | null): void {
+    const prevConsole = this.consoleBridges.get(id)
+    this.detachBridge(id)
+    if (prevConsole && provider) {
+      const stopTimer = setTimeout(() => { provider.stop() }, 500)
+      stopTimer.unref()
+      void prevConsole.stopAllAliases().catch(() => {}).finally(() => {
+        clearTimeout(stopTimer)
+        provider.stop()
+      })
+    } else {
+      provider?.stop()
+    }
+  }
+
+  private disableConflictingModules(manifest: Pick<ModuleManifest, 'capabilities' | 'exclusiveGroup'>, keepId: string): string[] {
+    const groups = new Set(moduleExclusiveGroups(manifest))
+    if (groups.size === 0) return []
     const disabled: string[] = []
     for (const [id, rec] of this.modules.entries()) {
-      if (id === keepId || rec.manifest.category !== category || !this.enabledSet.has(id)) continue
+      if (id === keepId || !this.enabledSet.has(id)) continue
+      if (!moduleExclusiveGroups(rec.manifest).some(g => groups.has(g))) continue
       this.enabledSet.delete(id)
       this.db.prepare('UPDATE modules SET enabled=0 WHERE id=?').run(id)
-      this.detachBridge(id)
-      if (rec.provider) {
-        rec.provider.stop()
-      }
+      const provider = rec.provider
+      if (provider) this.registry.removeProvider(id)
+      this.stopConsoleBackendAndProvider(id, provider)
       disabled.push(id)
     }
     return disabled
@@ -455,7 +487,7 @@ export class ModuleManager {
 
       const dbRow = this.db.prepare('SELECT * FROM modules WHERE id=?').get(manifest.id) as DbModuleRow | undefined
       const rawEnabled = dbRow !== undefined ? dbRow.enabled === 1 : true
-      const isEnabled = rawEnabled && !this.hasOtherEnabledInExclusiveCategory(manifest.category, manifest.id)
+      const isEnabled = rawEnabled && !this.hasConflictingEnabledModule(manifest, manifest.id)
       const isSymlink = (() => { try { return lstatSync(dir).isSymbolicLink() } catch { return false } })()
       const defaultKind: ManagedModuleRecord['installKind'] = isSymlink ? 'local-link' : (this.installedDir ? 'registry' : 'legacy')
       const installKind = (dbRow?.install_kind as ManagedModuleRecord['installKind']) || defaultKind
@@ -686,7 +718,7 @@ export class ModuleManager {
     if (target === current) return target
 
     if (target) {
-      this.disableOtherModulesInCategory(item.manifest.category, id)
+      this.disableConflictingModules(item.manifest, id)
       this.enabledSet.add(id)
       this.db.prepare('UPDATE modules SET enabled=1 WHERE id=?').run(id)
       item.provider?.stop()
@@ -697,10 +729,7 @@ export class ModuleManager {
     } else {
       this.enabledSet.delete(id)
       this.db.prepare('UPDATE modules SET enabled=0 WHERE id=?').run(id)
-      this.detachBridge(id)
-      if (item.provider) {
-        item.provider.stop()
-      }
+      this.stopConsoleBackendAndProvider(id, item.provider)
     }
     return target
   }
@@ -719,6 +748,7 @@ export class ModuleManager {
     item.installedVersion = manifest.version
     this.db.prepare('UPDATE modules SET installed_version=? WHERE id=?').run(manifest.version, id)
     if (this.enabledSet.has(id)) {
+      this.disableConflictingModules(manifest, id)
       item.provider = this.createProvider(manifest, item.dir)
       this.registry.addProvider(item.provider)
       item.provider.start()
@@ -799,7 +829,7 @@ export class ModuleManager {
       })
 
       const prevConfig = this.getConfig(staged.manifest.id)
-      const shouldEnable = !this.hasOtherEnabledInExclusiveCategory(staged.manifest.category, staged.manifest.id)
+      const shouldEnable = !this.hasConflictingEnabledModule(staged.manifest, staged.manifest.id)
       this.db.prepare(`
         INSERT INTO modules(id, enabled, config, source_id, install_kind, install_path, installed_version, sha256)
         VALUES(?, ?, ?, ?, 'registry', ?, ?, ?)
@@ -835,7 +865,7 @@ export class ModuleManager {
         symlinkSync(absPath, target, 'dir')
       })
       const prevConfig = this.getConfig(manifest.id)
-      const shouldEnable = !this.hasOtherEnabledInExclusiveCategory(manifest.category, manifest.id)
+      const shouldEnable = !this.hasConflictingEnabledModule(manifest, manifest.id)
       this.db.prepare(`
         INSERT INTO modules(id, enabled, config, source_id, install_kind, install_path, installed_version, sha256)
         VALUES(?, ?, ?, NULL, 'local-link', ?, ?, NULL)
@@ -867,7 +897,7 @@ export class ModuleManager {
         }, null, 2) + '\n')
       })
       const prevConfig = this.getConfig(staged.manifest.id)
-      const shouldEnable = !this.hasOtherEnabledInExclusiveCategory(staged.manifest.category, staged.manifest.id)
+      const shouldEnable = !this.hasConflictingEnabledModule(staged.manifest, staged.manifest.id)
       this.db.prepare(`
         INSERT INTO modules(id, enabled, config, source_id, install_kind, install_path, installed_version, sha256)
         VALUES(?, ?, ?, NULL, 'local-copy', ?, ?, ?)

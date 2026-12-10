@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { mkdtempSync, mkdirSync, symlinkSync, writeFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, readFileSync, symlinkSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { openDatabase } from '../src/server/db.ts'
@@ -972,6 +972,7 @@ createInterface({ input: process.stdin }).on('line', (l) => {
       version: '0.1.0',
       entry: 'node index.mjs',
       contracts: ['lab.console@1'],
+      capabilities: ['console-backend'],
       ui: { title: 'Alt Console', consoleView: { label: '扩展终端', entry: 'ui/index.html' } },
     }))
     writeFileSync(join(altModDir, 'index.mjs'), `import { createInterface } from 'node:readline'
@@ -1130,21 +1131,73 @@ createInterface({ input: process.stdin }).on('line', l => {
       }
       expect(receivedInputs.some(x => x.includes('ls'))).toBe(true)
 
-      // 2. Installing a second console module does NOT preempt the active console (Scheme A)
+      // 2. Installing a second console-backend module does NOT preempt the active console backend
       const altMod = await svc.installModule('user:troy', { localPath: altModDir, mode: 'link' })
       expect(altMod.enabled).toBe(false)
       expect(svc.module('console-serial-mux').enabled).toBe(true)
 
-      // 3. Toggling the second console module ON automatically disables the first console module (Scheme A)
+      // 2b. A non-backend console module (e.g. nyterm) COEXISTS with console-serial-mux without disabling it
+      const nytermDir = join(root, 'console-nyterm')
+      mkdirSync(join(nytermDir, 'ui'), { recursive: true })
+      writeFileSync(join(nytermDir, 'manifest.json'), JSON.stringify({
+        id: 'console-nyterm',
+        name: 'nyterm',
+        category: 'console',
+        version: '0.1.0',
+        entry: 'node index.mjs',
+        contracts: ['lab.console@1'],
+        ui: { title: 'nyterm', consoleView: { label: 'nyterm', entry: 'ui/index.html' } },
+      }))
+      writeFileSync(join(nytermDir, 'index.mjs'), `import { createInterface } from 'node:readline'
+createInterface({ input: process.stdin }).on('line', l => {
+  if (!l.trim()) return
+  const m = JSON.parse(l)
+  if (m.id !== undefined) process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { ok: true } }) + '\\n')
+})
+`)
+      writeFileSync(join(nytermDir, 'ui', 'index.html'), '<!doctype html><html><body>nyterm</body></html>')
+      const nytermMod = await svc.installModule('user:troy', { localPath: nytermDir, mode: 'link' })
+      expect(nytermMod.enabled).toBe(true)
+      expect(svc.module('console-serial-mux').enabled).toBe(true)
+
+      // 3. Toggling the second console-backend module ON disables the first backend, while nyterm stays enabled!
       const switched = svc.toggleModule('user:troy', 'console-alt', true)
       expect(switched.enabled).toBe(true)
       expect(svc.module('console-serial-mux').enabled).toBe(false)
+      expect(svc.module('console-nyterm').enabled).toBe(true)
 
-      // 4. Disabling all console modules leaves no active console module and marks local mux offline
+      // 4. Disabling all console-backend modules leaves activeConsoleModule() null even while nyterm is enabled
       svc.toggleModule('user:troy', 'console-alt', false)
+      expect(svc.module('console-nyterm').enabled).toBe(true)
       expect(svc.modulesManager.activeConsoleModule()).toBeNull()
       expect(svc.boards().find(b => b.name === alias)?.chips[0]?.online).toBe(false)
       await expect(svc.openConsole(alias)).rejects.toThrow(/控制台模块已禁用/)
+
+      // 5. Explicit exclusiveGroup enforces mutual exclusion across arbitrary modules
+      const groupADir = join(root, 'grp-a')
+      const groupBDir = join(root, 'grp-b')
+      for (const [dir, id] of [[groupADir, 'tools-grp-a'], [groupBDir, 'tools-grp-b']] as const) {
+        mkdirSync(dir, { recursive: true })
+        writeFileSync(join(dir, 'manifest.json'), JSON.stringify({
+          id,
+          name: id,
+          category: 'tools',
+          version: '0.1.0',
+          entry: 'node index.mjs',
+          contracts: ['lab.telemetry@1'],
+          exclusiveGroup: 'custom-slot-driver',
+        }))
+        writeFileSync(join(dir, 'index.mjs'), `import { createInterface } from 'node:readline'
+createInterface({ input: process.stdin }).on('line', l => { if (l.trim()) { const m = JSON.parse(l); if (m.id !== undefined) process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { ok: true } }) + '\\n') } })
+`)
+      }
+      const modA = await svc.installModule('user:troy', { localPath: groupADir, mode: 'link' })
+      const modB = await svc.installModule('user:troy', { localPath: groupBDir, mode: 'link' })
+      expect(modA.enabled).toBe(true)
+      expect(modB.enabled).toBe(false)
+      svc.toggleModule('user:troy', 'tools-grp-b', true)
+      expect(svc.module('tools-grp-b').enabled).toBe(true)
+      expect(svc.module('tools-grp-a').enabled).toBe(false)
     } finally {
       if (prevPath === undefined) delete process.env.PATH
       else process.env.PATH = prevPath
@@ -1201,6 +1254,145 @@ rl.on('line', line => { if (line.trim()) { const m = JSON.parse(line); process.s
       rmSync(stateA, { recursive: true, force: true })
       rmSync(stateB, { recursive: true, force: true })
       rmSync(customHub, { recursive: true, force: true })
+    }
+  })
+
+  it('hot-switches console-backend: stops old backend aliases, restores boards & gates on new backend, and routes boards console/log', async () => {
+    const { BoardService } = await import('../src/server/service.ts')
+    const root = mkdtempSync(join(tmpdir(), 'console-hotswitch-'))
+    const db = openDatabase(join(root, 'boards.sqlite'))
+    const managedDir = join(root, 'modules')
+
+    const makeBackendModule = (id: string, banner: string, logFile: string) => {
+      const dir = join(root, id)
+      mkdirSync(dir, { recursive: true })
+      writeFileSync(join(dir, 'manifest.json'), JSON.stringify({
+        id,
+        name: id,
+        category: 'console',
+        version: '0.1.0',
+        entry: 'node index.mjs',
+        contracts: ['lab.console@1'],
+        capabilities: ['console-backend'],
+      }))
+      writeFileSync(join(dir, 'index.mjs'), `
+import { createServer } from 'node:http'
+import { appendFileSync, existsSync, unlinkSync } from 'node:fs'
+import { join } from 'node:path'
+import { createInterface } from 'node:readline'
+
+const dataDir = process.env.BOARDS_MODULE_DATA_DIR || ${JSON.stringify(dir)}
+const sock = join(dataDir, 'ipc.sock')
+if (existsSync(sock)) unlinkSync(sock)
+const logFile = ${JSON.stringify(logFile)}
+const banner = ${JSON.stringify(banner)}
+const rec = (ev) => appendFileSync(logFile, JSON.stringify(ev) + '\\n')
+
+const server = createServer((req, res) => {
+  const url = new URL(req.url || '/', 'http://mod')
+  if (req.method === 'GET' && url.pathname === '/console/events') {
+    res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store' })
+    res.write('event: state\\ndata: ' + JSON.stringify({ online: ['k3-hot'] }) + '\\n\\n')
+    return
+  }
+  if (req.method === 'GET' && url.pathname === '/console/stream') {
+    res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store' })
+    res.write('event: hello\\ndata: ' + JSON.stringify({ alias: url.searchParams.get('alias') || 'k3-hot', baud: 115200, transport: ${JSON.stringify(id)} }) + '\\n\\n')
+    res.write('event: history\\ndata: ' + JSON.stringify([banner]) + '\\n\\n')
+    return
+  }
+  const chunks = []
+  req.on('data', c => chunks.push(c))
+  req.on('end', () => {
+    const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {}
+    rec({ path: url.pathname, body })
+    res.writeHead(200, { 'Content-Type': 'application/json' })
+    if (url.pathname === '/console/start') res.end(JSON.stringify({ alias: body.alias }))
+    else if (url.pathname === '/console/stop-all') res.end(JSON.stringify({ stopped: ['k3-hot'] }))
+    else res.end(JSON.stringify({ ok: true }))
+  })
+})
+server.listen(sock, () => {
+  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', method: '$/ipcReady', params: { ipcSocket: sock } }) + '\\n')
+})
+createInterface({ input: process.stdin }).on('line', line => {
+  if (!line.trim()) return
+  const msg = JSON.parse(line)
+  if (msg.id !== undefined) process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { ok: true } }) + '\\n')
+})
+`)
+      return dir
+    }
+
+    const logA = join(root, 'a.jsonl')
+    const logB = join(root, 'b.jsonl')
+    const dirA = makeBackendModule('console-backend-a', 'HELLO FROM BACKEND A', logA)
+    const dirB = makeBackendModule('console-backend-b', 'HELLO FROM BACKEND B', logB)
+
+    const svc = new BoardService({
+      db,
+      modulesDir: null,
+      managedModulesDir: managedDir,
+      stateDir: root,
+      ha: { verify: async () => 'ok', call: async () => {}, discover: async () => ({ devices: [], slots: [], unassigned: [] }) },
+      mux: {
+        open: async () => { throw new Error('builtin mux unused') },
+        gate: async () => {},
+        online: () => false,
+        stopAll: async () => [],
+        start: async (_a, a) => a,
+        stop: async () => {},
+      },
+      hardware: {
+        usb: () => [],
+        serialAdapters: () => [{ link: '/dev/serial/by-path/hot-port-0', device: '/dev/ttyUSB0', usbPath: '1-1', usbInterface: '1-1:1.0' }],
+        fastboot: { run: async () => '' },
+        scripts: { run: async () => ({ code: 0, output: '', timedOut: false }) },
+      },
+    })
+
+    const readEvents = (file: string): Array<{ path: string, body: any }> => {
+      try {
+        return readFileSync(file, 'utf8').trim().split('\n').filter(Boolean).map(l => JSON.parse(l))
+      } catch {
+        return []
+      }
+    }
+    const waitFor = async (pred: () => boolean, label: string) => {
+      const deadline = Date.now() + 4000
+      while (!pred() && Date.now() < deadline) await new Promise(r => setTimeout(r, 25))
+      if (!pred()) throw new Error(`Timed out waiting for ${label}`)
+    }
+
+    try {
+      svc.addBoard('user:troy', {
+        name: 'k3-hot',
+        chips: [{ die: 'die0', serialPath: '/dev/serial/by-path/hot-port-0', alias: 'k3-hot' }],
+      })
+      await svc.lock('k3-hot', 'user:troy', 'hot-switch test')
+
+      // Install Backend A -> automatically receives /console/start and /console/gate via onConsoleBackendReady
+      await svc.installModule('user:troy', { localPath: dirA, mode: 'link' })
+      await waitFor(() => readEvents(logA).some(e => e.path === '/console/start'), 'backend A /console/start')
+      await waitFor(() => readEvents(logA).some(e => e.path === '/console/gate' && e.body?.gate?.note?.includes('user:troy')), 'backend A /console/gate')
+      expect(await svc.log('k3-hot')).toEqual(['HELLO FROM BACKEND A'])
+
+      // Install Backend B (disabled initially) then hot-switch to Backend B without restarting BoardService
+      const modB = await svc.installModule('user:troy', { localPath: dirB, mode: 'link' })
+      expect(modB.enabled).toBe(false)
+      svc.toggleModule('user:troy', 'console-backend-b', true)
+
+      // Old Backend A receives /console/stop-all, New Backend B automatically gets /console/start + /console/gate
+      await waitFor(() => readEvents(logA).some(e => e.path === '/console/stop-all'), 'backend A /console/stop-all')
+      await waitFor(() => readEvents(logB).some(e => e.path === '/console/start' && e.body?.alias === 'k3-hot'), 'backend B /console/start')
+      await waitFor(() => readEvents(logB).some(e => e.path === '/console/gate' && e.body?.gate?.note?.includes('user:troy')), 'backend B /console/gate')
+
+      // boards console / log now automatically streams from Backend B!
+      expect(await svc.log('k3-hot')).toEqual(['HELLO FROM BACKEND B'])
+    } finally {
+      svc.modulesManager.stopAll()
+      db.close()
+      rmSync(root, { recursive: true, force: true })
     }
   })
 })

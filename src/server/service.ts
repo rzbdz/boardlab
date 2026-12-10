@@ -116,6 +116,8 @@ export class BoardService {
   /** Ports whose gate could not be made to follow the lock, by alias. */
   private readonly gateErrors = new Map<string, string>()
   private readonly gateRuns = new Map<string, Promise<void>>()
+  /** Serializes console bindings so overlapping restores or proposal applies cannot race on the same alias. */
+  private consoleBinding: Promise<unknown> = Promise.resolve()
   /** What each lab board's lab said about it at the last listing, by board name. */
   private readonly labDevices = new Map<string, LabDevice>()
   private readonly modulesDir: string | null
@@ -139,9 +141,10 @@ export class BoardService {
       stateDir: options.stateDir ?? null,
       socketPath: options.socketPath ?? null,
       onExternalEvent: event => this.emit(event),
+      onConsoleBackendReady: () => { void this.handleConsoleBackendReady() },
     })
     const hasInstalledConsoleBackend = () => this.modulesManager.list().some(
-      m => m.manifest.category === 'console' && m.manifest.capabilities?.includes('console-backend'),
+      m => Boolean(m.manifest.capabilities?.includes('console-backend')),
     )
     this.mux = {
       open: async (alias, token) => {
@@ -1047,7 +1050,7 @@ export class BoardService {
     const lab = this.labOf(board)
     if (!lab) {
       const hasConsoleBackend = this.modulesManager.list().some(
-        m => m.manifest.category === 'console' && m.manifest.capabilities?.includes('console-backend'),
+        m => Boolean(m.manifest.capabilities?.includes('console-backend')),
       )
       if (hasConsoleBackend && !this.modulesManager.activeConsoleModule()) {
         throw new BoardError('invalid', '控制台模块已禁用，请先在「模块」中启用')
@@ -2499,6 +2502,14 @@ export class BoardService {
     }
   }
 
+  private async handleConsoleBackendReady(): Promise<void> {
+    if (!this.mux || this.scanAbort) return
+    try {
+      await this.restoreConsoles()
+    } catch {}
+    this.changed(null)
+  }
+
   /**
    * Run each registered serial port's daemon under its board's alias again, then gate it as its lock says. A scan
    * listens on every port under `port-*` names and daemons do not outlive a reboot or keep their gate across a restart.
@@ -2515,7 +2526,13 @@ export class BoardService {
    * several chips — and record that name. Names the board no longer uses are stopped, and the ports are gated as the
    * lock says. Returns what could not be started.
    */
-  private async bindConsoles(name: string, adapters = this.options.hardware.serialAdapters()): Promise<string[]> {
+  private bindConsoles(name: string, adapters?: SerialAdapter[]): Promise<string[]> {
+    const run = this.consoleBinding.then(() => this.bindConsolesNow(name, adapters))
+    this.consoleBinding = run.catch(() => {})
+    return run
+  }
+
+  private async bindConsolesNow(name: string, adapters = this.options.hardware.serialAdapters()): Promise<string[]> {
     const board = this.boards().find(item => item.name === name)
     if (!board || board.lab || board.remote) return []
     const failures: string[] = []

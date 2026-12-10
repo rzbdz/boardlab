@@ -17,7 +17,7 @@ import {
   displayHolder,
   type SegmentedOption,
 } from '../../components/index.ts'
-import { findActiveConsoleModule } from '../modules/moduleHelpers.tsx'
+import { findActiveConsoleModules } from '../modules/moduleHelpers.tsx'
 import { buildBoardMenu } from './boardMenu.ts'
 import { BoardPromptDialog, type BoardPrompt } from './BoardPromptDialog.tsx'
 import { BoardSheet, type BoardSheetTab } from './BoardSheet.tsx'
@@ -25,9 +25,9 @@ import { getBoardRowMeta } from './boardState.ts'
 
 export function BoardsPage() {
   const { state, modules, you, busy, subRoute, run, confirm, navigate } = useShell()
-  const activeConsole = findActiveConsoleModule(modules)
-  const hasConsole = Boolean(activeConsole)
-  const consoleLabel = activeConsole?.manifest.ui?.consoleView?.label || '控制台'
+  const consoleModules = findActiveConsoleModules(modules)
+  const hasConsole = consoleModules.length > 0
+  const consoleLabel = consoleModules[0]?.manifest.ui?.consoleView?.label || '控制台'
   const [sheet, setSheet] = useState<{ boardName: string, tab: BoardSheetTab } | null>(null)
   const [prompt, setPrompt] = useState<BoardPrompt | null>(null)
 

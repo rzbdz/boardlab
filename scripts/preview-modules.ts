@@ -324,6 +324,7 @@ export function createPreviewHub(stateDir: string, benchSockPath: string): Previ
         description: '官方串口控制台工作台，支持多芯片切换、清屏与锁控输入。',
         entry: 'node index.mjs',
         contracts: ['lab.console@1'],
+        capabilities: ['console-backend'],
         ui: {
           title: '控制台设置',
           editMode: true,
@@ -354,21 +355,41 @@ export function createPreviewHub(stateDir: string, benchSockPath: string): Previ
     {
       manifest: {
         id: 'console-alt-demo',
-        name: '第三方终端示例',
+        name: '第三方串口后端示例',
         category: 'console',
         version: '0.1.0',
-        description: '示例第三方控制台模块，用于演示控制台分类单活互斥切换。',
+        description: '示例替代串口后端模块（声明 console-backend），用于演示与 Serial-Mux 的底层串口互斥切换。',
         entry: 'node index.mjs',
         contracts: ['lab.console@1'],
+        capabilities: ['console-backend'],
         ui: {
-          title: '终端设置',
-          consoleView: { label: '扩展终端', entry: 'ui/index.html' },
+          title: '串口后端设置',
+          consoleView: { label: '替代后端终端', entry: 'ui/index.html' },
         },
       },
       author: 'Community',
-      description: '示例第三方控制台模块，用于演示控制台分类单活互斥切换。',
+      description: '示例替代串口后端模块（声明 console-backend），用于演示与 Serial-Mux 的底层串口互斥切换。',
       extraFiles: consoleUiFiles,
-      script: dummyModuleScript('第三方终端示例'),
+      script: dummyModuleScript('第三方串口后端示例'),
+    },
+    {
+      manifest: {
+        id: 'console-nyterm-demo',
+        name: 'nyterm 扩展终端',
+        category: 'console',
+        version: '0.1.0',
+        description: '不占用底层串口后端的扩展终端模块，可与 Serial-Mux 同时启用并在板子抽屉中并存。',
+        entry: 'node index.mjs',
+        contracts: ['lab.console@1'],
+        ui: {
+          title: 'nyterm 设置',
+          consoleView: { label: 'nyterm', entry: 'ui/index.html' },
+        },
+      },
+      author: 'Community',
+      description: '不占用底层串口后端的扩展终端模块，可与 Serial-Mux 同时启用并在板子抽屉中并存。',
+      extraFiles: consoleUiFiles,
+      script: dummyModuleScript('nyterm 扩展终端'),
     },
   ]
 

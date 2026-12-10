@@ -4,7 +4,7 @@ import type { MarketModule, ModuleInfo, ModuleUpdateItem } from '../../../shared
 import { api } from '../../api.ts'
 import { useShell } from '../../app/context.ts'
 import { Button, EmptyState, Panel, Switch } from '../../components/index.ts'
-import { findUpdateOffer, localInstallBadge, moduleCategoryLabel, moduleIcon } from './moduleHelpers.tsx'
+import { findConflictingEnabledModules, findUpdateOffer, localInstallBadge, moduleCategoryLabel, moduleIcon } from './moduleHelpers.tsx'
 
 export function InstalledGrid({
   modules,
@@ -135,11 +135,9 @@ export function InstalledGrid({
                   disabled={busy}
                   label={mod.enabled ? `停用 ${m.name}` : `启用 ${m.name}`}
                   onChange={next => {
-                    const replaced = next && m.category === 'console'
-                      ? modules.find(other => other.enabled && other.manifest.category === 'console' && other.manifest.id !== m.id)
-                      : null
+                    const replaced = next ? findConflictingEnabledModules(modules, mod) : []
                     const msg = next
-                      ? (replaced ? `已启用 ${m.name}（已自动停用 ${replaced.manifest.name}）` : `已启用 ${m.name}`)
+                      ? (replaced.length > 0 ? `已启用 ${m.name}（已自动停用 ${replaced.map(r => r.manifest.name).join('、')}）` : `已启用 ${m.name}`)
                       : `已停用 ${m.name}`
                     void run(msg, async () => {
                       await api.toggleModule(m.id, next)
