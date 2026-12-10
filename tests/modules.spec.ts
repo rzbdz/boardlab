@@ -1155,4 +1155,52 @@ createInterface({ input: process.stdin }).on('line', l => {
       rmSync(root, { recursive: true, force: true })
     }
   })
+
+  it('startBoardd only migrates legacy local modules when BOARDS_MODULES_DIR is explicitly set', async () => {
+    const { startBoardd } = await import('../src/server/main.ts')
+    const prevEnv = process.env.BOARDS_MODULES_DIR
+    const stateA = mkdtempSync(join(tmpdir(), 'boardd-nomod-'))
+    const stateB = mkdtempSync(join(tmpdir(), 'boardd-envmod-'))
+    const customHub = mkdtempSync(join(tmpdir(), 'boardd-custom-hub-'))
+    const modDir = join(customHub, 'tools', 'env-demo')
+    mkdirSync(modDir, { recursive: true })
+    writeFileSync(join(modDir, 'manifest.json'), JSON.stringify({
+      id: 'tools-env-demo',
+      name: 'Env Demo',
+      category: 'tools',
+      version: '0.1.0',
+      entry: 'node index.mjs',
+      contracts: ['lab.telemetry@1'],
+    }))
+    writeFileSync(join(modDir, 'index.mjs'), `import { createInterface } from 'node:readline'
+const rl = createInterface({ input: process.stdin })
+rl.on('line', line => { if (line.trim()) { const m = JSON.parse(line); process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: m.id, result: { ok: true } }) + '\\n') } })
+`)
+
+    let boarddA: Awaited<ReturnType<typeof startBoardd>> | null = null
+    let boarddB: Awaited<ReturnType<typeof startBoardd>> | null = null
+    try {
+      delete process.env.BOARDS_MODULES_DIR
+      const portA = 39800 + Math.floor(Math.random() * 200)
+      boarddA = await startBoardd({ stateDir: stateA, port: portA, uiDir: null })
+      const resA = await fetch(`http://127.0.0.1:${portA}/api/modules`)
+      const jsonA = await resA.json() as { modules: Array<{ manifest: { id: string } }> }
+      expect(jsonA.modules).toEqual([])
+
+      process.env.BOARDS_MODULES_DIR = customHub
+      const portB = portA + 1
+      boarddB = await startBoardd({ stateDir: stateB, port: portB, uiDir: null })
+      const resB = await fetch(`http://127.0.0.1:${portB}/api/modules`)
+      const jsonB = await resB.json() as { modules: Array<{ manifest: { id: string } }> }
+      expect(jsonB.modules.map(m => m.manifest.id)).toEqual(['tools-env-demo'])
+    } finally {
+      if (prevEnv === undefined) delete process.env.BOARDS_MODULES_DIR
+      else process.env.BOARDS_MODULES_DIR = prevEnv
+      if (boarddA) await boarddA.close()
+      if (boarddB) await boarddB.close()
+      rmSync(stateA, { recursive: true, force: true })
+      rmSync(stateB, { recursive: true, force: true })
+      rmSync(customHub, { recursive: true, force: true })
+    }
+  })
 })
