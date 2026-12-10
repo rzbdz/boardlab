@@ -3,7 +3,7 @@ import { request } from 'node:http'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type {
-  BoardDetail, FastbootStatus, HaDiscovery, HaSettings, Lease, LocalModulePreview, LockResult, MarketModule, ModuleConfigState, ModuleInfo, ModuleSource, ModuleUiFileState, Scan, SendResult, Slot, State, TargetDetail, TargetSummary,
+  BoardDetail, FastbootStatus, HaDiscovery, HaSettings, Lease, LocalModulePreview, LockResult, MarketModule, ModuleConfigState, ModuleInfo, ModuleSource, ModuleUiFileState, Scan, SendResult, Slot, State, TargetDetail, TargetSummary, UpdateChannel, UpdatesSummary, UpgradeResult,
 } from './types.ts'
 import type { LeaseClaims } from '../kernel/provider.ts'
 import type { RunRecord } from '../kernel/runs.ts'
@@ -101,4 +101,9 @@ export class BoardsClient {
   reloadModule(id: string) { return this.call<ModuleInfo>('POST', '/api/modules/reload', { id }) }
   uploadModuleFile(id: string, key: string, filename: string, contentBase64: string) { return this.call<ModuleUiFileState>('POST', '/api/modules/file/upload', { id, key, filename, contentBase64 }) }
   restoreModuleFile(id: string, key: string) { return this.call<ModuleUiFileState>('POST', '/api/modules/file/restore', { id, key }) }
+  updates() { return this.call<UpdatesSummary>('GET', '/api/updates') }
+  checkUpdates(syncSources = true) { return this.call<UpdatesSummary>('POST', '/api/updates/check', { syncSources }) }
+  setUpdateChannel(channel: UpdateChannel) { return this.call<UpdatesSummary>('POST', '/api/updates/channel', { channel }) }
+  ignoreUpdates(input: { scope: 'module' | 'all-modules' | 'boardlab' | 'clear', id?: string, version?: string }) { return this.call<UpdatesSummary>('POST', '/api/updates/ignore', input) }
+  upgradeBoardlab(channel?: UpdateChannel) { return this.call<UpgradeResult>('POST', '/api/updates/upgrade', channel ? { channel } : {}) }
 }

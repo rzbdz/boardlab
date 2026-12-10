@@ -10,6 +10,8 @@ export interface PreviewHub {
   registryUrl: string
   emptyRegistryUrl: string
   localSampleDir: string
+  bumpModules(ids?: string[]): Array<{ id: string, version: string }>
+  resetRegistry(): void
 }
 
 interface FakePackageSpec {
@@ -70,6 +72,11 @@ const rl = createInterface({ input: process.stdin })
 rl.on('line', (line) => {
   if (!line.trim()) return
   const msg = JSON.parse(line)
+  if (msg.method === 'mcp/call') {
+    const args = msg.params?.arguments || {}
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { ok: true, module: ${JSON.stringify(label)}, tool: msg.params?.name, board: args.board ?? null, voltageV: 5.02, currentA: 1.48, powerW: 7.43 } }) + '\\n')
+    return
+  }
   process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { ok: true, message: ${JSON.stringify(`${label} 已就绪（预览模式）`)} } }) + '\\n')
 })
 `
@@ -234,6 +241,22 @@ export function createPreviewHub(stateDir: string, benchSockPath: string): Previ
         description: '通过 INA226 / USB 电流表记录开发板启动与负载功耗曲线。',
         entry: 'node index.mjs',
         contracts: ['lab.telemetry@1'],
+        mcp: {
+          tools: [
+            {
+              name: 'read_power',
+              description: '读取指定开发板当前实时电压、电流与功耗（预览模拟数据）',
+              readOnlyHint: true,
+              inputSchema: {
+                type: 'object',
+                properties: {
+                  board: { type: 'string', description: '目标开发板名称' },
+                },
+                required: ['board'],
+              },
+            },
+          ],
+        },
         ui: {
           title: '功耗采样配置',
           fields: [
@@ -369,8 +392,53 @@ export function createPreviewHub(stateDir: string, benchSockPath: string): Previ
   })
 
   const registryPath = join(hubDir, 'registry.json')
+  const initialModules: RegistryModuleEntry[] = modules.map(entry => ({
+    ...entry,
+    versions: entry.versions.map(v => ({ ...v })),
+  }))
   const registryDoc: RegistryDocument = { schemaVersion: 1, name: '本地预览源', updatedAt: new Date().toISOString(), modules }
   writeFileSync(registryPath, JSON.stringify(registryDoc, null, 2))
+
+  const specById = new Map(specs.map(spec => [spec.manifest.id, spec]))
+
+  function nextPatchVersion(current: string): string {
+    const m = /^(\d+)\.(\d+)\.(\d+)/.exec(current.trim())
+    if (!m) return '1.0.1'
+    return `${Number(m[1])}.${Number(m[2])}.${Number(m[3]) + 1}`
+  }
+
+  function bumpModules(ids?: string[]): Array<{ id: string, version: string }> {
+    const targetIds = ids && ids.length > 0 ? new Set(ids) : null
+    const bumped: Array<{ id: string, version: string }> = []
+    for (const entry of registryDoc.modules) {
+      if (targetIds && !targetIds.has(entry.id)) continue
+      const spec = specById.get(entry.id)
+      if (!spec) continue
+      const latest = entry.versions[0]?.version ?? spec.manifest.version
+      const nextVer = nextPatchVersion(latest)
+      const nextManifest: ModuleManifest = { ...spec.manifest, version: nextVer }
+      const srcDir = join(workDir, `${entry.id}-${nextVer}`)
+      const archivePath = join(pkgDir, `${entry.id}-${nextVer}.tar.gz`)
+      const packed = packVersion(srcDir, archivePath, nextManifest, spec.script, spec.extraFiles)
+      packed.publishedAt = new Date().toISOString()
+      entry.versions.unshift(packed)
+      bumped.push({ id: entry.id, version: nextVer })
+    }
+    if (bumped.length > 0) {
+      registryDoc.updatedAt = new Date().toISOString()
+      writeFileSync(registryPath, JSON.stringify(registryDoc, null, 2))
+    }
+    return bumped
+  }
+
+  function resetRegistry(): void {
+    registryDoc.modules = initialModules.map(entry => ({
+      ...entry,
+      versions: entry.versions.map(v => ({ ...v })),
+    }))
+    registryDoc.updatedAt = new Date().toISOString()
+    writeFileSync(registryPath, JSON.stringify(registryDoc, null, 2))
+  }
 
   const emptyRegistryPath = join(hubDir, 'empty-registry.json')
   const emptyDoc: RegistryDocument = { schemaVersion: 1, name: '离线占位', updatedAt: new Date().toISOString(), modules: [] }
@@ -399,5 +467,7 @@ export function createPreviewHub(stateDir: string, benchSockPath: string): Previ
     registryUrl: pathToFileURL(registryPath).href,
     emptyRegistryUrl: pathToFileURL(emptyRegistryPath).href,
     localSampleDir,
+    bumpModules,
+    resetRegistry,
   }
 }

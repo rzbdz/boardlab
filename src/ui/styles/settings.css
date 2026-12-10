@@ -9,6 +9,17 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--space-4);
+  flex-wrap: wrap;
+}
+
+.settings-warn {
+  padding: 10px 12px;
+  border-radius: var(--radius-control);
+  background: var(--warn-soft);
+  border: 1px solid var(--hairline);
+  color: var(--fg);
+  font-size: var(--text-sm);
+  line-height: 1.45;
 }
 
 .settings-card-title-wrap {

@@ -5,6 +5,8 @@ import { tmpdir, userInfo } from 'node:os'
 import { basename, extname, join, resolve, sep } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import type { BoardEvent } from '../shared/types.ts'
+import { BoardMcpServer } from './mcp/http-transport.ts'
+import type { BoardMcpServerOptions } from './mcp/types.ts'
 import { BoardError, stripAnsi, type BoardService } from './service.ts'
 
 const STATUS: Record<BoardError['code'], number> = { 'not-found': 404, invalid: 400, locked: 423, forbidden: 403, conflict: 409, hardware: 502 }
@@ -21,7 +23,16 @@ const MIME: Record<string, string> = {
 const HOLDER_HEADER = 'x-boards-holder'
 const USER_HEADER = 'x-boards-user'
 
-export interface ServeOptions { port: number, hosts?: string[], socketPath: string, uiDir: string | null }
+export interface ServeOptions {
+  port: number
+  hosts?: string[]
+  socketPath: string
+  uiDir: string | null
+  mcpToken?: string
+  mcpOptions?: BoardMcpServerOptions
+  /** Optional extra API handler (used only by offline preview server for /api/preview/debug/*). */
+  extraHandler?: (request: IncomingMessage, response: ServerResponse, caller: { holder: string, local: boolean }) => Promise<boolean> | boolean
+}
 
 type Caller = { holder: string, local: boolean }
 type Handler = (input: { body: any, query: URLSearchParams, caller: Caller, request: IncomingMessage, response: ServerResponse }) => unknown
@@ -105,6 +116,19 @@ export function createApi(service: BoardService): (request: IncomingMessage, res
     'POST /api/settings/module-sync': ({ body, caller }) => service.configureModuleSync(caller.holder, {
       enabled: body.enabled,
       intervalMinutes: body.intervalMinutes,
+    }),
+    'GET /api/updates': () => service.updatesSummary(),
+    'POST /api/updates/check': ({ body, caller }) => service.checkUpdates(caller.holder, {
+      syncSources: body?.syncSources !== false,
+    }),
+    'POST /api/updates/channel': ({ body, caller }) => service.setUpdateChannel(caller.holder, body.channel),
+    'POST /api/updates/ignore': ({ body, caller }) => service.ignoreUpdates(caller.holder, {
+      scope: body.scope,
+      id: typeof body.id === 'string' ? body.id : undefined,
+      version: typeof body.version === 'string' ? body.version : undefined,
+    }),
+    'POST /api/updates/upgrade': ({ body, caller }) => service.upgradeBoardlab(caller.holder, {
+      channel: body?.channel === 'stable' || body?.channel === 'preview' ? body.channel : undefined,
     }),
     'GET /api/modules': () => ({ modules: service.modules() }),
     'GET /api/module': ({ query }) => service.module(required(query.get('id'), 'id')),
@@ -310,13 +334,18 @@ async function handleBinaryUpload(
 }
 
 /** The page always listens on loopback; extra hosts (such as a Tailscale address) are opt-in. */
-export async function serve(service: BoardService, options: ServeOptions): Promise<{ http: Server[], unix: Server, close(): Promise<void> }> {
+export async function serve(service: BoardService, options: ServeOptions): Promise<{ http: Server[], unix: Server, mcp: BoardMcpServer, close(): Promise<void> }> {
   const api = createApi(service)
+  const mcp = new BoardMcpServer(service, service.mcpToolAdapter(), {
+    ...options.mcpOptions,
+    mcpToken: options.mcpToken ?? options.mcpOptions?.mcpToken,
+  })
   const human = `user:${userInfo().username}`
   const hosts = [...new Set(['127.0.0.1', ...(options.hosts ?? [])])]
   const allowed = new Set([...hosts, 'localhost'].map(host => `${host}:${options.port}`))
+  const isLoopbackHost = (host: string) => host === '127.0.0.1' || host === '::1' || host === 'localhost'
 
-  const handle = (request: IncomingMessage, response: ServerResponse) => {
+  const handleFor = (listener: 'loopback' | 'network') => (request: IncomingMessage, response: ServerResponse) => {
     // Refuse rebinding hosts and cross-site writes.
     if (!allowed.has(request.headers.host ?? '')) return send(response, 403, { error: '不接受这个地址的访问' })
     const origin = request.headers.origin
@@ -325,18 +354,33 @@ export async function serve(service: BoardService, options: ServeOptions): Promi
     // People on the page name themselves so several of them can queue for one board; the default is the local user.
     const name = String(request.headers[USER_HEADER] ?? '')
     const holder = /^[A-Za-z0-9_.@-]{1,40}$/.test(name) ? `user:${name}` : human
-    if (pathname.startsWith('/api/')) return void api(request, response, { holder, local: false })
+    if (pathname === '/mcp') {
+      return void mcp.handleHttp(request, response, { holder, local: false, listener }).catch(err => send(response, 500, { error: (err as Error).message }))
+    }
+    if (pathname.startsWith('/api/')) {
+      if (options.extraHandler) {
+        void Promise.resolve(options.extraHandler(request, response, { holder, local: false })).then(handled => {
+          if (!handled) void api(request, response, { holder, local: false })
+        }).catch(err => send(response, 500, { error: (err as Error).message }))
+        return
+      }
+      return void api(request, response, { holder, local: false })
+    }
     if (!options.uiDir) return send(response, 404, { error: '网页没有构建' })
     serveStatic(options.uiDir, pathname, response)
   }
   const unix = createServer((request, response) => {
     const holder = String(request.headers[HOLDER_HEADER] ?? human)
+    const pathname = new URL(request.url ?? '/', 'http://boardd').pathname
+    if (pathname === '/mcp') {
+      return void mcp.handleHttp(request, response, { holder, local: true, listener: 'unix' }).catch(err => send(response, 500, { error: (err as Error).message }))
+    }
     void api(request, response, { holder, local: true })
   })
 
   const http: Server[] = []
   for (const host of hosts) {
-    const server = createServer(handle)
+    const server = createServer(handleFor(isLoopbackHost(host) ? 'loopback' : 'network'))
     await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(options.port, host, resolve) })
     http.push(server)
   }
@@ -344,5 +388,5 @@ export async function serve(service: BoardService, options: ServeOptions): Promi
   await new Promise<void>(resolve => unix.listen(options.socketPath, resolve))
   chmodSync(options.socketPath, 0o600)
   const closeServer = (server: Server) => new Promise<void>(done => { server.closeAllConnections(); server.close(() => done()) })
-  return { http, unix, close: async () => { await Promise.all([...http, unix].map(closeServer)) } }
+  return { http, unix, mcp, close: async () => { await mcp.close(); await Promise.all([...http, unix].map(closeServer)) } }
 }

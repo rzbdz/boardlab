@@ -1,51 +1,28 @@
 ---
 name: boards
-description: 通过 boards CLI 使用实验室开发板：先拿锁，再复位、fastboot、看串口、发命令、往内存加载 boardd 自带的固件，用 fastboot 内存启动或 TFTP 启动内核和固件，用完放锁。要操作开发板、在板子上启动编好的内核、看板子串口输出或找出哪块板接在哪个口上时使用。
+description: 通过 BoardLab MCP（优先）或 boards CLI 操作实验室开发板：拿锁、复位、fastboot、看串口、发命令、内存启动或刷写内核/固件、以及调用已安装模块动态暴露的工具。要操作开发板、在板子上启动编好的内核、看板子串口输出或排查硬件连接时使用。
 ---
 
-# 开发板（boards）
+# 开发板（BoardLab）
 
-所有开发板都由本机的 boardd 统一管理。人、Claude 和 DSH 遵守同一套锁规则；不要绕过它直接用 `smtty`、`serial-mux`、`fastboot` 或 Home Assistant。
+所有本地、远程实验室与对等共享开发板都由本机 `boardd` 统一管理。人与 Agent 遵守同一套锁规则，**不要绕过 BoardLab 直接调用 `smtty`、`serial-mux`、`fastboot` 或 Home Assistant**。
 
-## 身份
+## 优先使用 BoardLab MCP
 
-每条命令都以你的会话身份执行。后台启动的 Claude 已经设好环境变量 `BOARDS_HOLDER`（`claude:<会话 ID>`，协作项目成员是 `workspace:<项目>/<成员>`），不要改它；`echo $BOARDS_HOLDER` 为空时，才自己设：
+- 工具列表与参数 schema 由 MCP 实时提供（内置 `board_*`、`boardlab_*` 与已启用模块动态注册的 `mod_*` 工具），直接按 MCP 返回的 schema 调用即可，无需记忆或硬编码 CLI 标志。
+- 本 MCP 会话会自动托管租约 token：`board_lock` 成功后，后续控制、串口输入、启动与刷写工具都无需手动传递 token。
+- 资源 `boardlab://state`、`boardlab://updates`、`boardlab://firmware`、`boardlab://boards/{name}/log` 可直接只读读取。
+- 若当前环境尚未挂载 BoardLab MCP，可执行 `boards mcp config` 获取 stdio（`boards mcp`）或 Streamable HTTP（`http://127.0.0.1:38127/mcp`）配置；临时回退 CLI 时运行 `boards help` 查看当前命令。
 
-```sh
-export BOARDS_HOLDER=claude:<当前会话 ID>
-```
+## 核心规则
 
-## 基本流程
-
-```sh
-boards list --json                         # 先看有哪些板、谁在用
-boards lock com260 --for "调试 U-Boot 网络"  # 拿锁；被占用时退出码 3
-boards reset com260
-boards send com260 'printenv ethaddr' --wait '=> ' --timeout 10s
-boards log com260 --lines 200
-boards unlock com260                       # 锁没有时间限制，用完一定要放锁，排队的人才能拿到
-```
-
-- 别人持有锁时只能看（`list`、`show`、`log`、`console`），不能输入或控制。要等就排队，先到先得：
-  - `boards lock <board> --for ... --wait`：一直等到拿到锁；
-  - `boards queue <board> --for ...`：只排队不等，轮到你时锁自动归你，再运行 `boards lock <board> --for ...` 取凭证。
-- 持锁期间串口有 serial-mux 输入闸门：`boards send` 自动通过；确实需要直接用 `smtty` 时，带上 `boards lock` 打印的 `--token`。不带 token 的输入会被丢弃，`smtty --send` 以退出码 3 报「已锁定」。
-- 自定义槽位上没有 fastboot 脚本的板子只能复位，`boards fastboot` 会报「只能复位」；不要为此去改槽位脚本，脚本由用户维护。
-- 认板子只看 `boards list` 和扫描结果，不要猜 `/dev/ttyUSBn`。
-- `boards list` 里标着 `[实验室 <名字> <设备>]` 的板子在远程实验室（例如 `bs01dcma-sub0-0`），命令完全一样，`boot` 给的仍是本机的绝对路径，boardd 会传到实验室的跳板机。实验室的板子别人也可能在实验室后台直接用，串口没有输入闸门；看到不是你发的输入或复位，停下来告诉用户。
-- 多芯片板用 `<board>.<die>` 指定芯片，例如 `boards send evb.die1 ...`。
-- 每条命令都支持 `--json`，解析结果用它。
-
-## 规则
-
-- 扫描（`boards scan --yes`）会逐个切换槽位上的板子，并重启所有串口守护进程。只要有任何一块板被拿着锁，boardd 就拒绝扫描；不要为了扫描去放别人的锁。
-- 烧录、擦除、修改板上的持久配置（`saveenv`、写 EEPROM 等）可以在持锁时做，结论里写明做了什么、用的什么镜像。
-- 抢别人的锁只有人能做，你只能请用户处理。
-
-`boards stage <board> <固件名>` 只往内存加载 boardd 自带、sha256 和 `firmware.json` 一致的固件（`boards firmware` 列出），不会写板子；用之前仍要说明目的。`minor-board-info` 是扫描读型号用的，读完就停住。
-
-要在板子上启动编好的内核、FSBL 或 U-Boot/OpenSBI（`boards boot` 内存启动，或 TFTP/PXE 网络启动），先读 [boot.md](boot.md)。
-
-## 留证据
-
-结论要附上 `boards log` 的相关输出，或扫描记录（`boards show <board>`）。不要只凭记忆说"板子已经启动"。
+1. **先查后锁、用完必放**：先调用 `board_list` 确认板名、芯片（`die`）与占锁状态，不要猜 `/dev/ttyUSBn`；任何控制或写操作前必须 `board_lock` 并写清用途，结束（含中途失败）后必须 `board_unlock`。
+2. **严禁越权抢锁**：锁被他人占用时只能只读查看（`board_list` / `board_show` / `board_log`）或排队；抢锁仅限人工操作，需要时请用户处理。排队默认用 `board_queue`，排上后告诉用户谁在用、用途和排在第几；用户要求等待时才用 `board_lock(wait=true)`，最多等 1 小时，超时自动退出队列。会话结束时，它持有的锁和排队会自动释放。
+3. **跨位置统一操作**：本地槽位、远程实验室（`[实验室 ...]`）与对等共享（`[远端 ...]`）使用完全相同的工具；多芯片板传入 `die`（如 `die0`、`die1`）。
+   - 远程实验室板子串口没有输入闸门，若看到非本人发出的输入或复位，立即停止并告知用户；用完先 `board_reset` 回到默认系统再放锁。
+   - 仅支持复位的自定义槽位调用 fastboot 会报「只能复位」，不要擅自改动用户维护的槽位脚本。
+4. **扫描与持久写入**：
+   - `board_scan` 会复位槽位并重启串口进程，任意板子持锁时会被拒绝，不要为了扫描去释放他人的锁。
+   - 持锁期间可进行烧录（`board_flash`）、擦除或 `saveenv` 等持久修改，但结论中必须写明具体改动、镜像来源与 sha256。
+5. **留证据**：结论必须附上实际的 `board_log` 输出或 `board_show` 状态，不要凭记忆判断「已启动」。
+6. **版本提醒**：若工具返回中包含 `updateNotice`，在合适时机简短提示用户可升级 BoardLab 或模块（详情见 `boardlab_updates`）。

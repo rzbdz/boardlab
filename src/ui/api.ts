@@ -1,5 +1,5 @@
 /** Browser access to boardd's loopback API. The page acts as the local user, so it never handles lease tokens. */
-import type { BoardDetail, FastbootStatus, HaDiscovery, HaSettings, HistoryResponse, LabSettings, LocalModulePreview, LockResult, MarketModule, ModuleConfigState, ModuleInfo, ModuleSource, ModuleSyncSettings, ModuleUiFileState, Scan, SendResult, Slot, State } from '../shared/types.ts'
+import type { BoardDetail, FastbootStatus, HaDiscovery, HaSettings, HistoryResponse, LabSettings, LocalModulePreview, LockResult, MarketModule, ModuleConfigState, ModuleInfo, ModuleSource, ModuleSyncSettings, ModuleUiFileState, Scan, SendResult, Slot, State, UpdateChannel, UpdatesSummary, UpgradeResult } from '../shared/types.ts'
 
 export class ApiError extends Error { constructor(readonly status: number, message: string) { super(message) } }
 
@@ -87,6 +87,12 @@ export const api = {
   removeLabBoard: (id: string, device: string) => call<LabSettings>('POST', '/api/labs/boards/remove', { id, device }),
   moduleSyncSettings: () => call<ModuleSyncSettings>('GET', '/api/settings/module-sync'),
   configureModuleSync: (input: { enabled: boolean, intervalMinutes?: number }) => call<ModuleSyncSettings>('POST', '/api/settings/module-sync', input),
+  updates: () => call<UpdatesSummary>('GET', '/api/updates'),
+  checkUpdates: (syncSources = true) => call<UpdatesSummary>('POST', '/api/updates/check', { syncSources }),
+  setUpdateChannel: (channel: UpdateChannel) => call<UpdatesSummary>('POST', '/api/updates/channel', { channel }),
+  ignoreUpdates: (input: { scope: 'module' | 'all-modules' | 'boardlab' | 'clear', id?: string, version?: string }) => call<UpdatesSummary>('POST', '/api/updates/ignore', input),
+  upgradeBoardlab: (channel?: UpdateChannel) => call<UpgradeResult>('POST', '/api/updates/upgrade', channel ? { channel } : {}),
+  previewDebugAction: (action: string, body?: Record<string, unknown>) => call<unknown>('POST', `/api/preview/debug/${action}`, body ?? {}),
   modules: () => call<{ modules: ModuleInfo[] }>('GET', '/api/modules'),
   module: (id: string) => call<ModuleInfo>('GET', `/api/module?id=${encodeURIComponent(id)}`),
   toggleModule: (id: string, enabled?: boolean) => call<ModuleInfo>('POST', '/api/modules/toggle', { id, enabled }),

@@ -21,7 +21,7 @@ function parseTab(subRoute: string): ModulesTab {
 }
 
 export function ModulesPage() {
-  const { modules, busy, refreshKey, subRoute, run, toast, navigate, refresh } = useShell()
+  const { state, modules, busy, refreshKey, subRoute, run, toast, navigate, refresh } = useShell()
   const activeTab = parseTab(subRoute)
 
   const [sources, setSources] = useState<ModuleSource[]>([])
@@ -65,6 +65,15 @@ export function ModulesPage() {
   }, [refresh, loadMarketAndSources])
 
   const marketById = useMemo(() => new Map(market.map(item => [item.id, item])), [market])
+  const updateById = useMemo(
+    () => new Map(state.updates.modules.map(item => [item.id, item])),
+    [state.updates.modules],
+  )
+  const pendingModuleItems = useMemo(
+    () => state.updates.modules.filter(item => !item.ignored),
+    [state.updates.modules],
+  )
+  const pendingModuleUpdates = pendingModuleItems.length
   const selectedModule = selectedModuleId
     ? modules.find(mod => mod.manifest.id === selectedModuleId) ?? null
     : null
@@ -101,6 +110,43 @@ export function ModulesPage() {
             </>
           ) : (
             <>
+              {pendingModuleUpdates > 1 && (
+                <Button
+                  variant="primary"
+                  disabled={busy}
+                  onClick={() => void run(`已更新全部 ${pendingModuleUpdates} 个模块`, async () => {
+                    const failed: string[] = []
+                    for (const item of pendingModuleItems) {
+                      try {
+                        await api.installModule({
+                          id: item.id,
+                          sourceId: item.sourceId,
+                          version: item.latestVersion,
+                        })
+                      } catch (err) {
+                        failed.push(`${item.name}: ${(err as Error).message}`)
+                      }
+                    }
+                    await reloadAll(false)
+                    if (failed.length) {
+                      throw new Error(`部分模块更新失败：${failed.join('；')}`)
+                    }
+                  })}
+                >
+                  全部更新（{pendingModuleUpdates}）
+                </Button>
+              )}
+              {pendingModuleUpdates > 0 && (
+                <Button
+                  disabled={busy}
+                  onClick={() => void run('已忽略本次所有更新', async () => {
+                    await api.ignoreUpdates({ scope: 'all-modules' })
+                    await reloadAll(false)
+                  })}
+                >
+                  忽略本次所有更新
+                </Button>
+              )}
               <Button
                 disabled={busy}
                 onClick={() => void run('已同步全部来源', async () => {
@@ -127,6 +173,7 @@ export function ModulesPage() {
         <InstalledGrid
           modules={modules}
           market={market}
+          updateById={updateById}
           onSelect={setSelectedModuleId}
           onOpenMarket={() => setTab('market')}
           onOpenLocal={() => setLocalDialogOpen(true)}
@@ -157,6 +204,7 @@ export function ModulesPage() {
         <ModuleSheet
           module={selectedModule}
           updateOffer={findUpdateOffer(selectedModule, marketById)}
+          updateIgnored={Boolean(updateById.get(selectedModule.manifest.id)?.ignored)}
           onClose={() => setSelectedModuleId(null)}
           onReload={() => reloadAll(false)}
         />

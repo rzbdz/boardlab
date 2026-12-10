@@ -2,7 +2,7 @@
 import { createContext, useContext, type ComponentType } from 'react'
 import type { ModuleInfo, State } from '../../shared/types.ts'
 
-export type SectionId = 'boards' | 'history' | 'scan' | 'modules' | 'settings' | (string & {})
+export type SectionId = 'boards' | 'history' | 'scan' | 'modules' | 'settings' | 'debug' | (string & {})
 
 export interface FeatureDescriptor {
   id: SectionId
@@ -11,6 +11,8 @@ export interface FeatureDescriptor {
   order: number
   /** If true, the section is only added to the sidebar when a module's manifest.ui.navTabs contributes it. */
   moduleContributed?: boolean
+  /** If true, the section is only added in the offline preview server (`state.previewDebug`). */
+  previewOnly?: boolean
   badge?: (state: State) => number | null
 }
 

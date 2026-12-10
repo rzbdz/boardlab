@@ -76,6 +76,7 @@ export const ACTION_LABELS: Record<string, string> = {
   'module-enable': '启用模块',
   'module-disable': '禁用模块',
   'module-action': '执行模块动作',
+  'module-mcp': '模块 MCP 调用',
   'module-install': '安装模块',
   'module-uninstall': '卸载模块',
   'module-reload': '重载模块',
@@ -85,6 +86,8 @@ export const ACTION_LABELS: Record<string, string> = {
   'module-source-remove': '删除模块源',
   'module-source-sync': '同步模块源',
   'module-sync-config': '配置模块定时同步',
+  'update-channel': '切换更新通道',
+  'boardlab-upgrade': '升级 BoardLab',
   gate: '串口闸门',
   'console-restore': '恢复串口',
 }
@@ -121,7 +124,9 @@ export function spacedName(label: string): string {
 }
 
 export function normalizeActorKey(actor: string): string {
-  if (isAgentHolder(actor)) return 'claude'
+  if (actor.startsWith('claude:')) return 'claude'
+  if (actor.startsWith('mcp:')) return 'mcp'
+  if (actor.startsWith('agent:')) return 'agent'
   return actor
 }
 

@@ -11,6 +11,7 @@ import { fastbootTool, listSerialAdapters, listUsb, scriptRunner } from './hardw
 import { serve } from './http.ts'
 import { SerialMux, startAlias, stopAlias, stopAll } from './serial-mux.ts'
 import { BoardService } from './service.ts'
+import { createGitUpdateDriver } from './updates.ts'
 
 export async function startBoardd(options: { stateDir: string, port?: number, hosts?: string[], uiDir?: string | null, firmwareDir?: string, modulesDir?: string | null }) {
   const db = openDatabase(join(options.stateDir, 'boards.sqlite'))
@@ -25,6 +26,7 @@ export async function startBoardd(options: { stateDir: string, port?: number, ho
     managedModulesDir: join(options.stateDir, 'modules'),
     stateDir: options.stateDir,
     socketPath,
+    updateDriver: createGitUpdateDriver(),
     labs: {},
   })
   // Pick up controller changes made in HA while boardd was down (only when HA module is enabled).
@@ -32,12 +34,14 @@ export async function startBoardd(options: { stateDir: string, port?: number, ho
   // Boards keep their consoles across reboots and scans boardd did not live to finish.
   void service.restoreConsoles().catch(() => {})
   void service.syncLabs()
+  void service.checkBoardlabUpdateQuiet()
   const labSync = setInterval(() => void service.syncLabs(), LAB_SYNC_MS)
   labSync.unref()
   service.startModuleAutoSync()
   const port = options.port ?? DEFAULT_PORT
   const uiDir = options.uiDir === undefined ? null : options.uiDir
-  const server = await serve(service, { port, hosts: options.hosts, socketPath, uiDir: uiDir && existsSync(uiDir) ? uiDir : null })
+  const mcpToken = process.env.BOARDS_MCP_TOKEN?.trim() || undefined
+  const server = await serve(service, { port, hosts: options.hosts, socketPath, uiDir: uiDir && existsSync(uiDir) ? uiDir : null, mcpToken })
   service.modulesManager.setSocketPath(socketPath)
   return {
     service, port, hosts: ['127.0.0.1', ...(options.hosts ?? [])],

@@ -1,5 +1,15 @@
 /** Wire protocol and types for out-of-process module communication. */
 
+export interface ModuleMcpTool {
+  name: string
+  description: string
+  inputSchema?: Record<string, unknown>
+  readOnlyHint?: boolean
+  destructiveHint?: boolean
+  idempotentHint?: boolean
+  requiresLock?: boolean
+}
+
 export interface ModuleManifest {
   id: string
   name: string
@@ -12,6 +22,10 @@ export interface ModuleManifest {
   contracts: string[]
   /** Optional generic capabilities declared by the module (e.g. ["external-boards"], ["console-backend"]). */
   capabilities?: string[]
+  /** Optional MCP tools exposed by this module when enabled. */
+  mcp?: {
+    tools?: ModuleMcpTool[]
+  }
   /** UI schema declaration for settings / views */
   ui?: {
     title: string
@@ -98,6 +112,7 @@ export interface ModuleInfo {
   sha256?: string | null
   files?: ModuleUiFileState[]
   actions?: ModuleUiAction[]
+  mcpTools?: ModuleMcpTool[]
 }
 
 /** JSON-RPC 2.0 message structures */

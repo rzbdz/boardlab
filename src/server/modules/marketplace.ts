@@ -54,22 +54,28 @@ export function validateManifest(manifest: unknown, where: string): ModuleManife
   if (!Array.isArray(m.contracts) || !m.contracts.every(c => typeof c === 'string')) {
     throw new Error(`${where}: manifest.json 的 contracts 必须是字符串数组`)
   }
+  if (m.mcp !== undefined) {
+    if (!m.mcp || typeof m.mcp !== 'object') throw new Error(`${where}: manifest.json 的 mcp 必须是对象`)
+    const tools = (m.mcp as { tools?: unknown }).tools
+    if (tools !== undefined) {
+      if (!Array.isArray(tools)) throw new Error(`${where}: manifest.json 的 mcp.tools 必须是数组`)
+      for (const tool of tools) {
+        if (!tool || typeof tool !== 'object') throw new Error(`${where}: manifest.json 的 mcp.tools 条目无效`)
+        const t = tool as Record<string, unknown>
+        if (typeof t.name !== 'string' || !/^[a-zA-Z0-9_-]{1,48}$/.test(t.name)) {
+          throw new Error(`${where}: manifest.json 的 mcp tool 名称不合法`)
+        }
+        if (typeof t.description !== 'string' || !t.description.trim()) {
+          throw new Error(`${where}: manifest.json 的 mcp tool ${t.name} 缺少 description`)
+        }
+      }
+    }
+  }
   return manifest as ModuleManifest
 }
 
-export function compareSemver(a: string, b: string): number {
-  const pa = a.replace(/^v/, '').split(/[.-]/).map(s => (/^\d+$/.test(s) ? Number(s) : s))
-  const pb = b.replace(/^v/, '').split(/[.-]/).map(s => (/^\d+$/.test(s) ? Number(s) : s))
-  const len = Math.max(pa.length, pb.length)
-  for (let i = 0; i < len; i++) {
-    const va = pa[i] ?? 0
-    const vb = pb[i] ?? 0
-    if (va === vb) continue
-    if (typeof va === 'number' && typeof vb === 'number') return va - vb
-    return String(va).localeCompare(String(vb))
-  }
-  return 0
-}
+import { compareSemver } from '../../shared/semver.ts'
+export { compareSemver }
 
 function sortVersionsDesc(versions: RegistryModuleVersion[]): RegistryModuleVersion[] {
   return [...versions].sort((a, b) => compareSemver(b.version, a.version))
@@ -383,7 +389,12 @@ export class ModuleMarketplace {
         try { await this.syncSource(s.id) } catch { /* keep stale cache if any */ }
       }
     }
+    return this.listCachedMarket(installed)
+  }
 
+  /** Synchronously aggregate cached registry indexes without performing any network calls. */
+  listCachedMarket(installed: ModuleInfo[]): MarketModule[] {
+    const sources = this.listSources().filter(s => s.enabled)
     const installedById = new Map(installed.map(m => [m.manifest.id, m]))
     const aggregated = new Map<string, {
       entry: RegistryModuleEntry
