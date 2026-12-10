@@ -1,6 +1,6 @@
 /** Platform settings page: BoardLab version & update channel + module source scheduled auto-sync. */
 import { useEffect, useState, type FormEvent } from 'react'
-import type { BoardlabUpdateInfo, UpdateChannel } from '../../../shared/types.ts'
+import type { BoardlabUpdateInfo, UpdateChannel, UpgradeResult } from '../../../shared/types.ts'
 import { api } from '../../api.ts'
 import { useShell } from '../../app/context.ts'
 import {
@@ -22,13 +22,20 @@ const CHANNEL_OPTIONS: Array<SegmentedOption<UpdateChannel>> = [
 ]
 
 function formatCurrentVersion(info: BoardlabUpdateInfo): string {
-  if (info.currentTag) return info.currentCommit ? `${info.currentTag} (${info.currentCommit})` : info.currentTag
-  const v = info.currentVersion.startsWith('v') ? info.currentVersion : `v${info.currentVersion}`
-  return info.currentCommit ? `${v} (${info.currentCommit})` : v
+  const tag = info.runningTag ?? info.currentTag
+  const commit = info.runningCommit ?? info.currentCommit
+  const version = info.runningVersion || info.currentVersion
+  if (tag) return commit ? `${tag} (${commit})` : tag
+  const v = version.startsWith('v') ? version : `v${version}`
+  return commit ? `${v} (${commit})` : v
 }
 
 function formatRemoteStatus(info: BoardlabUpdateInfo): { text: string, problem?: boolean } {
   switch (info.status) {
+    case 'undeployed': {
+      const src = info.sourceCommit ?? info.latestCommit ?? info.latestVersion ?? '最新提交'
+      return { text: `源码已是最新（${src}），但还没有部署${info.ignored ? '（已忽略）' : ''}` }
+    }
     case 'update-available': {
       const target = info.latestVersion ?? '新版本'
       const detail = info.channel === 'preview'
@@ -67,17 +74,19 @@ export function SettingsPage() {
   const dirty = enabled !== syncCfg.enabled || (enabled && parsedMinutes !== syncCfg.intervalMinutes)
   const canSave = dirty && !busy && (!enabled || minutesValid)
 
+  const isUndeployed = boardlab.status === 'undeployed'
+  const actionWord = isUndeployed ? '部署' : '立即升级'
   const lockedBoards = state.boards.filter(b => b.lease !== null)
   const scanRunning = state.scan?.status === 'running'
   const upgradeBlockedReason = lockedBoards.length > 0
-    ? `当前有 ${lockedBoards.length} 块板子持锁中（${lockedBoards.map(b => b.name).join('、')}），全部放锁后才可立即升级`
+    ? `当前有 ${lockedBoards.length} 块板子持锁中（${lockedBoards.map(b => b.name).join('、')}），全部放锁后才可${actionWord}`
     : scanRunning
-      ? '当前正在执行扫描，请等待扫描结束后再升级'
+      ? `当前正在执行扫描，请等待扫描结束后再${actionWord}`
       : null
 
   const remoteStatus = formatRemoteStatus(boardlab)
   const versionItems: KvItem[] = [
-    { label: '当前版本', value: formatCurrentVersion(boardlab), mono: true },
+    { label: '当前运行', value: formatCurrentVersion(boardlab), mono: true },
     { label: '通道状态', value: remoteStatus.text, problem: remoteStatus.problem },
     {
       label: '最近检查',
@@ -95,6 +104,17 @@ export function SettingsPage() {
 
   const handleUpgrade = () => {
     if (upgradeBlockedReason || !boardlab.updateAvailable) return
+    if (isUndeployed) {
+      const src = boardlab.sourceCommit ?? boardlab.latestCommit ?? boardlab.latestVersion ?? '当前源码'
+      confirm({
+        title: '部署 BoardLab',
+        body: `将重新构建当前源码（${src}）并重启 boardd。部署期间服务会短暂不可用。`,
+        action: '部署',
+        toastLabel: res => (res as UpgradeResult | undefined)?.message || `已部署 ${src}`,
+        run: () => api.upgradeBoardlab(boardlab.channel),
+      })
+      return
+    }
     const targetText = boardlab.channel === 'preview'
       ? `最新 main 提交 ${boardlab.latestVersion ?? ''}`.trim()
       : (boardlab.latestVersion ?? '最新稳定版')
@@ -102,7 +122,7 @@ export function SettingsPage() {
       title: `立即升级 BoardLab`,
       body: `将升级到 ${targetText} 并重新构建服务。升级期间服务会短暂不可用。`,
       action: '立即升级',
-      toastLabel: `已升级到 ${targetText}`,
+      toastLabel: res => (res as UpgradeResult | undefined)?.message || `已升级到 ${targetText}`,
       run: () => api.upgradeBoardlab(boardlab.channel),
     })
   }
@@ -182,7 +202,7 @@ export function SettingsPage() {
                   title={upgradeBlockedReason ?? undefined}
                   onClick={handleUpgrade}
                 >
-                  {boardlab.upgrading ? '升级中…' : '立即升级'}
+                  {boardlab.upgrading ? (isUndeployed ? '部署中…' : '升级中…') : actionWord}
                 </Button>
                 {boardlab.ignored ? (
                   <Button

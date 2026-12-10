@@ -21,7 +21,7 @@ export interface ConfirmOptions {
   body: string
   action: string
   danger?: boolean
-  toastLabel?: string
+  toastLabel?: string | ((result: unknown) => string)
   run: () => Promise<unknown>
 }
 
@@ -33,7 +33,7 @@ export interface ShellContextValue {
   busy: boolean
   refreshKey: number
   subRoute: string
-  run: (label: string, fn: () => Promise<unknown>) => Promise<boolean>
+  run: (label: string | ((result: unknown) => string), fn: () => Promise<unknown>) => Promise<boolean>
   toast: (text: string, error?: boolean) => void
   confirm: (options: ConfirmOptions) => void
   navigate: (section: SectionId, sub?: string) => void

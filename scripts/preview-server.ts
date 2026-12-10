@@ -7,7 +7,7 @@ import { join, resolve } from 'node:path'
 import { openDatabase } from '../src/server/db.ts'
 import { serve } from '../src/server/http.ts'
 import { BoardService } from '../src/server/service.ts'
-import type { CurrentBuildInfo, UpdateCheckResult, UpdateDriver } from '../src/server/updates.ts'
+import type { CurrentBuildInfo, SourceBuildInfo, UpdateCheckResult, UpdateDriver } from '../src/server/updates.ts'
 import { compareSemver } from '../src/shared/semver.ts'
 import type { UpdateChannel, UpgradeResult } from '../src/shared/types.ts'
 import { Bench } from '../tests/fakes/bench.ts'
@@ -17,9 +17,10 @@ import { k3BootLines, k3ResetChunk, PREVIEW_DEFAULT_NAMES, PREVIEW_WIRING, seedP
 const DEFAULT_PREVIEW_PORT = 38128
 const LIVE_BOARDD_PORT = 38127
 
-function parsePreviewArgs(argv: string[]): { port: number, host: string } {
+function parsePreviewArgs(argv: string[]): { port: number, host: string, undeployed: boolean } {
   let port = DEFAULT_PREVIEW_PORT
   let host = '127.0.0.1'
+  let undeployed = false
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!
     if (arg === '--') continue
@@ -31,8 +32,10 @@ function parsePreviewArgs(argv: string[]): { port: number, host: string } {
       host = argv[++i]!
     } else if (arg.startsWith('--host=')) {
       host = arg.slice('--host='.length)
+    } else if (arg === '--undeployed') {
+      undeployed = true
     } else if (arg === '--help' || arg === '-h') {
-      console.log('Usage: pnpm run preview -- --port <n> [--host <addr>]')
+      console.log('Usage: pnpm run preview -- --port <n> [--host <addr>] [--undeployed]')
       process.exit(0)
     } else {
       throw new Error(`未知参数：${arg}`)
@@ -44,7 +47,7 @@ function parsePreviewArgs(argv: string[]): { port: number, host: string } {
   if (port === LIVE_BOARDD_PORT) {
     throw new Error(`预览服务不能使用正式 boardd 端口 ${LIVE_BOARDD_PORT}，请指定其他端口`)
   }
-  return { port, host }
+  return { port, host, undeployed }
 }
 
 async function startBenchBridge(sockPath: string, bench: Bench): Promise<NetServer> {
@@ -83,16 +86,24 @@ interface PreviewUpdateController extends UpdateDriver {
   reset(): void
 }
 
-function createPreviewUpdateDriver(): PreviewUpdateController {
+function createPreviewUpdateDriver(initialUndeployed = false): PreviewUpdateController {
   const BASE_VERSION = '0.1.0'
-  const BASE_COMMIT = 'f4b05e8'
+  const BASE_COMMIT = initialUndeployed ? 'a0e37fb' : 'f4b05e8'
+  const SOURCE_COMMIT = initialUndeployed ? 'e372af2' : BASE_COMMIT
   const BASE_SUMMARY = 'fix: preserve module sheet state across SSE refreshes'
 
   let currentVersion = BASE_VERSION
   let currentCommit = BASE_COMMIT
   let currentTag: string | null = null
+  let sourceCommit = SOURCE_COMMIT
+  let sourceTag: string | null = null
   let remoteTags: Array<{ tag: string, commit: string }> = []
-  let mainCommits: Array<{ sha: string, summary: string }> = [{ sha: BASE_COMMIT, summary: BASE_SUMMARY }]
+  let mainCommits: Array<{ sha: string, summary: string }> = initialUndeployed
+    ? [
+        { sha: BASE_COMMIT, summary: BASE_SUMMARY },
+        { sha: SOURCE_COMMIT, summary: 'feat: distinguish running build from checkout HEAD' },
+      ]
+    : [{ sha: BASE_COMMIT, summary: BASE_SUMMARY }]
   let commitSeq = 0
 
   function makeSha(): string {
@@ -119,10 +130,20 @@ function createPreviewUpdateDriver(): PreviewUpdateController {
         commit: currentCommit,
         shortCommit: currentCommit,
         tag: currentTag,
+        builtAt: null,
+      }
+    },
+
+    source(): SourceBuildInfo {
+      return {
+        commit: sourceCommit,
+        shortCommit: sourceCommit,
+        tag: sourceTag,
       }
     },
 
     async check(channel: UpdateChannel): Promise<UpdateCheckResult> {
+      const undeployed = currentCommit !== sourceCommit
       if (channel === 'stable') {
         const latest = highestTag()
         if (!latest) {
@@ -131,53 +152,100 @@ function createPreviewUpdateDriver(): PreviewUpdateController {
             currentVersion,
             currentCommit,
             currentTag,
-            latestVersion: null,
-            latestCommit: null,
+            latestVersion: undeployed ? (sourceTag ?? sourceCommit) : null,
+            latestCommit: undeployed ? sourceCommit : null,
             latestSummary: null,
             behindCount: null,
-            status: 'no-tags',
-            updateAvailable: false,
+            status: undeployed ? 'undeployed' : 'no-tags',
+            updateAvailable: undeployed,
             error: null,
           }
         }
-        const updateAvailable = currentTag
-          ? compareSemver(latest.tag, currentTag) > 0
-          : compareSemver(latest.tag, currentVersion) > 0
+        const updateAvailable = sourceTag
+          ? compareSemver(latest.tag, sourceTag) > 0
+          : compareSemver(latest.tag, currentVersion) > 0 && latest.commit !== sourceCommit
+        if (updateAvailable) {
+          return {
+            channel,
+            currentVersion,
+            currentCommit,
+            currentTag,
+            latestVersion: latest.tag,
+            latestCommit: latest.commit,
+            latestSummary: `稳定版发布 ${latest.tag}`,
+            behindCount: null,
+            status: 'update-available',
+            updateAvailable: true,
+            error: null,
+          }
+        }
         return {
           channel,
           currentVersion,
           currentCommit,
           currentTag,
           latestVersion: latest.tag,
-          latestCommit: latest.commit,
+          latestCommit: sourceCommit,
           latestSummary: `稳定版发布 ${latest.tag}`,
-          behindCount: null,
-          status: updateAvailable ? 'update-available' : 'up-to-date',
-          updateAvailable,
+          behindCount: 0,
+          status: undeployed ? 'undeployed' : 'up-to-date',
+          updateAvailable: undeployed,
           error: null,
         }
       }
 
-      const curIdx = mainCommits.findIndex(item => item.sha === currentCommit)
+      const curIdx = mainCommits.findIndex(item => item.sha === sourceCommit)
       const latest = mainCommits[mainCommits.length - 1]!
       const behindCount = curIdx >= 0 ? Math.max(0, mainCommits.length - 1 - curIdx) : Math.max(1, mainCommits.length - 1)
-      const updateAvailable = behindCount > 0
+      if (behindCount > 0) {
+        return {
+          channel,
+          currentVersion,
+          currentCommit,
+          currentTag,
+          latestVersion: latest.sha,
+          latestCommit: latest.sha,
+          latestSummary: latest.summary,
+          behindCount,
+          status: 'update-available',
+          updateAvailable: true,
+          error: null,
+        }
+      }
       return {
         channel,
         currentVersion,
         currentCommit,
         currentTag,
         latestVersion: latest.sha,
-        latestCommit: latest.sha,
+        latestCommit: sourceCommit,
         latestSummary: latest.summary,
-        behindCount,
-        status: updateAvailable ? 'update-available' : 'up-to-date',
-        updateAvailable,
+        behindCount: 0,
+        status: undeployed ? 'undeployed' : 'up-to-date',
+        updateAvailable: undeployed,
         error: null,
       }
     },
 
     async upgrade(channel: UpdateChannel, targetRef?: string | null): Promise<UpgradeResult> {
+      const undeployed = currentCommit !== sourceCommit
+      const targetMatchesSource = Boolean(targetRef && (targetRef === sourceCommit || targetRef === sourceTag))
+      if (undeployed && (targetMatchesSource || !targetRef)) {
+        const fromVersion = currentCommit
+        const toVersion = sourceCommit
+        currentCommit = sourceCommit
+        currentTag = sourceTag
+        return {
+          ok: true,
+          channel,
+          fromVersion,
+          toVersion,
+          deployOnly: true,
+          restartScheduled: false,
+          message: `已模拟部署 ${toVersion}（预览模式不重启进程）`,
+        }
+      }
+
       const fromVersion = currentTag ?? `v${currentVersion}`
       if (channel === 'stable') {
         const target = (targetRef ? remoteTags.find(item => item.tag === targetRef) : null) ?? highestTag()
@@ -187,6 +255,8 @@ function createPreviewUpdateDriver(): PreviewUpdateController {
         currentTag = target.tag
         currentVersion = target.tag.replace(/^v/, '')
         currentCommit = target.commit
+        sourceTag = target.tag
+        sourceCommit = target.commit
         return {
           ok: true,
           channel,
@@ -200,6 +270,8 @@ function createPreviewUpdateDriver(): PreviewUpdateController {
       const latest = mainCommits[mainCommits.length - 1]!
       currentCommit = latest.sha
       currentTag = null
+      sourceCommit = latest.sha
+      sourceTag = null
       return {
         ok: true,
         channel,
@@ -221,6 +293,7 @@ function createPreviewUpdateDriver(): PreviewUpdateController {
     clearTags(): void {
       remoteTags = []
       currentTag = null
+      sourceTag = null
     },
 
     pushCommit(): { sha: string, summary: string } {
@@ -234,8 +307,15 @@ function createPreviewUpdateDriver(): PreviewUpdateController {
       currentVersion = BASE_VERSION
       currentCommit = BASE_COMMIT
       currentTag = null
+      sourceCommit = SOURCE_COMMIT
+      sourceTag = null
       remoteTags = []
-      mainCommits = [{ sha: BASE_COMMIT, summary: BASE_SUMMARY }]
+      mainCommits = initialUndeployed
+        ? [
+            { sha: BASE_COMMIT, summary: BASE_SUMMARY },
+            { sha: SOURCE_COMMIT, summary: 'feat: distinguish running build from checkout HEAD' },
+          ]
+        : [{ sha: BASE_COMMIT, summary: BASE_SUMMARY }]
       commitSeq = 0
     },
   }
@@ -261,7 +341,7 @@ function sendJson(response: ServerResponse, status: number, payload: unknown): v
 }
 
 export async function main(argv: string[]): Promise<void> {
-  const { port, host } = parsePreviewArgs(argv)
+  const { port, host, undeployed } = parsePreviewArgs(argv)
   const stateDir = mkdtempSync(join(tmpdir(), 'boardlab-preview-'))
   const cleanupDir = () => {
     try { rmSync(stateDir, { recursive: true, force: true }) } catch {}
@@ -306,7 +386,7 @@ export async function main(argv: string[]): Promise<void> {
 
     let clockOffset = 0
     const localUser = `user:${userInfo().username}`
-    const previewUpdateDriver = createPreviewUpdateDriver()
+    const previewUpdateDriver = createPreviewUpdateDriver(undeployed)
 
     service = new BoardService({
       ...bench.options(db, { firmwareDir: resolve('firmware') }),
@@ -329,7 +409,11 @@ export async function main(argv: string[]): Promise<void> {
       localUser,
       setNow: ms => { clockOffset = ms === null ? 0 : ms - Date.now() },
     })
-    await service.checkBoardlabUpdateQuiet()
+    if (undeployed) {
+      await service.setUpdateChannel(localUser, 'preview')
+    } else {
+      await service.checkBoardlabUpdateQuiet()
+    }
     service.startModuleAutoSync()
 
     const svc = service
