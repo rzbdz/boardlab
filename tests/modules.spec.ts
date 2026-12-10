@@ -563,10 +563,10 @@ rl.on('line', (line) => {
       const initialSources = (await client.moduleSources()).sources
       const official = initialSources.find(s => s.id === 'official' && s.builtin)
       expect(official).toBeDefined()
-      expect(official?.url).toBe('https://gitlab.dc.com:8443/ai-tools/boardlab-hub/-/raw/main/dist/registry.json')
+      expect(official?.url).toBe('https://gitlab.dc.com:8443/troy/boardlab-hub/-/raw/main/dist/registry.json')
       expect(official?.insecureTls).toBe(true)
       await expect(client.removeModuleSource('official')).rejects.toThrow(/内置官方源不可删除/)
-      await expect(client.saveModuleSource({ id: 'official', name: 'Modified Official', url: 'https://gitlab.dc.com:8443/ai-tools/boardlab-hub.git' })).rejects.toThrow(/内置官方源不可编辑/)
+      await expect(client.saveModuleSource({ id: 'official', name: 'Modified Official', url: 'https://gitlab.dc.com:8443/troy/boardlab-hub.git' })).rejects.toThrow(/内置官方源不可编辑/)
 
       // 2. Sync built-in official source directly from real GitLab (modulesDir is null, so no local fallback)
       const officialSync = await client.syncModuleSources('official') as { source: { lastError: string | null }, moduleCount: number }
@@ -577,10 +577,10 @@ rl.on('line', (line) => {
       const mirror = await client.saveModuleSource({
         id: 'gitlab-mirror',
         name: 'GitLab Custom Mirror',
-        url: 'https://gitlab.dc.com:8443/ai-tools/boardlab-hub.git',
+        url: 'https://gitlab.dc.com:8443/troy/boardlab-hub.git',
         insecureTls: true,
       })
-      expect(mirror.url).toBe('https://gitlab.dc.com:8443/ai-tools/boardlab-hub/-/raw/main/dist/registry.json')
+      expect(mirror.url).toBe('https://gitlab.dc.com:8443/troy/boardlab-hub/-/raw/main/dist/registry.json')
       const mirrorSync = await client.syncModuleSources('gitlab-mirror') as { source: { lastError: string | null }, moduleCount: number }
       expect(mirrorSync.source.lastError).toBeNull()
       expect(mirrorSync.moduleCount).toBeGreaterThanOrEqual(4)
@@ -688,7 +688,7 @@ createInterface({ input: process.stdin }).on('line', (l) => {
     }
   }, 30_000)
 
-  it('migrates legacy official source URL to ai-tools/boardlab-hub without touching custom sources', async () => {
+  it('migrates legacy official source URL to troy/boardlab-hub without touching custom sources', async () => {
     const { ModuleMarketplace, OFFICIAL_SOURCE_URL } = await import('../src/server/modules/marketplace.ts')
     const db = openDatabase(join(tempDir, 'market-migrate.sqlite'))
     const managedDir = join(tempDir, 'managed-migrate')
@@ -700,7 +700,7 @@ createInterface({ input: process.stdin }).on('line', (l) => {
       `).run(
         'official',
         'BoardLab 官方源 (boardlab-hub)',
-        'https://gitlab.dc.com:8443/troy/boardlab-hub/-/raw/main/dist/registry.json',
+        'https://gitlab.dc.com:8443/ai-tools/boardlab-hub/-/raw/main/dist/registry.json',
         'previous sync error',
         now,
       )
@@ -722,7 +722,7 @@ createInterface({ input: process.stdin }).on('line', (l) => {
 
       expect(official).toBeDefined()
       expect(official?.url).toBe(OFFICIAL_SOURCE_URL)
-      expect(official?.url).toBe('https://gitlab.dc.com:8443/ai-tools/boardlab-hub/-/raw/main/dist/registry.json')
+      expect(official?.url).toBe('https://gitlab.dc.com:8443/troy/boardlab-hub/-/raw/main/dist/registry.json')
       expect(official?.insecureTls).toBe(true)
       expect(official?.lastError).toBeNull()
 
