@@ -92,7 +92,7 @@ export const boardTools: McpToolEntry[] = [
   {
     definition: {
       name: 'board_firmware_list',
-      description: 'List built-in verified firmware files shipped by boardd (such as fsbl, u-boot-opensbi, minor-board-info) with sha256.',
+      description: 'List verified firmware files provided by enabled modules (such as fsbl, u-boot-opensbi, minor-board-info) with sha256.',
       inputSchema: { type: 'object', properties: {}, additionalProperties: false },
       annotations: { readOnlyHint: true, idempotentHint: true },
     },

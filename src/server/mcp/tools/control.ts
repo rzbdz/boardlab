@@ -78,12 +78,12 @@ export const controlTools: McpToolEntry[] = [
   {
     definition: {
       name: 'board_stage',
-      description: 'Load a built-in verified boardd firmware image into RAM via fastboot without flashing persistent storage (requires lease).',
+      description: 'Load a module-provided verified firmware image into RAM via fastboot without flashing persistent storage (requires lease).',
       inputSchema: {
         type: 'object',
         properties: {
           board: { type: 'string', description: 'Board name' },
-          firmware: { type: 'string', description: 'Built-in firmware purpose name from board_firmware_list (e.g. "minor-board-info")' },
+          firmware: { type: 'string', description: 'Module firmware purpose name from board_firmware_list (e.g. "minor-board-info")' },
           die: { type: 'string', description: 'Optional chip die name' },
         },
         required: ['board', 'firmware'],
@@ -105,7 +105,7 @@ export const controlTools: McpToolEntry[] = [
   {
     definition: {
       name: 'board_boot',
-      description: 'Memory-boot a sequence of firmware and kernel images via fastboot (requires lease). Bare names like "fsbl" or "u-boot-opensbi" resolve to built-in verified firmware; file paths must be absolute paths on the boardd host.',
+      description: 'Memory-boot a sequence of firmware and kernel images via fastboot (requires lease). Bare names like "fsbl" or "u-boot-opensbi" resolve to firmware provided by enabled modules; file paths must be absolute paths on the boardd host.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -114,7 +114,7 @@ export const controlTools: McpToolEntry[] = [
             type: 'array',
             items: { type: 'string' },
             minItems: 1,
-            description: 'Ordered list of built-in firmware names and/or absolute file paths (e.g. ["fsbl", "u-boot-opensbi", "/path/to/Image.itb"])',
+            description: 'Ordered list of module firmware names and/or absolute file paths (e.g. ["fsbl", "u-boot-opensbi", "/path/to/Image.itb"])',
           },
           die: { type: 'string', description: 'Optional chip die name' },
         },
@@ -143,7 +143,7 @@ export const controlTools: McpToolEntry[] = [
         properties: {
           board: { type: 'string', description: 'Board name' },
           partition: { type: 'string', description: 'Target fastboot partition name (e.g. "boot", "rootfs", "uboot")' },
-          file: { type: 'string', description: 'Built-in firmware name or absolute path to image file on the boardd host' },
+          file: { type: 'string', description: 'Module firmware name or absolute path to image file on the boardd host' },
           die: { type: 'string', description: 'Optional chip die name' },
           reboot: { type: 'boolean', description: 'Reboot board immediately after flashing (default false)' },
         },

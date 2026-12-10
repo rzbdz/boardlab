@@ -309,7 +309,7 @@ export async function main(argv: string[]): Promise<void> {
     const previewUpdateDriver = createPreviewUpdateDriver()
 
     service = new BoardService({
-      ...bench.options(db, { firmwareDir: resolve('firmware') }),
+      ...bench.options(db),
       modulesDir: null,
       managedModulesDir: join(stateDir, 'modules'),
       labs: {},

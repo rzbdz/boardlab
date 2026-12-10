@@ -16,8 +16,8 @@ export const STATIC_RESOURCES = [
   },
   {
     uri: 'boardlab://firmware',
-    name: 'Built-in Verified Firmware',
-    description: 'Catalog of verified firmware files shipped by boardd.',
+    name: 'Module Firmware Catalog',
+    description: 'Catalog of verified firmware files provided by enabled modules.',
     mimeType: 'application/json',
   },
   {

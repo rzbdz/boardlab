@@ -21,7 +21,7 @@ const USAGE = `用法：boards <命令> [参数] [--json] [--as <持有人>]
   console <board>[.<die>]              只读串口输出（Ctrl-C 退出）
   send <board>[.<die>] <text> [--wait <正则>] [--timeout 10s] [--raw]
   log <board>[.<die>] [--lines 200]
-  stage <board>[.<die>] <固件名>       往内存加载 boardd 自带的固件，例如 minor-board-info
+  stage <board>[.<die>] <固件名>       往内存加载模块提供的固件，例如 minor-board-info
   boot <board>[.<die>] <固件名|文件>... 按顺序把 FSBL、U-Boot/OpenSBI、内核加载到内存启动，不写板子；
                                        只改内核时：boot <board> fsbl u-boot-opensbi <Image.itb>
   flash <board>[.<die>] <分区> <文件> [--reboot]   使用 fastboot 刷写分区（本地/远端通用）
@@ -31,7 +31,7 @@ const USAGE = `用法：boards <命令> [参数] [--json] [--as <持有人>]
   slot set <n> --reset-script <文件|-> [--fastboot-script <文件>] [--label <名称>]
                                        自定义槽位；没有 fastboot 脚本就只能复位
   slot remove <n>
-  firmware                             列出 boardd 自带的固件（仓库的 firmware/）
+  firmware                             列出已启用模块提供的固件
   module list | sources | market [--refresh]
   module link <目录> | import <目录|.tgz> | install <id> --source <源> [--version <版本>]
   module reload <id> | uninstall <id>
@@ -179,10 +179,8 @@ export async function main(argv: string[]) {
     const { startBoardd } = await import('../server/main.ts')
     const here = dirname(fileURLToPath(import.meta.url))
     const uiDir = [join(here, 'ui'), join(here, '../../dist/ui')].find(dir => existsSync(join(dir, 'index.html'))) ?? null
-    // dist/ and src/cli/ both sit at the repository root.
-    const firmwareDir = [join(here, '../firmware'), join(here, '../../firmware')].find(dir => existsSync(join(dir, 'firmware.json')))
     const hosts = (flag('host') ?? process.env.BOARDS_HOSTS)?.split(',').map(host => host.trim()).filter(Boolean)
-    const boardd = await startBoardd({ stateDir, port: flag('port') ? Number(flag('port')) : undefined, hosts, uiDir, firmwareDir })
+    const boardd = await startBoardd({ stateDir, port: flag('port') ? Number(flag('port')) : undefined, hosts, uiDir })
     console.log(`boardd 已启动：${boardd.hosts.map(host => `http://${host}:${boardd.port}/`).join('  ')}  socket ${socketPathFor(stateDir)}${uiDir ? '' : '（网页未构建）'}`)
     const stop = async () => { await boardd.close(); process.exit(0) }
     process.on('SIGINT', stop); process.on('SIGTERM', stop)
@@ -324,7 +322,7 @@ export async function main(argv: string[]) {
     case 'boot': {
       const files = rest.slice(1)
       if (!files.length) throw new Error('缺少启动文件，例如 boards boot com260 fsbl u-boot-opensbi Image.itb')
-      // Bare names like fsbl are boardd's own firmware; anything with a dot or slash is a file here.
+      // Bare names like fsbl resolve to module-provided firmware; anything with a dot or slash is a file here.
       const result = await client.boot(need().board, files.map(file => /^[a-z0-9][a-z0-9-]*$/.test(file) ? file : resolve(file)), need().die, token())
       return out(result, () => console.log(result.output))
     }
@@ -388,7 +386,7 @@ export async function main(argv: string[]) {
     }
     case 'firmware': {
       const { firmware } = await client.state()
-      return out(firmware, () => console.log(firmware.map(item => `${item.soc}\t${item.purpose}\t${item.path}\t${item.sha256.slice(0, 16)}…${item.note ? `\t${item.note}` : ''}`).join('\n') || '没有自带固件'))
+      return out(firmware, () => console.log(firmware.map(item => `${item.soc}\t${item.purpose}\t${item.path}\t${item.sha256.slice(0, 16)}…${item.note ? `\t${item.note}` : ''}`).join('\n') || '没有已启用模块提供的固件'))
     }
     case 'module': {
       const sub = rest[0]

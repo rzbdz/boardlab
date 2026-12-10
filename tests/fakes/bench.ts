@@ -16,7 +16,7 @@ export interface BenchSlotWiring {
 }
 
 export interface BenchConfig {
-  firmwareDir?: string
+  modulesDir?: string | null
   defaultNames?: Iterable<[string, string]>
   consoleHistory?: (alias: string) => string[]
   resetLog?: (link: string, slot: number) => string
@@ -83,7 +83,7 @@ export class Bench {
 
   options(
     db: DatabaseSync = openDatabase(join(mkdtempSync(join(tmpdir(), 'boards-')), 'b.sqlite')),
-    overrides: { firmwareDir?: string } = {},
+    overrides: { modulesDir?: string | null } = {},
   ): ServiceOptions {
     return {
       db,
@@ -159,7 +159,7 @@ export class Bench {
         },
       },
       scanTiming: { windowMs: 20, quietMs: 5, settleMaxMs: 60, minorMs: 20, rounds: 2 },
-      firmwareDir: overrides.firmwareDir ?? this.config.firmwareDir,
+      modulesDir: overrides.modulesDir !== undefined ? overrides.modulesDir : (this.config.modulesDir ?? null),
     }
   }
 }

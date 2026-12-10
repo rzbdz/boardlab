@@ -25,7 +25,7 @@ BoardLab 由四个核心部分组成：
   - [槽位、板子与芯片](#槽位板子与芯片)
   - [租约锁、排队与抢锁](#租约锁排队与抢锁)
   - [串口输入闸门](#串口输入闸门)
-  - [内存启动与内置固件](#内存启动与内置固件)
+  - [内存启动与模块固件](#内存启动与模块固件)
   - [一键硬件扫描](#一键硬件扫描)
   - [自定义脚本槽位](#自定义脚本槽位)
 - [模块系统](#模块系统)
@@ -162,7 +162,7 @@ systemctl --user enable --now boardd.service
 | `boards console <板子>[.<die>]` | 实时跟随串口输出（只读，`Ctrl-C` 退出） |
 | `boards send <板子>[.<die>] <文本> [--wait <正则>]` | 向串口发送输入，可选等待匹配指定正则的输出 |
 | `boards log <板子>[.<die>] [--lines N]` | 读取最近的串口历史输出 |
-| `boards firmware` / `boards stage <板子>[.<die>] <固件名>` | 列出内置固件清单；将单个内置固件加载到芯片内存 |
+| `boards firmware` / `boards stage <板子>[.<die>] <固件名>` | 列出已启用模块提供的固件；将单个固件加载到芯片内存 |
 | `boards boot <板子>[.<die>] <固件名\|文件>...` | 按顺序将引导文件与内核加载到内存并启动（不写闪存） |
 | `boards flash <板子>[.<die>] <分区> <文件> [--reboot]` | 使用 `fastboot` 刷写分区（本地与远端开发板通用） |
 | `boards ha set <url> [--token-stdin]` / `boards ha test` | 配置并验证 Home Assistant 连接，自动同步受权控制器槽位 |
@@ -234,22 +234,24 @@ ln -sf "$PWD/skills/boards" ~/.claude/skills/boards
 - 直接在终端使用 `smtty` 输入时须传入 `--token <令牌>`（或环境变量 `SERIAL_MUX_TOKEN`，令牌在 `boards lock` 时打印），未带令牌的输入会被拦截并提示当前持锁人；
 - 板卡无锁时串口完全放开。若宿主机上的旧版 `serial-mux` 不支持 `input-gate`，拿锁仍会成功，但界面与审计记录会明确标记「闸门未生效」。`serial-mux` 或 `boardd` 重启后会自动按当前锁状态恢复闸门。
 
-### 内存启动与内置固件
+### 内存启动与模块固件
 
 `boards boot <板子>[.<die>] <文件>...` 通过芯片下载口按顺序将多阶段引导镜像加载到内存执行：
 
 1. 先持锁并执行 `boards fastboot <板子>` 让板卡进入下载模式。
 2. 对每个镜像（通常依次为 `FSBL`、`U-Boot/OpenSBI` 与内核 FIT 镜像 `Image.itb`），`boardd` 先计算并记录 SHA-256，执行 `fastboot stage` 与 `fastboot continue`，并等待 USB 下载口重新枚举就绪后再加载下一阶段。
-3. 参数既可以是本地绝对路径，也可以是内置固件名称。启用 `firmware-default` 模块后，只传入内核镜像即可自动前置加载默认的 `fsbl` 与 `u-boot-opensbi`。
+3. 参数既可以是本地绝对路径，也可以是已启用模块提供的固件名称。启用 `firmware-default` 模块后，只传入内核镜像即可自动前置加载默认的 `fsbl` 与 `u-boot-opensbi`。
 
 内存启动全程只写 RAM，不刷写闪存，也不改动板载持久配置。
 
-内置固件存放在 [`firmware/`](firmware/README.md)，并在 [`firmware/firmware.json`](firmware/firmware.json) 中登记 SoC、名称与 SHA-256，每次加载前均强制校验哈希：
+仓库本身不带固件。固件名由已启用的模块以模块文件的形式提供；停用的模块，它的固件既不会列出也不会被使用：
 
-| 固件名称 | 用途 |
-| --- | --- |
-| `minor-board-info` | 一键扫描专用探测固件，加载到 RAM 后通过串口读取 K3 板卡型号 |
-| `fsbl`、`u-boot-opensbi` | 仅替换内核做内存启动时使用的第一、第二阶段引导固件 |
+| 固件名称 | 模块 | 用途 |
+| --- | --- | --- |
+| `minor-board-info` | `tools-scan` | 一键扫描专用探测固件，加载到 RAM 后通过串口读取 K3 板卡型号 |
+| `fsbl`、`u-boot-opensbi` | `firmware-default` | 仅替换内核做内存启动时使用的第一、第二阶段引导固件 |
+
+每个固件都可以在 **模块** 页面对应模块的详情里替换，也可以恢复为模块自带的版本。
 
 ### 一键硬件扫描
 
@@ -374,7 +376,6 @@ pnpm run preview        # 使用模拟硬件与预置数据启动 Web 界面预�
 | `src/cli/` | `boards` 命令行客户端 |
 | `src/shared/` | 前后端与外部调用方共享的类型定义（`boardlab/types`）及客户端 SDK（`boardlab/client`） |
 | `src/ui/` | React Web 前端（`app/` 外壳、公共组件 `components/`、按业务划分的 `features/` 与基于设计令牌的 `styles/`） |
-| `firmware/` | 内置探测与引导固件及其 SHA-256 登记表 `firmware.json` |
 | `skills/boards/` | 供 Claude Code 使用的开发板操作规范 Skill |
 | `docs/` | 架构文档（[Web UI 架构](docs/ui-architecture.md)、[MCP 服务端结构](docs/mcp-architecture.md)） |
 | `tests/` | 基于模拟硬件的单元与集成测试 |
