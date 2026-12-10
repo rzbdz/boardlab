@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, symlinkSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { openDatabase } from '../src/server/db.ts'
@@ -7,6 +7,12 @@ import { Registry } from '../src/kernel/registry.ts'
 import { ProcessProvider } from '../src/server/modules/process-provider.ts'
 import { ModuleManager } from '../src/server/modules/manager.ts'
 import type { ModuleManifest } from '../src/server/modules/types.ts'
+import { HUB_DIR, hubModule } from './helpers/hub.ts'
+
+const CUSTOM_SLOTS_HUB_DIR = hubModule('control/custom-slots')
+const CONSOLE_SERIAL_MUX_HUB_DIR = hubModule('console/serial-mux')
+const HAS_CUSTOM_SLOTS_HUB = CUSTOM_SLOTS_HUB_DIR !== null
+const HAS_CONSOLE_SERIAL_MUX_HUB = CONSOLE_SERIAL_MUX_HUB_DIR !== null
 
 let tempDir: string
 
@@ -341,13 +347,17 @@ rl.on('line', (line) => {
     }
   })
 
-  it('runs custom-slots out-of-process module, syncs config, and hides custom slots when disabled', async () => {
+  it.skipIf(!HAS_CUSTOM_SLOTS_HUB)(
+    HAS_CUSTOM_SLOTS_HUB
+      ? 'runs custom-slots out-of-process module, syncs config, and hides custom slots when disabled'
+      : `runs custom-slots out-of-process module, syncs config, and hides custom slots when disabled (skipped: ${join(HUB_DIR, 'control', 'custom-slots')} not found; set BOARDS_TEST_HUB)`,
+    async () => {
     const { BoardService } = await import('../src/server/service.ts')
     const db = openDatabase(join(tempDir, 'custom-slots.sqlite'))
     let inProcessScriptCalls = 0
     const svc = new BoardService({
       db,
-      modulesDir: '/home/troy/repo/boardlab/boardlab-hub',
+      modulesDir: HUB_DIR,
       ha: {
         verify: async () => 'ok',
         call: async () => {},
@@ -902,7 +912,11 @@ createInterface({ input: process.stdin }).on('line', (l) => {
     }
   })
 
-  it('enforces single-active mutual exclusion for console category, bridges console-serial-mux backend, and supports /api/console?raw=1', async () => {
+  it.skipIf(!HAS_CONSOLE_SERIAL_MUX_HUB)(
+    HAS_CONSOLE_SERIAL_MUX_HUB
+      ? 'enforces single-active mutual exclusion for console category, bridges console-serial-mux backend, and supports /api/console?raw=1'
+      : `enforces single-active mutual exclusion for console category, bridges console-serial-mux backend, and supports /api/console?raw=1 (skipped: ${join(HUB_DIR, 'console', 'serial-mux')} not found; set BOARDS_TEST_HUB)`,
+    async () => {
     const { BoardService } = await import('../src/server/service.ts')
     const { serve } = await import('../src/server/http.ts')
     const { createServer: createNetServer } = await import('node:net')
@@ -996,12 +1010,21 @@ createInterface({ input: process.stdin }).on('line', l => {
     })
     const server = await serve(svc, { port, socketPath: join(root, 'console.sock'), uiDir: null })
 
+    const isolatedBinDir = join(root, 'isolated-bin')
+    mkdirSync(isolatedBinDir, { recursive: true })
+    symlinkSync(process.execPath, join(isolatedBinDir, 'node'))
+
+    const prevPath = process.env.PATH
     try {
+      // Isolate child PATH so host-installed `serial-mux` (e.g. ~/.local/bin) does not shadow managed venv detection.
+      process.env.PATH = isolatedBinDir
       // 1. Install official console-serial-mux (enabled because no console module is active yet)
       const muxMod = await svc.installModule('user:troy', {
-        localPath: '/home/troy/repo/boardlab/boardlab-hub/console/serial-mux',
+        localPath: CONSOLE_SERIAL_MUX_HUB_DIR!,
         mode: 'link',
       })
+      if (prevPath === undefined) delete process.env.PATH
+      else process.env.PATH = prevPath
       expect(muxMod.enabled).toBe(true)
       expect(muxMod.manifest.category).toBe('console')
       expect(muxMod.manifest.ui?.consoleView?.entry).toBe('ui/index.html')
@@ -1123,6 +1146,8 @@ createInterface({ input: process.stdin }).on('line', l => {
       expect(svc.boards().find(b => b.name === alias)?.chips[0]?.online).toBe(false)
       await expect(svc.openConsole(alias)).rejects.toThrow(/控制台模块已禁用/)
     } finally {
+      if (prevPath === undefined) delete process.env.PATH
+      else process.env.PATH = prevPath
       await server.close()
       svc.modulesManager.stopAll()
       await new Promise<void>(resolveClose => fakeMux.close(() => resolveClose()))

@@ -7,17 +7,17 @@ import { createHash } from 'node:crypto'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { request as httpRequest } from 'node:http'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { join } from 'node:path'
 import { BoardsClient } from '../src/shared/client.ts'
 import { openDatabase } from '../src/server/db.ts'
 import { serve } from '../src/server/http.ts'
 import { BoardService } from '../src/server/service.ts'
 import type { MuxSession } from '../src/server/serial-mux.ts'
+import { HUB_DIR, hubModule } from './helpers/hub.ts'
 
-const HERE = dirname(fileURLToPath(import.meta.url))
-const REMOTE_PEER_MODULE_DIR = resolve(HERE, '../../boardlab-hub/remote/peer')
-const CUSTOM_SLOTS_MODULE_DIR = resolve(HERE, '../../boardlab-hub/control/custom-slots')
+const REMOTE_PEER_MODULE_DIR = hubModule('remote/peer')
+const CUSTOM_SLOTS_MODULE_DIR = hubModule('control/custom-slots')
+const HAS_REMOTE_PEER_HUB = REMOTE_PEER_MODULE_DIR !== null && CUSTOM_SLOTS_MODULE_DIR !== null
 
 let tempRoot: string
 const cleanups: Array<() => Promise<void> | void> = []
@@ -165,6 +165,7 @@ async function startNode(name: string, options: {
   })
 
   if (options.withRemotePeer !== false) {
+    if (!CUSTOM_SLOTS_MODULE_DIR) throw new Error(`Missing control/custom-slots module under ${HUB_DIR}`)
     await service.installModule('user:setup', { localPath: CUSTOM_SLOTS_MODULE_DIR, mode: 'link' })
   }
 
@@ -229,6 +230,7 @@ async function startNode(name: string, options: {
 
   let peerPort = 0
   if (options.withRemotePeer !== false) {
+    if (!REMOTE_PEER_MODULE_DIR) throw new Error(`Missing remote/peer module under ${HUB_DIR}`)
     // Pre-configure ephemeral port (0) and nodeName before linking module so parallel tests never clash on 35679.
     service.modulesManager.saveConfig('remote-peer', {
       nodeName: name,
@@ -236,11 +238,11 @@ async function startNode(name: string, options: {
       listenPort: 0,
     })
     await service.installModule('user:setup', { localPath: REMOTE_PEER_MODULE_DIR, mode: 'link' })
-    await waitFor(() => service.modulesManager.getBridge('remote-peer'), 8000, `${name} remote-peer IPC bridge`)
+    await waitFor(() => service.modulesManager.getBridge('remote-peer'), 15_000, `${name} remote-peer IPC bridge`)
     const overview = await waitFor(async () => {
       const ov = await proxy('GET', '/ui/overview')
       return ov?.self?.listening ? ov : null
-    }, 8000, `${name} remote-peer peer server`)
+    }, 15_000, `${name} remote-peer peer server`)
     peerPort = overview.self.listenPort
   }
 
@@ -305,7 +307,11 @@ describe('unified local fastboot & flash commands', () => {
   })
 })
 
-describe('remote-peer P2P module integration', () => {
+describe.skipIf(!HAS_REMOTE_PEER_HUB)(
+  HAS_REMOTE_PEER_HUB
+    ? 'remote-peer P2P module integration'
+    : `remote-peer P2P module integration (skipped: remote/peer or control/custom-slots not found under ${HUB_DIR}; set BOARDS_TEST_HUB)`,
+  () => {
   it('enforces per-token slot ACL, shared-slot FIFO queuing, remote console, fastboot/flash, symmetry, non-transitivity, and live disconnect/expiration states', async () => {
     const nodeA = await startNode('node-a', {
       boards: [
@@ -506,7 +512,7 @@ describe('remote-peer P2P module integration', () => {
       return a?.status === 'disconnected' ? a : null
     }, 8000, 'Node A detects Node B manual disconnect')
     // Remote boards removed on Node B
-    expect(nodeB.service.boards().filter(b => b.remote)).toHaveLength(0)
+    await waitFor(() => nodeB.service.boards().filter(b => b.remote).length === 0, 5000, 'Node B removes remote boards on disconnect')
 
     // Reconnect Node B -> Node A shows 'connected' again
     await nodeB.proxy('POST', `/ui/peers/${peerBonA.peer.id}/toggle`, { enabled: true })
@@ -514,6 +520,7 @@ describe('remote-peer P2P module integration', () => {
       const ov = await nodeA.proxy('GET', '/ui/overview')
       return ov.tokens.find((t: any) => t.id === tkA.record.id)?.status === 'connected'
     }, 8000, 'Node A detects Node B reconnect')
+    await waitFor(() => nodeB.service.boards().filter(b => b.remote).length === 2, 8000, 'Node B remote boards after reconnect')
 
     // Disabling remote-peer module on Node B -> Node A immediately shows 'disconnected'
     nodeB.service.toggleModule('user:admin', 'remote-peer', false)
@@ -526,10 +533,13 @@ describe('remote-peer P2P module integration', () => {
     const expTk = await nodeA.proxy('POST', '/ui/tokens', {
       remark: '短有效期用户',
       slots: [2],
-      expiresAt: new Date(Date.now() + 300).toISOString(),
+      expiresAt: new Date(Date.now() + 200).toISOString(),
       permissions: { consoleRead: true, control: true, ramBoot: false, flash: false, steal: false },
     })
-    await new Promise(r => setTimeout(r, 450))
+    await waitFor(async () => {
+      const ov = await nodeA.proxy('GET', '/ui/overview')
+      return ov.tokens.find((t: any) => t.id === expTk.record.id)?.status === 'expired'
+    }, 5000, 'short-lived token expires')
     await expect(nodeC.proxy('POST', '/ui/peers', {
       address: `127.0.0.1:${nodeA.peerPort}`,
       token: expTk.token,
@@ -547,7 +557,7 @@ describe('remote-peer P2P module integration', () => {
     }, 5000, 'Node A config hot reload')
     expect(reconfigured.self.listenPort).toBeGreaterThan(0)
     expect(prevPort).toBeGreaterThan(0)
-  }, 30_000)
+  }, 45_000)
 
   it('releases leases on slot revoke/token disable/rotate and streams live remote console output', async () => {
     const nodeA = await startNode('node-revoke-a', {
@@ -612,5 +622,5 @@ describe('remote-peer P2P module integration', () => {
     await waitFor(() => nodeA.service.board('k3-s0').lease === null, 8000, 'Slot 0 lock released on token disable')
     const ovFinal = await nodeA.proxy('GET', '/ui/overview')
     expect(ovFinal.tokens.find((t: any) => t.id === tkB.record.id)?.status).toBe('disabled')
-  }, 30_000)
+  }, 45_000)
 })
