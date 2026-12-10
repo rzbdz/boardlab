@@ -25,11 +25,11 @@ import type {
 export const OFFICIAL_SOURCE_ID = 'official'
 export const OFFICIAL_SOURCE_NAME = 'BoardLab 官方源 (boardlab-hub)'
 export const OFFICIAL_SOURCE_URL = process.env.BOARDS_OFFICIAL_REGISTRY_URL
-  || 'https://gitlab.dc.com:8443/ai-tools/boardlab-hub/-/raw/main/dist/registry.json'
+  || 'https://gitlab.dc.com:8443/troy/boardlab-hub/-/raw/main/dist/registry.json'
 
 const PREVIOUS_OFFICIAL_SOURCE_URLS: readonly string[] = [
   'https://gitlab.dc.com/troy/boardlab-hub/-/raw/main/dist/registry.json',
-  'https://gitlab.dc.com:8443/troy/boardlab-hub/-/raw/main/dist/registry.json',
+  'https://gitlab.dc.com:8443/ai-tools/boardlab-hub/-/raw/main/dist/registry.json',
 ]
 
 const FETCH_TIMEOUT_MS = 12_000
