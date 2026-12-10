@@ -1,142 +1,16 @@
 import { execFileSync, spawn } from 'node:child_process'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { pathToFileURL } from 'node:url'
-import { afterEach, describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { openDatabase } from '../src/server/db.ts'
 import { serve } from '../src/server/http.ts'
 import { runMcpStdio } from '../src/server/mcp/stdio.ts'
 import { validateManifest } from '../src/server/modules/marketplace.ts'
 import { BoardService } from '../src/server/service.ts'
-import type { UpdateDriver } from '../src/server/updates.ts'
 import { Bench } from './fakes/bench.ts'
-
-const cleanupDirs: string[] = []
-afterEach(() => {
-  while (cleanupDirs.length) {
-    rmSync(cleanupDirs.pop()!, { recursive: true, force: true })
-  }
-})
-
-function makeTempDir(): string {
-  const dir = mkdtempSync(join(tmpdir(), 'mcp-test-'))
-  cleanupDirs.push(dir)
-  return dir
-}
-
-function makeUpdateDriver(hasUpdate: boolean): UpdateDriver {
-  return {
-    current: () => ({ version: '0.1.0', commit: 'aaaa111', shortCommit: 'aaaa111', tag: null }),
-    check: async (channel) => ({
-      channel,
-      currentVersion: '0.1.0',
-      currentCommit: 'aaaa111',
-      currentTag: null,
-      latestVersion: hasUpdate ? 'v0.2.0' : null,
-      latestCommit: hasUpdate ? 'bbbb222' : null,
-      latestSummary: hasUpdate ? 'release v0.2.0' : null,
-      behindCount: null,
-      status: hasUpdate ? 'update-available' : 'no-tags',
-      updateAvailable: hasUpdate,
-      error: null,
-    }),
-    upgrade: async (channel) => ({
-      ok: true,
-      channel,
-      fromVersion: 'v0.1.0',
-      toVersion: 'v0.2.0',
-      restartScheduled: false,
-      message: 'upgraded',
-    }),
-  }
-}
-
-async function setupEnv(hasUpdate = true) {
-  const root = makeTempDir()
-  const db = openDatabase(join(root, 'boards.sqlite'))
-
-  const bench = new Bench([
-    {
-      slot: 1,
-      serial: ['/dev/serial/by-id/usb-k3-mcp-slot1'],
-      usb: [{ path: '3-1.1', usbId: '361c:1001', product: 'k3_com260', serial: '/dev/serial/by-id/usb-k3-mcp-slot1' }],
-    },
-  ], {
-    defaultNames: [['/dev/serial/by-id/usb-k3-mcp-slot1', 'k3_com260-slot1']],
-    consoleHistory: () => ['U-Boot 2025.04', '=> '],
-    resetLog: () => 'U-Boot reset ok\r\n=> ',
-  })
-
-  const service = new BoardService({
-    ...bench.options(db),
-    modulesDir: null,
-    labs: {},
-    bootTiming: { firstMs: 0, laterMs: 0, waitMs: 5, pollMs: 1, fastbootSettleMs: 0 },
-    scanTiming: { windowMs: 10, quietMs: 5, settleMaxMs: 40, minorMs: 10, rounds: 1 },
-    updateDriver: makeUpdateDriver(hasUpdate),
-  })
-
-  service.saveScriptSlot('user:troy', {
-    slot: 1,
-    label: 'Slot 1',
-    resetScript: '#!/bin/sh\necho reset',
-    fastbootScript: '#!/bin/sh\necho fastboot',
-  })
-  service.addBoard('user:troy', {
-    name: 'k3_com260-slot1',
-    slot: 1,
-    product: 'k3_com260',
-    chips: [{
-      die: 'die0',
-      serialPath: '/dev/serial/by-id/usb-k3-mcp-slot1',
-      alias: 'k3_com260-slot1',
-      downloadUsbPath: '3-1.1',
-      usbId: '361c:1001',
-    }],
-  })
-  await service.checkBoardlabUpdateQuiet()
-
-  const port = 39600 + Math.floor(Math.random() * 400)
-  const socketPath = join(root, 'boardd.sock')
-  const server = await serve(service, { port, socketPath, uiDir: null })
-  const baseUrl = `http://127.0.0.1:${port}`
-
-  return {
-    root,
-    db,
-    bench,
-    service,
-    server,
-    port,
-    socketPath,
-    baseUrl,
-    cleanup: async () => {
-      await server.close()
-      service.modulesManager.stopAll()
-      db.close()
-    },
-  }
-}
-
-async function mcpPost(
-  baseUrl: string,
-  payload: unknown,
-  headers: Record<string, string> = {},
-): Promise<{ status: number, sessionId: string | null, json: any }> {
-  const res = await fetch(`${baseUrl}/mcp`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', ...headers },
-    body: JSON.stringify(payload),
-  })
-  const text = await res.text()
-  return {
-    status: res.status,
-    sessionId: res.headers.get('mcp-session-id'),
-    json: text ? JSON.parse(text) : null,
-  }
-}
+import { makeTempDir, mcpPost, setupEnv } from './helpers/mcp-env.ts'
 
 describe('BoardLab MCP server (Streamable HTTP & stdio)', () => {
   it('supports initialize, tools/list, resources, prompts, updateNotice piggyback, auto lease tokens, and session lifecycle over HTTP /mcp', async () => {
