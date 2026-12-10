@@ -104,6 +104,9 @@ export async function seedPreview(options: {
     advance(40_000)
     await service.installModule(localUser, { id: modId, sourceId: 'preview-local' })
   }
+  // Also link one local sample module so the installed grid visibly demonstrates the 「本地链接」 badge.
+  advance(40_000)
+  await service.installModule(localUser, { localPath: hub.localSampleDir, mode: 'link' })
 
   // Configure fake Home Assistant and confirm HA slots 0..3.
   advance(5 * 60_000)

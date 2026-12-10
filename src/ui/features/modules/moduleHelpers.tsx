@@ -52,9 +52,23 @@ export function moduleIcon(category: string, id?: string): ReactNode {
 export function sourceOriginLabel(mod: ModuleInfo): string {
   if (mod.installKind === 'local-link') return '本地链接'
   if (mod.installKind === 'local-copy') return '本地复制'
+  if (mod.installKind === 'legacy') return '本地目录'
   if (mod.sourceName) return mod.sourceName
   if (mod.sourceId) return mod.sourceId
   return '本地'
+}
+
+export function localInstallBadge(mod: ModuleInfo): { label: string, title: string } | null {
+  if (mod.installKind === 'local-link') {
+    return { label: '本地链接', title: `本地链接目录：${mod.dir}` }
+  }
+  if (mod.installKind === 'local-copy') {
+    return { label: '本地复制', title: '从本机目录或压缩包复制安装' }
+  }
+  if (mod.installKind === 'legacy') {
+    return { label: '本地目录', title: `本地目录：${mod.dir}` }
+  }
+  return null
 }
 
 export function findUpdateOffer(

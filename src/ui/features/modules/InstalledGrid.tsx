@@ -4,7 +4,7 @@ import type { MarketModule, ModuleInfo, ModuleUpdateItem } from '../../../shared
 import { api } from '../../api.ts'
 import { useShell } from '../../app/context.ts'
 import { Button, EmptyState, Panel, Switch } from '../../components/index.ts'
-import { findUpdateOffer, moduleCategoryLabel, moduleIcon } from './moduleHelpers.tsx'
+import { findUpdateOffer, localInstallBadge, moduleCategoryLabel, moduleIcon } from './moduleHelpers.tsx'
 
 export function InstalledGrid({
   modules,
@@ -97,6 +97,7 @@ export function InstalledGrid({
           const updateOffer = findUpdateOffer(mod, marketById)
           const isIgnored = Boolean(updateById.get(m.id)?.ignored)
           const showUpdateBadge = Boolean(updateOffer && !isIgnored)
+          const localBadge = localInstallBadge(mod)
           return (
             <div
               key={m.id}
@@ -114,6 +115,11 @@ export function InstalledGrid({
                   </span>
                   <div className="module-title-wrap">
                     <span className="module-name">{m.name}</span>
+                    {localBadge && (
+                      <span className="module-local-mark" title={localBadge.title}>
+                        {localBadge.label}
+                      </span>
+                    )}
                     {showUpdateBadge && updateOffer && (
                       <span
                         className="module-update-mark"

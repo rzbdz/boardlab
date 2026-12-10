@@ -150,6 +150,16 @@
   white-space: nowrap;
 }
 
+.module-local-mark {
+  font-size: var(--text-xs);
+  font-weight: 500;
+  color: var(--fg-2);
+  background: var(--empty-bg);
+  border-radius: var(--radius-pill);
+  padding: 1px var(--space-2);
+  white-space: nowrap;
+}
+
 .module-update-mark {
   font-size: var(--text-xs);
   font-weight: 500;
