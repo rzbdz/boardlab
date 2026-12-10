@@ -25,7 +25,12 @@ import type {
 export const OFFICIAL_SOURCE_ID = 'official'
 export const OFFICIAL_SOURCE_NAME = 'BoardLab 官方源 (boardlab-hub)'
 export const OFFICIAL_SOURCE_URL = process.env.BOARDS_OFFICIAL_REGISTRY_URL
-  || 'https://gitlab.dc.com:8443/troy/boardlab-hub/-/raw/main/dist/registry.json'
+  || 'https://gitlab.dc.com:8443/ai-tools/boardlab-hub/-/raw/main/dist/registry.json'
+
+const PREVIOUS_OFFICIAL_SOURCE_URLS: readonly string[] = [
+  'https://gitlab.dc.com/troy/boardlab-hub/-/raw/main/dist/registry.json',
+  'https://gitlab.dc.com:8443/troy/boardlab-hub/-/raw/main/dist/registry.json',
+]
 
 const FETCH_TIMEOUT_MS = 12_000
 const SOURCE_ID_PATTERN = /^[a-z0-9][a-z0-9_-]{0,48}$/
@@ -153,7 +158,7 @@ export class ModuleMarketplace {
       `).run(OFFICIAL_SOURCE_ID, OFFICIAL_SOURCE_NAME, OFFICIAL_SOURCE_URL, new Date().toISOString())
     } else {
       this.db.prepare('UPDATE module_sources SET builtin=1 WHERE id=?').run(OFFICIAL_SOURCE_ID)
-      if (existing.url === 'https://gitlab.dc.com/troy/boardlab-hub/-/raw/main/dist/registry.json') {
+      if (PREVIOUS_OFFICIAL_SOURCE_URLS.includes(existing.url)) {
         this.db.prepare('UPDATE module_sources SET url=?, insecure_tls=1, last_error=NULL WHERE id=?').run(OFFICIAL_SOURCE_URL, OFFICIAL_SOURCE_ID)
       }
     }

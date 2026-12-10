@@ -563,10 +563,10 @@ rl.on('line', (line) => {
       const initialSources = (await client.moduleSources()).sources
       const official = initialSources.find(s => s.id === 'official' && s.builtin)
       expect(official).toBeDefined()
-      expect(official?.url).toBe('https://gitlab.dc.com:8443/troy/boardlab-hub/-/raw/main/dist/registry.json')
+      expect(official?.url).toBe('https://gitlab.dc.com:8443/ai-tools/boardlab-hub/-/raw/main/dist/registry.json')
       expect(official?.insecureTls).toBe(true)
       await expect(client.removeModuleSource('official')).rejects.toThrow(/内置官方源不可删除/)
-      await expect(client.saveModuleSource({ id: 'official', name: 'Modified Official', url: 'https://gitlab.dc.com:8443/troy/boardlab-hub.git' })).rejects.toThrow(/内置官方源不可编辑/)
+      await expect(client.saveModuleSource({ id: 'official', name: 'Modified Official', url: 'https://gitlab.dc.com:8443/ai-tools/boardlab-hub.git' })).rejects.toThrow(/内置官方源不可编辑/)
 
       // 2. Sync built-in official source directly from real GitLab (modulesDir is null, so no local fallback)
       const officialSync = await client.syncModuleSources('official') as { source: { lastError: string | null }, moduleCount: number }
@@ -577,10 +577,10 @@ rl.on('line', (line) => {
       const mirror = await client.saveModuleSource({
         id: 'gitlab-mirror',
         name: 'GitLab Custom Mirror',
-        url: 'https://gitlab.dc.com:8443/troy/boardlab-hub.git',
+        url: 'https://gitlab.dc.com:8443/ai-tools/boardlab-hub.git',
         insecureTls: true,
       })
-      expect(mirror.url).toBe('https://gitlab.dc.com:8443/troy/boardlab-hub/-/raw/main/dist/registry.json')
+      expect(mirror.url).toBe('https://gitlab.dc.com:8443/ai-tools/boardlab-hub/-/raw/main/dist/registry.json')
       const mirrorSync = await client.syncModuleSources('gitlab-mirror') as { source: { lastError: string | null }, moduleCount: number }
       expect(mirrorSync.source.lastError).toBeNull()
       expect(mirrorSync.moduleCount).toBeGreaterThanOrEqual(4)
@@ -687,6 +687,53 @@ createInterface({ input: process.stdin }).on('line', (l) => {
       db.close()
     }
   }, 30_000)
+
+  it('migrates legacy official source URL to ai-tools/boardlab-hub without touching custom sources', async () => {
+    const { ModuleMarketplace, OFFICIAL_SOURCE_URL } = await import('../src/server/modules/marketplace.ts')
+    const db = openDatabase(join(tempDir, 'market-migrate.sqlite'))
+    const managedDir = join(tempDir, 'managed-migrate')
+    try {
+      const now = new Date().toISOString()
+      db.prepare(`
+        INSERT INTO module_sources(id, name, url, auth_token, builtin, enabled, insecure_tls, last_sync_at, last_error, created_at)
+        VALUES(?, ?, ?, NULL, 1, 1, 0, NULL, ?, ?)
+      `).run(
+        'official',
+        'BoardLab 官方源 (boardlab-hub)',
+        'https://gitlab.dc.com:8443/troy/boardlab-hub/-/raw/main/dist/registry.json',
+        'previous sync error',
+        now,
+      )
+      db.prepare(`
+        INSERT INTO module_sources(id, name, url, auth_token, builtin, enabled, insecure_tls, last_sync_at, last_error, created_at)
+        VALUES(?, ?, ?, NULL, 0, 1, 0, NULL, ?, ?)
+      `).run(
+        'custom-team',
+        'Team Registry',
+        'https://example.invalid/custom/registry.json',
+        'keep this error',
+        now,
+      )
+
+      const market = new ModuleMarketplace(db, managedDir)
+      const sources = market.listSources()
+      const official = sources.find(s => s.id === 'official')
+      const custom = sources.find(s => s.id === 'custom-team')
+
+      expect(official).toBeDefined()
+      expect(official?.url).toBe(OFFICIAL_SOURCE_URL)
+      expect(official?.url).toBe('https://gitlab.dc.com:8443/ai-tools/boardlab-hub/-/raw/main/dist/registry.json')
+      expect(official?.insecureTls).toBe(true)
+      expect(official?.lastError).toBeNull()
+
+      expect(custom).toBeDefined()
+      expect(custom?.url).toBe('https://example.invalid/custom/registry.json')
+      expect(custom?.insecureTls).toBe(false)
+      expect(custom?.lastError).toBe('keep this error')
+    } finally {
+      db.close()
+    }
+  })
 
   it('migrates legacy power-* IDs to control-*, supports module file upload/restore, tools-scan gating, and firmware-default single-file boot auto-prepend', async () => {
     const { BoardService } = await import('../src/server/service.ts')
