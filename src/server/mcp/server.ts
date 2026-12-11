@@ -22,7 +22,7 @@ import {
 } from './types.ts'
 
 const SERVER_INSTRUCTIONS = [
-  'BoardLab manages shared lab development boards (local, remote-lab, and peer-shared).',
+  'BoardLab manages shared lab development boards (local and peer-shared).',
   '1. Always call board_list first to inspect available boards, chips (die), and current leases.',
   '2. Acquire an exclusive lock via board_lock(board, purpose) before calling any control or write tool (board_reset, board_fastboot, board_send, board_stage, board_boot, board_flash, board_fastboot_command).',
   '3. Lease tokens are managed automatically by this MCP session — you do not need to pass tokens manually. Always call board_unlock(board) when finished.',

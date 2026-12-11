@@ -1,7 +1,4 @@
-/** How often boardd lists its labs' boards again, which also refreshes whether their consoles are up. */
-const LAB_SYNC_MS = 60_000
-
-/** `boards serve`: wire the real Home Assistant, serial-mux, USB adapters and remote labs into the service. */
+/** `boards serve`: wire the real Home Assistant, serial-mux and USB adapters into the service. */
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { DEFAULT_PORT, socketPathFor } from '../shared/client.ts'
@@ -26,16 +23,12 @@ export async function startBoardd(options: { stateDir: string, port?: number, ho
     stateDir: options.stateDir,
     socketPath,
     updateDriver: createGitUpdateDriver(),
-    labs: {},
   })
   // Pick up controller changes made in HA while boardd was down (only when HA module is enabled).
   if (service.haModuleEnabled() && service.haSettings().hasToken) void service.syncSlots().catch(() => {})
   // Boards keep their consoles across reboots and scans boardd did not live to finish.
   void service.restoreConsoles().catch(() => {})
-  void service.syncLabs()
   void service.checkBoardlabUpdateQuiet()
-  const labSync = setInterval(() => void service.syncLabs(), LAB_SYNC_MS)
-  labSync.unref()
   service.startModuleAutoSync()
   const port = options.port ?? DEFAULT_PORT
   const uiDir = options.uiDir === undefined ? null : options.uiDir
@@ -44,6 +37,6 @@ export async function startBoardd(options: { stateDir: string, port?: number, ho
   service.modulesManager.setSocketPath(socketPath)
   return {
     service, port, hosts: ['127.0.0.1', ...(options.hosts ?? [])],
-    async close() { clearInterval(labSync); service.stopModuleAutoSync(); service.modulesManager.stopAll(); await server.close(); db.close() },
+    async close() { service.stopModuleAutoSync(); service.modulesManager.stopAll(); await server.close(); db.close() },
   }
 }

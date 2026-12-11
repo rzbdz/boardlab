@@ -293,28 +293,6 @@ export function createPreviewHub(stateDir: string, benchSockPath: string): Previ
     },
     {
       manifest: {
-        id: 'lab-bmc-bridge',
-        name: '远程机房 BMC 桥接',
-        category: 'lab',
-        version: '0.4.2',
-        description: '将远端机房的 BMC 设备接入本地列表，支持串口查看与内存启动。',
-        entry: 'node index.mjs',
-        contracts: ['lab.remote@1'],
-        ui: {
-          title: '远程机房连接',
-          fields: [
-            { key: 'endpoint', label: 'BMC 地址', type: 'string', placeholder: 'http://bmc.lab.internal:8080' },
-            { key: 'syncIntervalSec', label: '同步周期（秒）', type: 'number', default: 60 },
-          ],
-          actions: [{ id: 'test', label: '测试 BMC 连接' }],
-        },
-      },
-      author: 'SpacemiT Lab',
-      description: '将远端机房的 BMC 设备接入本地列表，支持串口查看与内存启动。',
-      script: dummyModuleScript('远程机房 BMC 桥接'),
-    },
-    {
-      manifest: {
         id: 'console-serial-mux',
         name: 'Serial-Mux 控制台',
         category: 'console',

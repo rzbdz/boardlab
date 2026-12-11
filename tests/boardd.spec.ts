@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer as createHttpServer, request } from 'node:http'
-import { connect as netConnect, createServer, type Server, type Socket as NetSocket } from 'node:net'
+import { createServer, type Server, type Socket as NetSocket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { BoardsClient } from '../src/shared/client.ts'
@@ -11,11 +11,8 @@ import { openDatabase } from '../src/server/db.ts'
 import { groupEntities, homeAssistant, type HaClient } from '../src/server/ha.ts'
 import { adapterPortName, diffUsb, listSerialAdapters, type SerialAdapter, type UsbDevice } from '../src/server/hardware.ts'
 import { serve } from '../src/server/http.ts'
-import { encodeMessage, FrameDecoder, SerialMux, startAlias, type MuxSession } from '../src/server/serial-mux.ts'
+import { encodeMessage, FrameDecoder, SerialMux, startAlias } from '../src/server/serial-mux.ts'
 import { BoardService, type ServiceOptions } from '../src/server/service.ts'
-import { spacemitBmc, usbPathOf } from '../src/server/bmc.ts'
-import { fireflyAbmc } from '../src/server/firefly.ts'
-import { deviceFilter, jumpStage, type LabConfig, type LabDevice, type LabDriver, type Shell } from '../src/server/labs.ts'
 import { Bench } from './fakes/bench.ts'
 
 let dir: string
@@ -281,6 +278,43 @@ describe('serial gates', () => {
     expect(bench.gates.get('com260')!.token).toMatch(/^[\w-]{32}$/)
     expect((await svc.lock('com260', 'user:troy', '旧锁')).gateToken).toBe(bench.gates.get('com260')!.token)
   })
+
+  it('retires legacy lab boards, their chips, leases, waiters, and lab settings on open', async () => {
+    const { DatabaseSync } = await import('node:sqlite')
+    const file = join(dir, 'v7-with-lab.sqlite')
+    const seeded = openDatabase(file)
+    seeded.close()
+
+    const raw = new DatabaseSync(file)
+    raw.exec(`
+      PRAGMA user_version=7;
+      INSERT INTO boards(name, slot, product, source) VALUES('local-1', 1, 'k3', 'manual');
+      INSERT INTO chips(board, die, serial_path, alias) VALUES('local-1', 'die0', '/dev/ttyUSB0', 'local-1');
+      INSERT INTO leases(id, board, holder, purpose, token_hash, started_at, status)
+        VALUES('lease-local', 'local-1', 'user:troy', 'local', 'h1', '2026-10-29T00:00:00Z', 'held');
+      INSERT INTO boards(name, product, source, lab, lab_device) VALUES('lab1-sub0', 'k3', 'lab', 'lab1', 'sub0');
+      INSERT INTO chips(board, die, serial_path) VALUES('lab1-sub0', 'die0', '/dev/ttyS_0');
+      INSERT INTO leases(id, board, holder, purpose, token_hash, started_at, status)
+        VALUES('lease-lab', 'lab1-sub0', 'user:troy', 'legacy', 'h2', '2026-10-29T00:00:00Z', 'held');
+      INSERT INTO lease_waiters(id, board, holder, purpose, queued_at)
+        VALUES('waiter-lab', 'lab1-sub0', 'claude:a', 'next', '2026-10-29T00:01:00Z');
+      INSERT INTO settings(key, value) VALUES('lab.lab1.enabled', '1');
+      INSERT INTO settings(key, value) VALUES('lab.lab1.url', 'http://example.invalid');
+      INSERT INTO settings(key, value) VALUES('ha.url', 'http://ha.local:8123');
+    `)
+    raw.close()
+
+    const db = openDatabase(file)
+    expect(db.prepare('SELECT name FROM boards ORDER BY name').all().map(r => r.name)).toEqual(['local-1'])
+    expect(db.prepare('SELECT board FROM chips ORDER BY board').all().map(r => r.board)).toEqual(['local-1'])
+    expect(db.prepare('SELECT id FROM leases ORDER BY id').all().map(r => r.id)).toEqual(['lease-local'])
+    expect(db.prepare('SELECT id FROM lease_waiters').all()).toEqual([])
+    expect(db.prepare('SELECT key FROM settings ORDER BY key').all().map(r => r.key)).toEqual(['ha.url'])
+
+    const bench = new Bench([])
+    const svc = track(new BoardService(bench.options(db)))
+    expect(svc.boards().map(b => b.name)).toEqual(['local-1'])
+  })
 })
 
 describe('script slots', () => {
@@ -524,510 +558,6 @@ describe('console and firmware', () => {
     bench.usbPresent = bench.usbPresent.filter(device => device.path !== '3-2.3')
     await expect(svc.boot('com260', claude, { files })).rejects.toThrow(/第 2 个文件.*没有重新出现/)
     expect(order).toEqual([files[0]])
-  })
-})
-
-/** A remote lab behind a fake BMC: power, consoles, and download ports on its jump host. */
-class FakeLab implements LabDriver {
-  kind = '测试 BMC'
-  calls: string[] = []
-  sent: string[] = []
-  staged: Array<{ usbPath: string, sha256: string }> = []
-  gone = new Set<string>()
-  listed: LabDevice[] = ['sub0-0', 'sub0-1', 'sub1-0'].map((name, index) => ({
-    name, model: 'k3', online: index !== 2, serialPort: `/dev/ttyS_${index}`, serialConnected: index !== 1, downloadUsbPath: `1-2.${index + 1}`, ip: `10.0.0.${index + 10}`,
-  }))
-  defaultJump(url: URL) { return `ubuntu@${url.hostname}` }
-  async verify(config: LabConfig) {
-    if (config.password !== 'lab-password') throw new Error('BMC 拒绝了账号或密码（401）')
-    this.calls.push(`verify ${config.username} ${config.jump}`)
-    return 'BMC 登录正常，3 台设备'
-  }
-  async devices() { return this.listed.map(device => ({ ...device })) }
-  async reset(_config: LabConfig, device: string) { this.calls.push(`reset ${device}`) }
-  /** Set for a lab that learns a board's download port when it appears. */
-  learned: string | null = null
-  async fastboot(_config: LabConfig, device: string) { this.calls.push(`fastboot ${device}`); return this.learned ?? undefined }
-  consoles: Array<{ device: string, history: boolean | undefined }> = []
-  async console(_config: LabConfig, device: string, options: { history?: boolean } = {}): Promise<MuxSession> {
-    this.consoles.push({ device, history: options.history })
-    const listeners = new Set<(data: Buffer) => void>()
-    return {
-      hello: { alias: device, device: null, baud: 115200, transport: 'bmc' }, history: [`[${device}] k3 login:`],
-      send: data => { this.sent.push(`${device}: ${data}`); setTimeout(() => listeners.forEach(fn => fn(Buffer.from(`${data}root@k3:~# `))), 5) },
-      onOutput: fn => { listeners.add(fn); return () => listeners.delete(fn) },
-      onClose: () => {},
-      close: () => listeners.clear(),
-    }
-  }
-  async stage(_config: LabConfig, usbPath: string, file: { path: string, sha256: string }) { this.staged.push({ usbPath, sha256: file.sha256 }); return 'OKAY' }
-  async present(_config: LabConfig, usbPath: string) { return !this.gone.has(usbPath) }
-}
-
-function labService(lab = new FakeLab()) {
-  const bench = new Bench([])
-  const svc = track(new BoardService({ ...bench.options(openDatabase(join(dir, 'lab.sqlite')), { modulesDir: join(dir, 'modules') }), labs: { lab1: lab }, sleep: async () => {}, bootTiming: { firstMs: 0, laterMs: 0, waitMs: 2, pollMs: 1, fastbootSettleMs: 0 } }))
-  svc.addBoard('user:troy', { name: 'com260', slot: 1, chips: [{ serialPath: '/dev/ttyUSB1', alias: 'com260', downloadUsbPath: '3-2.3' }] })
-  return { svc, lab, bench }
-}
-const enable = (svc: BoardService, change: Partial<Parameters<BoardService['configureLab']>[2]> = {}) =>
-  svc.configureLab('user:troy', 'lab1', { enabled: true, url: 'http://bmc.test:8080/dashboard/modules', username: 'admin', password: 'lab-password', devices: 'sub0-*', ...change })
-const sha = (text: string) => createHash('sha256').update(text).digest('hex')
-
-describe('remote labs', () => {
-  it('lists a lab\'s boards in its device range once enabled, and never reports the password', async () => {
-    const { svc, lab } = labService()
-    expect(svc.labSettings()).toMatchObject([{ id: 'lab1', kind: '测试 BMC', enabled: false, hasPassword: false }])
-    await expect(enable(svc, { password: null })).rejects.toThrow(/先填地址、账号和密码/)
-    const settings = await enable(svc)
-    expect(settings).toMatchObject({ enabled: true, url: 'http://bmc.test:8080/dashboard/modules', username: 'admin', hasPassword: true, jump: null, defaultJump: 'ubuntu@bmc.test', devices: 'sub0-*', verifyOk: true, syncOk: true })
-    expect(settings.syncMessage).toBe('列出 2 块（实验室共 3 台，范围 sub0-*）')
-    expect(lab.calls).toEqual(['verify admin ubuntu@bmc.test'])
-    const listed = svc.boards().filter(board => board.lab)
-    expect(listed.map(board => [board.name, board.lab, board.source, board.soc, board.slot])).toEqual([
-      ['lab1-sub0-0', { id: 'lab1', device: 'sub0-0', online: true, ip: '10.0.0.10' }, 'lab', 'k3', null],
-      ['lab1-sub0-1', { id: 'lab1', device: 'sub0-1', online: true, ip: '10.0.0.11' }, 'lab', 'k3', null],
-    ])
-    expect(listed.map(board => board.chips.map(chip => [chip.serialPath, chip.downloadUsbPath, chip.online, chip.alias]))).toEqual([[['/dev/ttyS_0', '1-2.1', true, null]], [['/dev/ttyS_1', '1-2.2', false, null]]])
-    // A board whose system has not reported its model yet keeps the one it had.
-    lab.listed[0]!.model = null
-    await svc.syncLab('lab1')
-    expect(svc.board('lab1-sub0-0')).toMatchObject({ product: 'k3', soc: 'k3' })
-    // The password stays write-only, a wrong one is reported without echoing it, and saving without one keeps it.
-    const bad = await enable(svc, { password: 'wrong-password' })
-    expect(bad).toMatchObject({ verifyOk: false, verifyMessage: 'BMC 拒绝了账号或密码（401）' })
-    expect((await enable(svc, { password: 'lab-password', jump: 'ops@bmc.test:2222' })).verifyOk).toBe(true)
-    expect((await enable(svc, { password: null, jump: 'ops@bmc.test:2222' })).verifyOk).toBe(true)
-    expect(lab.calls.at(-1)).toBe('verify admin ops@bmc.test:2222')
-    expect(JSON.stringify([svc.state('user:troy'), svc.history()])).not.toMatch(/lab-password|wrong-password/)
-    await expect(enable(svc, { jump: 'not a host' })).rejects.toThrow(/跳板机格式不对/)
-    await expect(enable(svc, { devices: 'sub0-0; rm' })).rejects.toThrow(/不合法的名字/)
-    // Lab boards follow the lab: they are not removed by hand, exported, or given a slot.
-    expect(() => svc.removeBoard('user:troy', 'lab1-sub0-0')).toThrow(/跟着实验室/)
-    expect(() => svc.updateBoard('user:troy', 'lab1-sub0-0', { slot: 3 })).toThrow(/没有控制槽位/)
-    expect(svc.exportToml()).not.toContain('lab1')
-  })
-
-  it('takes boards that left the range off the list unless someone holds them, and switches off only when none is held', async () => {
-    const { svc, lab } = labService()
-    await enable(svc, { devices: '' })
-    expect(svc.boards().filter(board => board.lab).map(board => board.name)).toEqual(['lab1-sub0-0', 'lab1-sub0-1', 'lab1-sub1-0'])
-    await svc.lock('lab1-sub0-1', 'claude:s1', '调试')
-    await svc.lock('lab1-sub1-0', 'claude:s2', '调试', { queue: 'join' })
-    await svc.lock('lab1-sub1-0', 'user:troy', '排队', { queue: 'join' })
-    lab.listed = lab.listed.filter(device => device.name !== 'sub0-0')
-    await enable(svc, { devices: 'sub1-*' })
-    expect(svc.boards().filter(board => board.lab).map(board => board.name)).toEqual(['lab1-sub0-1', 'lab1-sub1-0'])
-    expect(svc.labSettings()[0]!.syncMessage).toBe('列出 1 块（实验室共 2 台，范围 sub1-*）；lab1-sub0-1 已经不在范围里，有人在用，先留着')
-    await expect(svc.configureLab('user:troy', 'lab1', { enabled: false })).rejects.toThrow(/lab1-sub\d-\d 正被 claude:s\d 使用/)
-    svc.unlock('lab1-sub0-1', { holder: 'claude:s1', token: (await svc.lock('lab1-sub0-1', 'claude:s1', '调试')).token })
-    svc.unlock('lab1-sub1-0', { holder: 'claude:s2', token: (await svc.lock('lab1-sub1-0', 'claude:s2', '调试')).token })
-    svc.unlock('lab1-sub1-0', { holder: 'user:troy' })
-    const off = await svc.configureLab('user:troy', 'lab1', { enabled: false, url: 'http://bmc.test:8080', username: 'admin' })
-    expect(off).toMatchObject({ enabled: false, hasPassword: true })
-    expect(svc.boards().map(board => board.name)).toEqual(['com260'])
-    await svc.syncLabs()
-    expect(svc.boards().map(board => board.name)).toEqual(['com260'])
-  })
-
-  it('uses only the boards added by hand, by the lab\'s name or their IP, when the lab is set to take them that way', async () => {
-    const { svc, lab } = labService()
-    const names = () => svc.boards().filter(board => board.lab).map(board => [board.name, board.lab!.ip])
-    await enable(svc)
-    await expect(svc.addLabBoard('user:troy', 'lab1', '10.0.0.12')).rejects.toThrow(/按范围列出板子/)
-    await svc.lock('lab1-sub0-1', 'claude:s1', '调试')
-    // The range is kept for switching back; a held board stays until it is released.
-    const manual = await enable(svc, { manual: true })
-    expect(manual).toMatchObject({ manual: true, picked: [], devices: 'sub0-*' })
-    expect(manual.syncMessage).toBe('列出 0 块（实验室共 3 台，手动添加 0 块）；lab1-sub0-1 已经不在手动添加的板子里，有人在用，先留着')
-    expect(names().map(([name]) => name)).toEqual(['lab1-sub0-1'])
-
-    // An IP finds the board and its name is what is kept; a name works as well.
-    expect((await svc.addLabBoard('user:troy', 'lab1', ' 10.0.0.12 ')).picked).toEqual(['sub1-0'])
-    expect((await svc.addLabBoard('user:troy', 'lab1', 'sub0-1')).picked).toEqual(['sub1-0', 'sub0-1'])
-    await expect(svc.addLabBoard('user:troy', 'lab1', '10.0.0.11')).rejects.toThrow('sub0-1（10.0.0.11） 已经加过了')
-    await expect(svc.addLabBoard('user:troy', 'lab1', '10.0.0.99')).rejects.toThrow('实验室 lab1 里没有设备名或 IP 是 10.0.0.99 的板子')
-    expect(names()).toEqual([['lab1-sub0-1', '10.0.0.11'], ['lab1-sub1-0', '10.0.0.12']])
-    expect(svc.labSettings()[0]!.syncMessage).toBe('列出 2 块（实验室共 3 台，手动添加 2 块）')
-
-    // Boards the lab gains are not listed, and one that gets another address stays.
-    lab.listed.push({ name: 'sub2-0', model: 'k3', online: true, serialPort: '/dev/ttyS_3', serialConnected: true, downloadUsbPath: '1-3.1', ip: '10.0.0.13' })
-    lab.listed[2]!.ip = '10.0.0.40'
-    await svc.syncLab('lab1')
-    expect(names()).toEqual([['lab1-sub0-1', '10.0.0.11'], ['lab1-sub1-0', '10.0.0.40']])
-    lab.listed = lab.listed.filter(device => device.name !== 'sub1-0')
-    await svc.syncLab('lab1')
-    expect(svc.labSettings()[0]!.syncMessage).toBe('列出 1 块（实验室共 3 台，手动添加 2 块）；实验室里已经没有：sub1-0')
-
-    // A held board is taken off only once released.
-    expect(() => svc.removeLabBoard('user:troy', 'lab1', 'sub0-1')).toThrow('lab1-sub0-1 正被 claude:s1 使用，放锁以后才能去掉')
-    svc.unlock('lab1-sub0-1', { holder: 'claude:s1', token: (await svc.lock('lab1-sub0-1', 'claude:s1', '调试')).token })
-    expect(svc.removeLabBoard('user:troy', 'lab1', 'sub0-1').picked).toEqual(['sub1-0'])
-    expect(names()).toEqual([])
-    expect(() => svc.removeLabBoard('user:troy', 'lab1', 'sub0-1')).toThrow(/没有手动添加过 sub0-1/)
-    expect(svc.history().actions.filter(action => action.kind.startsWith('lab-') && action.kind !== 'lab-sync' && action.kind !== 'lab-test').map(action => [action.kind, action.detail]))
-      .toEqual([['lab-remove', 'lab1 sub0-1'], ['lab-add', 'lab1 sub0-1（10.0.0.11）'], ['lab-add', 'lab1 sub1-0（10.0.0.12）'], ['lab-config', 'lab1 开启'], ['lab-config', 'lab1 开启']])
-
-    // Back to the range, and what was added by hand waits for the next switch.
-    expect(await enable(svc, { manual: false })).toMatchObject({ manual: false, picked: ['sub1-0'] })
-    expect(names().map(([name]) => name)).toEqual(['lab1-sub0-0', 'lab1-sub0-1'])
-
-    // The page adds and removes through the API.
-    await enable(svc, { manual: true })
-    const port = 38000 + Math.floor(Math.random() * 1000)
-    const running = await serve(svc, { port, socketPath: join(dir, 'lab.sock'), uiDir: null })
-    try {
-      const post = (path: string, body: unknown) => fetch(`http://127.0.0.1:${port}${path}`, { method: 'POST', body: JSON.stringify(body) })
-      expect((await (await post('/api/labs/boards', { id: 'lab1', board: '10.0.0.10' })).json()).picked).toEqual(['sub1-0', 'sub0-0'])
-      expect((await (await post('/api/labs/boards/remove', { id: 'lab1', device: 'sub0-0' })).json()).picked).toEqual(['sub1-0'])
-      expect((await post('/api/labs/boards', { id: 'lab1', board: 'sub9-9' })).status).toBe(404)
-    } finally { await running.close() }
-  })
-
-  it('drives a lab board through its lab under the same lease as a board here', async () => {
-    const { svc, lab } = labService()
-    await enable(svc)
-    await expect(svc.reset('lab1-sub0-0', { holder: 'claude:s1' })).rejects.toThrow(/请先拿/)
-    const { token } = await svc.lock('lab1-sub0-0', 'claude:s1', '内存启动')
-    const claude = { holder: 'claude:s1', token }
-    await svc.fastboot('lab1-sub0-0', claude)
-    expect(svc.board('lab1-sub0-0').mode).toBe('fastboot')
-    await svc.reset('lab1-sub0-0', claude)
-    expect(lab.calls.slice(1)).toEqual(['fastboot sub0-0', 'reset sub0-0'])
-    expect(svc.detail('lab1-sub0-0').actions.filter(action => action.kind === 'reset' || action.kind === 'fastboot').map(action => action.detail)).toEqual(['lab1 sub0-0', 'lab1 sub0-0'])
-
-    expect(await svc.send('lab1-sub0-0', claude, { text: 'uname -a', wait: 'root@k3' })).toMatchObject({ matched: true })
-    expect(lab.sent).toEqual(['sub0-0: uname -a\n'])
-    expect(await svc.log('lab1-sub0-0')).toEqual(['[sub0-0] k3 login:'])
-    // A listing that says the port is down can be a minute old; opening the console asks the lab.
-    expect(svc.board('lab1-sub0-1').chips[0]!.online).toBe(false)
-    expect((await svc.openConsole('lab1-sub0-1')).history).toEqual(['[sub0-1] k3 login:'])
-
-    const fsbl = shipFirmware('fsbl', 'shipped FSBL')
-    const kernel = join(dir, 'Image.itb')
-    writeFileSync(kernel, 'kernel FIT')
-    await svc.stage('lab1-sub0-0', claude, { firmware: 'fsbl' })
-    expect(lab.staged).toEqual([{ usbPath: '1-2.1', sha256: sha('shipped FSBL') }])
-    lab.staged.length = 0
-    const output = await svc.boot('lab1-sub0-0', claude, { files: ['fsbl', kernel] })
-    expect(lab.staged).toEqual([{ usbPath: '1-2.1', sha256: sha('shipped FSBL') }, { usbPath: '1-2.1', sha256: sha('kernel FIT') }])
-    expect(output).toContain(`1. ${fsbl}`)
-    lab.gone.add('1-2.1')
-    await expect(svc.boot('lab1-sub0-0', claude, { files: ['fsbl', kernel] })).rejects.toThrow(/第 2 个文件.*没有重新出现/)
-    // Boards here still go through their slots and the fastboot on this machine.
-    expect(svc.board('com260').lab).toBeNull()
-  })
-
-  it('keeps the download port a lab learned when the board entered download mode, and reads no backlog to send input', async () => {
-    const { svc, lab } = labService()
-    lab.listed = lab.listed.map(device => ({ ...device, downloadUsbPath: null }))
-    await enable(svc)
-    const { token } = await svc.lock('lab1-sub0-0', 'claude:s1', '内存启动')
-    lab.learned = '7-1.4'
-    await svc.fastboot('lab1-sub0-0', { holder: 'claude:s1', token })
-    expect(svc.board('lab1-sub0-0').chips[0]!.downloadUsbPath).toBe('7-1.4')
-    expect(svc.detail('lab1-sub0-0').actions.find(action => action.kind === 'fastboot')?.message).toBe('下载口 7-1.4')
-    await svc.syncLab('lab1')
-    expect(svc.board('lab1-sub0-0').chips[0]!.downloadUsbPath).toBe('7-1.4')
-    await svc.send('lab1-sub0-0', { holder: 'claude:s1', token }, { text: 'uname -a', wait: 'root@k3' })
-    await svc.log('lab1-sub0-0')
-    expect(lab.consoles).toEqual([{ device: 'sub0-0', history: false }, { device: 'sub0-0', history: true }])
-  })
-
-  it('takes device ranges as names or * patterns', () => {
-    const range = deviceFilter('sub0-* sub2-1,sub3.*')
-    expect(['sub0-0', 'sub0-1', 'sub2-1', 'sub2-0', 'sub3.x', 'sub3-0', 'sub10-0'].filter(range)).toEqual(['sub0-0', 'sub0-1', 'sub2-1', 'sub3.x'])
-    expect(deviceFilter('')('anything')).toBe(true)
-    expect(deviceFilter(null)('anything')).toBe(true)
-  })
-})
-
-/** A jump host that answers commands by their beginning and records them. */
-const shell = (answers: Record<string, { code: number, output: string }> = {}) => {
-  const runs: string[] = []
-  const fake: Shell & { runs: string[] } = {
-    runs,
-    run: async (_jump, command) => { runs.push(command); return Object.entries(answers).find(([key]) => command.startsWith(key))?.[1] ?? { code: 0, output: '' } },
-    copy: async (_jump, local, remote) => { runs.push(`copy ${local} ${remote}`); return { code: 0, output: '' } },
-    connect: () => { throw new Error('tests connect to their own servers') },
-  }
-  return fake
-}
-const STAGE = (remote: string) => `f="$(command -v fastboot || echo .cache/troy-boards/bin/fastboot)"; "$f" -s usb:1-2.1 stage ${remote} && "$f" -s usb:1-2.1 continue`
-
-describe('SpacemiT BMC', () => {
-  const config = (url: string, password = 'lab-password'): LabConfig => ({ url, username: 'admin', password, jump: 'ubuntu@bmc.test' })
-  /** The few BMC endpoints boardd uses, answering the way the real one does. */
-  async function fakeBmc() {
-    const seen: string[] = []
-    let flashPolls = 0
-    const devices = [
-      { name: 'sub0-0', model: 'k3', status: 'online', serial_port: '/dev/ttyS_0', fastboot_port: '1-2-1', ip: '192.0.2.72' },
-      { name: 'sub0-1', model: 'k3', status: 'offline', serial_port: '/dev/ttyS_1', fastboot_port: '1-2-2', ip: '' },
-      { name: 'sub11-0', model: 'unknow', status: 'online', serial_port: '', fastboot_port: '', ip: '192.0.2.90' },
-    ]
-    const server = createHttpServer(async (req, res) => {
-      const url = new URL(req.url!, 'http://bmc')
-      let body = ''
-      for await (const chunk of req) body += chunk
-      seen.push(`${req.method} ${url.pathname}${url.search}${body ? ` ${body}` : ''}`)
-      const reply = (status: number, data: unknown) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(data)) }
-      if (req.headers.authorization !== `Basic ${Buffer.from('admin:lab-password').toString('base64')}`) return reply(401, { code: 2006, message: '用户令牌错误', data: {} })
-      const ok = (data: unknown) => reply(200, { code: 0, message: 'success', data })
-      if (url.pathname === '/api/v1/version') return ok({ version: '1.0.8' })
-      if (url.pathname === '/api/v1/user/info') return ok({ username: 'admin' })
-      // Two to a page, whatever page size is asked for.
-      if (url.pathname === '/api/v1/devices') { const page = Number(url.searchParams.get('page')); return ok({ total: devices.length, page, list: devices.slice((page - 1) * 2, page * 2) }) }
-      if (url.pathname === '/api/v1/serial') return reply(200, { serials: [{ connected: true, id: 0, port: '/dev/ttyS_0' }, { connected: false, id: 1, port: '/dev/ttyS_1' }] })
-      if (url.pathname === '/api/v1/devices/flash-mode') return ok({ total: 1, results: [{ device_name: url.searchParams.get('device_names'), fastboot_port: '1-2-1', flash_mode: ++flashPolls >= 3 }] })
-      if (url.pathname.endsWith('/reconnect')) return reply(200, { id: 0, message: 'reconnected successfully' })
-      if (url.pathname.startsWith('/api/v1/openbmc/devices/')) return ok({})
-      reply(404, { code: 404, message: 'not found', data: null })
-    })
-    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
-    const url = `http://127.0.0.1:${(server.address() as { port: number }).port}/dashboard/modules`
-    return { url, seen, close: () => new Promise<void>(resolve => server.close(() => resolve())) }
-  }
-  it('turns the BMC\'s download port names into USB paths', () => {
-    expect(['1-2-1', '3-3-1-4', '1', '', null, 'usb:1-2.1'].map(usbPathOf)).toEqual(['1-2.1', '3-3.1.4', null, null, null, null])
-  })
-
-  it('lists devices page by page, resets and enters download mode, and reopens the serial reader after each', async () => {
-    const bmc = await fakeBmc()
-    try {
-      const driver = spacemitBmc(shell({ 'f=': { code: 0, output: '/usr/local/bin/fastboot' } }), { sleep: async () => {} })
-      expect(await driver.verify(config(bmc.url))).toBe('BMC 1.0.8 登录正常，3 台设备；跳板机 ubuntu@bmc.test 可登录，fastboot 在 /usr/local/bin/fastboot')
-      expect(await driver.devices(config(bmc.url))).toEqual([
-        { name: 'sub0-0', model: 'k3', online: true, serialPort: '/dev/ttyS_0', serialConnected: true, downloadUsbPath: '1-2.1', ip: '192.0.2.72' },
-        { name: 'sub0-1', model: 'k3', online: false, serialPort: '/dev/ttyS_1', serialConnected: false, downloadUsbPath: '1-2.2', ip: null },
-        { name: 'sub11-0', model: null, online: true, serialPort: null, serialConnected: false, downloadUsbPath: null, ip: '192.0.2.90' },
-      ])
-      bmc.seen.length = 0
-      await driver.reset(config(bmc.url), 'sub0-0')
-      await driver.fastboot(config(bmc.url), 'sub0-0')
-      expect(bmc.seen).toEqual([
-        'POST /api/v1/openbmc/devices/sub0-0/reset {"reset_type":"ForceRestart"}', 'POST /api/v1/serial/sub0-0/reconnect',
-        'POST /api/v1/openbmc/devices/sub0-0/firmware-update', 'POST /api/v1/serial/sub0-0/reconnect',
-        ...Array(3).fill('GET /api/v1/devices/flash-mode?device_names=sub0-0'),
-      ])
-      await expect(driver.devices(config(bmc.url, 'wrong'))).rejects.toThrow('BMC 拒绝了账号或密码（401）')
-      const unreachable = spacemitBmc(shell({ 'f=': { code: 255, output: 'Permission denied (publickey)' } }))
-      await expect(unreachable.verify(config(bmc.url))).rejects.toThrow(/跳板机 ubuntu@bmc.test 登录不了.*Permission denied/)
-    } finally { await bmc.close() }
-  })
-
-  it('reads a console over the BMC\'s WebSocket: history first, then output, with input sent as plain text', async () => {
-    const sockets: Array<{ url: string, sent: unknown[], closed: boolean, onopen?: () => void, onmessage?: (event: { data: unknown }) => void, onclose?: (event: { code: number, reason: string }) => void }> = []
-    const driver = spacemitBmc(shell(), {
-      socket: url => { const socket = { url, sent: [] as unknown[], closed: false, binaryType: 'blob', send(data: unknown) { this.sent.push(data) }, close() { this.closed = true } }; sockets.push(socket as never); return socket as never },
-    })
-    const opening = driver.console(config('https://bmc.test:8443/x'), 'sub0-0')
-    const socket = sockets[0]!
-    expect(socket.url).toBe(`wss://bmc.test:8443/api/v1/serial/sub0-0/ws?auth=${encodeURIComponent(Buffer.from('admin:lab-password').toString('base64'))}`)
-    socket.onopen!()
-    socket.onmessage!({ data: JSON.stringify({ id: 0, type: 'history', data: 'U-Boot 2022.10\r\nk3 login: ' }) })
-    const session = await opening
-    expect(session.history).toEqual(['U-Boot 2022.10', 'k3 login: '])
-    const output: string[] = []
-    session.onOutput(data => output.push(data.toString()))
-    const closed: string[] = []
-    session.onClose(reason => closed.push(reason))
-    socket.onmessage!({ data: JSON.stringify({ type: 'data', data: 'root\r\n' }) })
-    socket.onmessage!({ data: new TextEncoder().encode('Password: ').buffer })
-    socket.onmessage!({ data: JSON.stringify({ type: 'status', data: 'ignored' }) })
-    session.send('root\n')
-    expect(output).toEqual(['root\r\n', 'Password: '])
-    expect(socket.sent).toEqual(['root\n'])
-    socket.onclose!({ code: 1006, reason: '' })
-    expect(closed).toEqual(['BMC 串口连接关闭（1006）'])
-    // A refused connection fails the open.
-    const refused = driver.console(config('http://bmc.test:8080'), 'sub0-1')
-    expect(sockets[1]!.url.startsWith('ws://bmc.test:8080/')).toBe(true)
-    sockets[1]!.onclose!({ code: 1006, reason: '' })
-    await expect(refused).rejects.toThrow('sub0-1 的 BMC 串口连接失败（1006）')
-  })
-
-  it('copies a file to the jump host once, checked by its sha256, and stages it with fastboot there', async () => {
-    const file = { path: join(dir, 'FSBL.bin'), sha256: sha('fsbl') }
-    const remote = `.cache/troy-boards/files/${file.sha256}`
-    const missing = shell({ 'test -s': { code: 1, output: '' }, 'f=': { code: 0, output: 'Sending OKAY\nResuming boot OKAY' } })
-    expect(await jumpStage(missing, 'ubuntu@bmc.test', '1-2.1', file)).toBe('Sending OKAY\nResuming boot OKAY')
-    expect(missing.runs).toEqual([
-      `test -s ${remote} && touch ${remote}`,
-      'mkdir -p .cache/troy-boards/files && find .cache/troy-boards/files -type f -mtime +3 -delete',
-      `copy ${file.path} ${remote}.part`,
-      `echo '${file.sha256}  ${remote}.part' | sha256sum -c --quiet && mv ${remote}.part ${remote}`,
-      STAGE(remote),
-    ])
-    const cached = shell()
-    await jumpStage(cached, 'ubuntu@bmc.test', '1-2.1', file)
-    expect(cached.runs).toEqual([`test -s ${remote} && touch ${remote}`, STAGE(remote)])
-    const denied = shell({ 'f=': { code: 1, output: '< waiting for usb:1-2.1>\nno permissions (missing udev rules? user is in the plugdev group)' } })
-    await expect(jumpStage(denied, 'ubuntu@bmc.test', '1-2.1', file)).rejects.toThrow(/打不开下载口 1-2.1（没有 USB 权限）.*udev 规则/)
-    await expect(jumpStage(cached, 'ubuntu@bmc.test', '1-2.1; reboot', file)).rejects.toThrow(/下载口路径不对/)
-  })
-})
-
-describe('Firefly aBMC', () => {
-  const config = (url: string, password = 'lab-password'): LabConfig => ({ url, username: 'admin', password, jump: 'bmc@abmc.test:2222' })
-  /** Server side of a WebSocket: unmask client frames and send plain text ones. */
-  const frames = (socket: NetSocket, onText: (text: string) => void) => {
-    let buffer = Buffer.alloc(0)
-    socket.on('data', chunk => {
-      buffer = Buffer.concat([buffer, chunk])
-      while (buffer.length >= 6) {
-        let length = buffer[1]! & 0x7f, offset = 2
-        if (length === 126) { length = buffer.readUInt16BE(2); offset = 4 }
-        if (buffer.length < offset + 4 + length) return
-        const mask = buffer.subarray(offset, offset + 4)
-        const payload = Buffer.from(buffer.subarray(offset + 4, offset + 4 + length)).map((byte, i) => byte ^ mask[i % 4]!)
-        const opcode = buffer[0]! & 0x0f
-        buffer = buffer.subarray(offset + 4 + length)
-        if (opcode === 0x1) onText(Buffer.from(payload).toString('utf8'))
-        if (opcode === 0x8) socket.end()
-      }
-    })
-    // The client may hang up while the fake still has frames to send.
-    socket.on('error', () => {})
-    return (text: string) => {
-      if (socket.destroyed || socket.writableEnded) return
-      const body = Buffer.from(text)
-      socket.write(Buffer.concat([body.length < 126 ? Buffer.from([0x81, body.length]) : Buffer.from([0x81, 126, body.length >> 8, body.length & 0xff]), body]))
-    }
-  }
-  /** The few aBMC endpoints boardd uses, a jump host whose USB changes when a node enters its loader, and webtty consoles. */
-  async function fakeAbmc() {
-    const resets: string[] = []
-    const inputs: string[] = []
-    let token = 'token-1', logins = 0
-    /** Another port that comes up in download mode together with the node asked for. */
-    let alongside: string | null = null
-    const usb = new Map([['8-1.1', '361c:0008 5'], ['8-1.2', '361c:0008 6'], ['1-1', '1d6b:0002 1']])
-    const nodes: Record<string, any> = {
-      sub01: { PowerState: 'On', Status: { State: '' }, ProcessorSummary: { Model: 'Spacemit(R) X100' } },
-      sub02: { PowerState: 'Off', Status: { State: '' }, ProcessorSummary: { Model: 'Spacemit(R) X100' } },
-      sub04: { PowerState: 'On', Status: { State: 'Absent' }, ProcessorSummary: {} },
-    }
-    const server = createHttpServer(async (req, res) => {
-      let body = ''
-      for await (const chunk of req) body += chunk
-      const reply = (status: number, data: unknown) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(data)) }
-      const path = req.url!
-      if (req.method === 'POST' && path === '/redfish/v1/SessionService/Sessions') {
-        const { username, password } = JSON.parse(body)
-        if (username !== 'admin' || password !== 'lab-password') return reply(401, { error: { message: 'unauthorized' } })
-        logins++
-        return reply(200, { Oem: { Firefly: { 'X-Xsrf-Token': token, UserAccount: 'admin' } } })
-      }
-      if (req.headers['x-xsrf-token'] !== token) return reply(401, { code: 401, msg: 'unauthorized' })
-      if (path === '/redfish/v1/Systems') return reply(200, { Members: ['bmc', 'sub01', 'sub02', 'sub04'].map(id => ({ '@odata.id': `/redfish/v1/Systems/${id}` })) })
-      if (path === '/redfish/v1/Chassis/bmc/Oem/Firefly/Board') return reply(200, { info: { ProductName: 'CSB1-N10-K3' } })
-      if (path === '/redfish/v1/Oem/PrometheusServices/NodeConfig') return reply(200, { sub01: { SerialCollectStatus: 'enabled/running' }, sub02: { SerialCollectStatus: 'disabled' } })
-      const node = path.match(/^\/redfish\/v1\/Systems\/(sub\d+)$/)?.[1]
-      if (node && nodes[node]) return reply(200, { Id: node, ...nodes[node] })
-      const action = path.match(/^\/redfish\/v1\/Systems\/(sub\d+)\/Actions\/ComputerSystem\.Reset$/)?.[1]
-      if (action) {
-        const type = JSON.parse(body).ResetType
-        resets.push(`${action} ${type}`)
-        if (type === 'LoaderByHardware') { usb.set('8-1.1', '361c:1001 9'); if (alongside) usb.set(alongside, '361c:1001 11') }
-        return reply(200, {})
-      }
-      reply(404, { error: { message: 'not found' } })
-    })
-    server.on('upgrade', (req, socket: NetSocket) => {
-      const board = req.url!.match(/^\/redfish\/v1\/Managers\/(sub\d+)\/Oem\/Firefly\/Terminal\/Webtty$/)?.[1]
-      if (!board || req.headers['sec-websocket-protocol'] !== 'webtty') return socket.end('HTTP/1.1 404 Not Found\r\n\r\n')
-      const accept = createHash('sha1').update(`${req.headers['sec-websocket-key']}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64')
-      socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\nSec-WebSocket-Protocol: webtty\r\n\r\n`)
-      let type = ''
-      const send = frames(socket, text => {
-        if (!type) {
-          type = JSON.parse(text).Type
-          send(`3${board} ${type}`)
-          send('61024')
-          if (type === 'SerialHistoryLog') {
-            for (const line of ['U-Boot 2022.10', 'k3 login: root (automatic login)', 'root@k3:~# ']) send(`1${Buffer.from(`Nov 03 19:45:08 bmc abmc-serial[1873]: ${line}\r\n`).toString('base64')}`)
-            socket.end()
-          }
-          return
-        }
-        if (text[0] === '1') {
-          const input = Buffer.from(text.slice(1), 'base64').toString('utf8')
-          inputs.push(input)
-          send(`1${Buffer.from(`${input}root@k3:~# `).toString('base64')}`)
-        }
-      })
-    })
-    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
-    const port = (server.address() as { port: number }).port
-    return {
-      url: `https://abmc.test/#/login`, port, resets, inputs, usb, logins: () => logins, alongside: (path: string) => { alongside = path },
-      expire: () => { token = `token-${Math.random()}` },
-      close: () => new Promise<void>(resolve => { server.closeAllConnections(); server.close(() => resolve()) }),
-    }
-  }
-  const driverFor = (abmc: Awaited<ReturnType<typeof fakeAbmc>>, extra: Record<string, { code: number, output: string }> = {}) => {
-    const jump = shell(extra)
-    const run = jump.run
-    jump.run = async (target, command, timeoutMs) => command.startsWith('for d in /sys/bus/usb/devices')
-      ? (jump.runs.push('usb'), { code: 0, output: [...abmc.usb].map(([path, state]) => `${path} ${state}`).join('\n') })
-      : run(target, command, timeoutMs)
-    return { jump, driver: fireflyAbmc(jump, { sleep: async () => {}, connect: () => netConnect(abmc.port, '127.0.0.1') }) }
-  }
-
-  it('logs in once and again when the session expires, lists present nodes, and refuses a wrong password', async () => {
-    const abmc = await fakeAbmc()
-    try {
-      const { driver } = driverFor(abmc, { 'f=': { code: 0, output: '.cache/troy-boards/bin/fastboot' } })
-      expect(driver.defaultJump(new URL('https://192.0.2.46/'))).toBe('bmc@192.0.2.46:2222')
-      expect(await driver.verify(config(abmc.url))).toBe('aBMC 登录正常，CSB1-N10-K3，3 个节点；跳板机 bmc@abmc.test:2222 可登录，fastboot 在 .cache/troy-boards/bin/fastboot')
-      expect(await driver.devices(config(abmc.url))).toEqual([
-        { name: 'sub01', model: 'k3', online: true, serialPort: '/dev/ttydebug_sub01', serialConnected: true, downloadUsbPath: null, ip: null },
-        { name: 'sub02', model: 'k3', online: false, serialPort: '/dev/ttydebug_sub02', serialConnected: false, downloadUsbPath: null, ip: null },
-      ])
-      expect(abmc.logins()).toBe(1)
-      abmc.expire()
-      await driver.reset(config(abmc.url), 'sub01')
-      expect(abmc.logins()).toBe(2)
-      expect(abmc.resets).toEqual(['sub01 PowerCycle'])
-      // Checking the access logs in afresh, so a changed password shows at once.
-      await expect(driver.verify(config(abmc.url, 'wrong'))).rejects.toThrow('aBMC 拒绝了账号或密码（401）')
-    } finally { await abmc.close() }
-  })
-
-  it('learns the download port that appears when a node enters its loader', async () => {
-    const abmc = await fakeAbmc()
-    try {
-      const { driver } = driverFor(abmc)
-      expect(await driver.fastboot(config(abmc.url), 'sub01')).toBe('8-1.1')
-      expect(abmc.resets).toEqual(['sub01 LoaderByHardware'])
-      expect((await driver.devices(config(abmc.url)))[0]!.downloadUsbPath).toBe('8-1.1')
-      // A port that was already in download mode and did not re-enumerate is not taken for this node.
-      await expect(driver.fastboot(config(abmc.url), 'sub02')).rejects.toThrow(/30 秒内跳板机上没有出现新的下载口/)
-      // Two ports appearing at once could be either node.
-      abmc.usb.set('8-1.1', '361c:0008 10')
-      abmc.alongside('8-1.2')
-      await expect(driver.fastboot(config(abmc.url), 'sub01')).rejects.toThrow(/同时出现了几个下载口（8-1.1, 8-1.2），认不出哪个是 sub01/)
-    } finally { await abmc.close() }
-  })
-
-  it('reads a console over webtty: the collected log first, then live output, with input in base64 frames', async () => {
-    const abmc = await fakeAbmc()
-    try {
-      const { driver } = driverFor(abmc)
-      const session = await driver.console(config(abmc.url), 'sub01')
-      expect(session.history).toEqual(['U-Boot 2022.10', 'k3 login: root (automatic login)', 'root@k3:~# ', ''])
-      const output: string[] = []
-      session.onOutput(data => output.push(data.toString()))
-      session.send('uname -a\n')
-      await new Promise(resolve => setTimeout(resolve, 50))
-      expect(abmc.inputs).toEqual(['uname -a\n'])
-      expect(output.join('')).toBe('uname -a\nroot@k3:~# ')
-      session.close()
-      const quick = await driver.console(config(abmc.url), 'sub01', { history: false })
-      expect(quick.history).toEqual([])
-      quick.close()
-    } finally { await abmc.close() }
   })
 })
 

@@ -6,7 +6,7 @@ import { basename, isAbsolute } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { compareSemver } from '../shared/semver.ts'
 import type {
-  Action, Board, BoardDetail, BoardEvent, BoardMode, BoardlabUpdateInfo, Chip, FastbootStatus, Firmware, HaDiscovery, HaSettings, LabSettings, Lease,
+  Action, Board, BoardDetail, BoardEvent, BoardMode, BoardlabUpdateInfo, Chip, FastbootStatus, Firmware, HaDiscovery, HaSettings, Lease,
   LocalModulePreview, LockResult, MarketModule, ModuleConfigState, ModuleInfo, ModuleSource, ModuleSyncSettings, ModuleUiFileState, ModuleUpdateItem,
   Proposal, ProposalKind, Scan, ScanRow, SendResult, Slot, State, TargetDetail, TargetSummary, UpdateChannel, UpdatesSummary, UpgradeResult, Waiter,
 } from '../shared/types.ts'
@@ -16,7 +16,6 @@ import { adapterPortName, stageAndContinue, type FastbootRunner, type ScriptRunn
 import { Kernel, KernelError, Registry, Router, RunStore, type LeaseClaims } from '../kernel/index.ts'
 import { builtinProviders, type ConsoleConfig, type DownloadConfig, type PowerAnswer, type PowerConfig } from './providers/builtin.ts'
 import { kernelProviders } from './providers/kernel.ts'
-import { DEVICE_PATTERN, deviceFilter, JUMP, type LabConfig, type LabDevice, type LabDriver } from './labs.ts'
 import { formatToml, type TomlTable } from './toml.ts'
 import { DEFAULT_TIMING, runScan, ScanCancelled, type ScanTiming } from './scan.ts'
 import type { MuxSession } from './serial-mux.ts'
@@ -70,8 +69,6 @@ export interface ServiceOptions {
   stateDir?: string | null
   /** boardd Unix socket path, passed to modules that call back into local boardd. */
   socketPath?: string | null
-  /** Remote labs boardd knows how to drive, by id; each is enabled and given access on the page. */
-  labs?: Record<string, LabDriver>
   /** Root directory for out-of-process modules, e.g. ~/repo/boardlab-modules */
   modulesDir?: string | null
 }
@@ -116,8 +113,6 @@ export class BoardService {
   private readonly gateRuns = new Map<string, Promise<void>>()
   /** Serializes console bindings so overlapping restores or proposal applies cannot race on the same alias. */
   private consoleBinding: Promise<unknown> = Promise.resolve()
-  /** What each lab board's lab said about it at the last listing, by board name. */
-  private readonly labDevices = new Map<string, LabDevice>()
   private readonly modulesDir: string | null
   readonly modulesManager: ModuleManager
   private readonly mux: Mux
@@ -232,7 +227,7 @@ export class BoardService {
       .map(toProposal)
       .filter(item => item.slot === null || visibleSlots.has(item.slot))
     return {
-      boards: this.boards(), slots, ha: this.haSettings(), labs: this.labSettings(),
+      boards: this.boards(), slots, ha: this.haSettings(),
       moduleSync: this.moduleSyncSettings(), updates: this.updatesSummary(),
       ...(this.options.previewDebug ? { previewDebug: true } : {}),
       firmware: this.firmware(),
@@ -253,11 +248,8 @@ export class BoardService {
         }
       }
     }
-    const lab = new Set(this.db.prepare('SELECT name FROM boards WHERE lab IS NOT NULL').all().map(row => String(row.name)))
-    // A lab board's console is the lab's serial reader, so it is usable while the lab has the port open.
-    const online = (chip: ReturnType<typeof toChip>) => lab.has(chip.board) ? !!this.labDevices.get(chip.board)?.serialConnected : !!chip.alias && this.mux.online(chip.alias)
     const chips = this.db.prepare('SELECT * FROM chips ORDER BY board, die').all().map(toChip)
-      .map(chip => ({ ...chip, online: online(chip), gateError: chip.alias ? this.gateErrors.get(chip.alias) ?? null : null }))
+      .map(chip => ({ ...chip, online: !!chip.alias && this.mux.online(chip.alias), gateError: chip.alias ? this.gateErrors.get(chip.alias) ?? null : null }))
     const leases = new Map(this.db.prepare(`SELECT * FROM leases WHERE status='held'`).all().map(row => [String(row.board), toLease(row)]))
     const waiters = this.db.prepare('SELECT * FROM lease_waiters ORDER BY queued_at').all().map(toWaiter)
     const localBoards: Board[] = this.db.prepare('SELECT * FROM boards ORDER BY slot IS NULL, slot, name').all()
@@ -268,10 +260,6 @@ export class BoardService {
         mode: row.mode as BoardMode, lastSeenAt: str(row.last_seen_at),
         chips: chips.filter(chip => chip.board === row.name), lease: leases.get(String(row.name)) ?? null,
         waiters: waiters.filter(waiter => waiter.board === row.name),
-        lab: row.lab ? {
-          id: String(row.lab), device: String(row.lab_device),
-          online: !!this.labDevices.get(String(row.name))?.online, ip: this.labDevices.get(String(row.name))?.ip ?? null,
-        } : null,
         remote: null,
       }))
     const takenNames = new Set(localBoards.map(b => b.name))
@@ -638,7 +626,7 @@ export class BoardService {
     if (!registry.bindings('kernel', 'lab.lease@1').length) registry.bind('kernel', 'lab.lease@1', 'kernel-lease')
   }
 
-  /** Register every board, slot and configured lab boardd knows about, using `ensureTarget` as the single definition. */
+  /** Register every board and slot boardd knows about, using `ensureTarget` as the single definition. */
   private hydrateTargets() {
     const visibleBoards = this.boards()
     const visibleSlots = this.slots()
@@ -646,19 +634,16 @@ export class BoardService {
       'kernel',
       ...visibleBoards.map(board => board.name),
       ...visibleSlots.map(slot => slotKey(slot.slot)),
-      ...Object.keys(this.options.labs ?? {}).map(id => `lab:${id}`),
     ])
     for (const target of this.kernel.registry.targets()) {
       if (!activeIds.has(target.id)) this.kernel.registry.removeTarget(target.id)
     }
     for (const board of visibleBoards) this.ensureTarget(board.name)
     for (const slot of visibleSlots) this.ensureTarget(slotKey(slot.slot))
-    for (const id of Object.keys(this.options.labs ?? {})) this.ensureTarget(`lab:${id}`)
   }
 
-  /** Whether `name` refers to a known board, slot or configured lab, so read queries do not fabricate unknown targets. */
+  /** Whether `name` refers to a known board or slot, so read queries do not fabricate unknown targets. */
   private isKnownTarget(name: string): boolean {
-    if (name.startsWith('lab:')) return Boolean(this.options.labs?.[name.slice(4)])
     const slot = name.match(/^slot:(\d+)$/)
     if (slot) return this.slots().some(item => item.slot === Number(slot[1]))
     return this.boards().some(item => item.name === name)
@@ -749,12 +734,6 @@ export class BoardService {
   /** Register a target the first time it is used, then give it a builtin provider only where nothing is bound. */
   private ensureTarget(target: string) {
     const registry = this.kernel.registry
-    if (target.startsWith('lab:')) {
-      const id = target.slice(4)
-      if (!registry.target(target)) registry.addTarget({ id: target, kind: 'host', names: [target], scope: `lab:${id}`, labels: { lab: id } })
-      if (!registry.bindings(target, 'lab.inventory@1').length) registry.bind(target, 'lab.inventory@1', 'lab')
-      return
-    }
     if (/^slot:\d+$/.test(target)) {
       if (!registry.target(target)) registry.addTarget({ id: target, kind: 'slot', names: [target], scope: 'local' })
       if (!registry.bindings(target, 'lab.power@1').length) registry.bind(target, 'lab.power@1', 'local')
@@ -773,17 +752,16 @@ export class BoardService {
       }
       return
     }
-    const row = this.db.prepare('SELECT lab FROM boards WHERE name=?').get(target)
+    const row = this.db.prepare('SELECT 1 FROM boards WHERE name=?').get(target)
     if (!row) {
       if (!registry.target(target)) registry.addTarget({ id: target, kind: 'host', names: [target], scope: 'local' })
       return
     }
-    const lab = row.lab ? String(row.lab) : null
     if (!registry.target(target)) {
-      registry.addTarget({ id: target, kind: 'board', names: [target], scope: lab ? `lab:${lab}` : 'local', labels: lab ? { lab } : {} })
+      registry.addTarget({ id: target, kind: 'board', names: [target], scope: 'local', labels: {} })
     }
     for (const contract of ['lab.power@1', 'lab.console@1', 'lab.download@1']) {
-      if (!registry.bindings(target, contract).length) registry.bind(target, contract, lab ? 'lab' : 'local')
+      if (!registry.bindings(target, contract).length) registry.bind(target, contract, 'local')
     }
   }
 
@@ -813,46 +791,39 @@ export class BoardService {
   private async control(target: string, caller: { holder: string, token?: string | null }, kind: 'reset' | 'fastboot', settle = true) {
     const lease = this.authorize(target, caller)
     const board = target.startsWith('slot:') ? null : target
-    const lab = board ? this.labOf(board) : null
-    let detail: string
+    const slot = this.slotOf(target)
+    if (slot.kind === 'ha') this.assertHaModuleEnabled()
+    if (slot.kind === 'script') this.assertCustomSlotsModuleEnabled()
+    if (kind === 'fastboot' && !slot.canFastboot) {
+      throw new BoardError('invalid', slot.kind === 'script' ? `槽位 ${slot.slot} 只能复位` : `槽位 ${slot.slot} 没有 fastboot 实体`)
+    }
+    if (kind === 'reset' && !slot.canReset) throw new BoardError('invalid', `槽位 ${slot.slot} 没有复位实体`)
+    const detail = slot.kind === 'script' ? `槽位 ${slot.slot} 的${kind === 'reset' ? '复位' : ' fastboot '}脚本` : (kind === 'reset' ? slot.resetEntity : slot.fastbootEntity)!
     let config: PowerConfig
-    if (lab) {
-      detail = `${lab.id} ${lab.device}`
-      config = { kind: 'lab', labId: lab.id, device: lab.device, driver: lab.driver, lab: lab.config }
+    if (slot.kind === 'script') {
+      config = { kind: 'script', slot, board }
     } else {
-      const slot = this.slotOf(target)
-      if (slot.kind === 'ha') this.assertHaModuleEnabled()
-      if (slot.kind === 'script') this.assertCustomSlotsModuleEnabled()
-      if (kind === 'fastboot' && !slot.canFastboot) {
-        throw new BoardError('invalid', slot.kind === 'script' ? `槽位 ${slot.slot} 只能复位` : `槽位 ${slot.slot} 没有 fastboot 实体`)
-      }
-      if (kind === 'reset' && !slot.canReset) throw new BoardError('invalid', `槽位 ${slot.slot} 没有复位实体`)
-      detail = slot.kind === 'script' ? `槽位 ${slot.slot} 的${kind === 'reset' ? '复位' : ' fastboot '}脚本` : (kind === 'reset' ? slot.resetEntity : slot.fastbootEntity)!
-      if (slot.kind === 'script') {
-        config = { kind: 'script', slot, board }
-      } else {
-        const haConf = this.haConfig()
-        config = {
-          kind: 'ha',
-          slot,
-          board,
-          settle: kind === 'fastboot' && settle,
-          ha: () => haConf,
-          url: haConf.url,
-          token: haConf.token,
-          resetEntity: slot.resetEntity,
-          fastbootEntity: slot.fastbootEntity,
-          settleMs: kind === 'fastboot' && settle ? (this.options.bootTiming ?? BOOT_TIMING).fastbootSettleMs : 0,
-        } as PowerConfig
-      }
+      const haConf = this.haConfig()
+      config = {
+        kind: 'ha',
+        slot,
+        board,
+        settle: kind === 'fastboot' && settle,
+        ha: () => haConf,
+        url: haConf.url,
+        token: haConf.token,
+        resetEntity: slot.resetEntity,
+        fastbootEntity: slot.fastbootEntity,
+        settleMs: kind === 'fastboot' && settle ? (this.options.bootTiming ?? BOOT_TIMING).fastbootSettleMs : 0,
+      } as PowerConfig
     }
     let message: string | null = null
     try {
       const haMod = this.haModule()
       const customMod = this.customSlotsModule()
-      const powerModuleId = !lab && config.kind === 'ha' && haMod?.enabled
+      const powerModuleId = config.kind === 'ha' && haMod?.enabled
         ? haMod.manifest.id
-        : !lab && config.kind === 'script' && customMod?.enabled
+        : config.kind === 'script' && customMod?.enabled
           ? customMod.manifest.id
           : null
       let answer: PowerAnswer
@@ -874,8 +845,6 @@ export class BoardService {
         answer = await this.invoke<PowerAnswer>(target, 'lab.power@1', kind === 'reset' ? 'reset' : 'enter-download', config, caller)
       }
       message = answer?.message ?? null
-      // A lab that tells the download port only once it appears hands it back here.
-      if (answer?.downloadUsbPath) this.upsertChip(target, 'die0', { download_usb_path: answer.downloadUsbPath })
     } catch (error) {
       this.record(lease.holder, target, kind, detail, false, (error as Error).message)
       throw error instanceof BoardError ? error : new BoardError('hardware', (error as Error).message)
@@ -918,7 +887,7 @@ export class BoardService {
     if (!chip.downloadUsbPath) {
       return { board, die: chip.die, present: false, usbPath: null, usbId: null, serial: null, product: null }
     }
-    const config = this.downloadConfig(board)
+    const config = this.downloadConfig()
     const status = await this.invoke<{ present: boolean, usbPath: string, usbId: string | null, serial: string | null, product: string | null }>(
       board, 'lab.download@1', 'status', config, { holder: 'boardd' }, { usbPath: chip.downloadUsbPath },
     )
@@ -945,7 +914,7 @@ export class BoardService {
     const target = this.board(board)
     const chip = input.die ? target.chips.find(item => item.die === input.die) : target.chips[0]
     if (!chip?.downloadUsbPath) throw new BoardError('invalid', `${board} 没有登记下载口`)
-    const config = this.downloadConfig(board)
+    const config = this.downloadConfig()
     const detail = `${chip.die}: ${input.action}${input.arg ? ` ${input.arg}` : ''}`
     try {
       const output = await this.invoke<string>(board, 'lab.download@1', 'command', config, caller, {
@@ -1008,7 +977,7 @@ export class BoardService {
     const lease = this.authorize(board, caller)
     const chip = input.die ? target.chips.find(item => item.die === input.die) : target.chips[0]
     if (!chip?.downloadUsbPath) throw new BoardError('invalid', `${board} 没有登记下载口`)
-    const config = this.downloadConfig(board)
+    const config = this.downloadConfig()
     const detail = `${chip.die}: ${partition} ← ${resolved.name} ${resolved.sha256.slice(0, 12)}`
     try {
       const output = await this.invoke<string>(board, 'lab.download@1', 'flash', config, caller, {
@@ -1033,9 +1002,6 @@ export class BoardService {
     const chips = target.chips
     const chip = die ? chips.find(item => item.die === die) : chips[0]
     if (!chip) throw new BoardError('not-found', die ? `${board} 没有 ${die}` : `${board} 没有登记串口`)
-    // A lab's listing can be a minute old, and a board that just restarted can drop out of it for a moment: opening the
-    // console asks the lab itself.
-    if (target.lab) return chip
     if (!chip.alias) throw new BoardError('invalid', `${board}.${chip.die} 没有登记串口`)
     if (!chip.online) throw new BoardError('invalid', `${board}.${chip.die} 的串口 ${chip.alias} 没有绑定设备，无法使用`)
     return chip
@@ -1045,19 +1011,14 @@ export class BoardService {
   async openConsole(board: string, die?: string): Promise<MuxSession> {
     const ext = this.externalOf(board)
     if (ext) return this.runExternal(() => ext.bridge.openConsole(board, die))
-    const lab = this.labOf(board)
-    if (!lab) {
-      const hasConsoleBackend = this.modulesManager.list().some(
-        m => Boolean(m.manifest.capabilities?.includes('console-backend')),
-      )
-      if (hasConsoleBackend && !this.modulesManager.activeConsoleModule()) {
-        throw new BoardError('invalid', '控制台模块已禁用，请先在「模块」中启用')
-      }
+    const hasConsoleBackend = this.modulesManager.list().some(
+      m => Boolean(m.manifest.capabilities?.includes('console-backend')),
+    )
+    if (hasConsoleBackend && !this.modulesManager.activeConsoleModule()) {
+      throw new BoardError('invalid', '控制台模块已禁用，请先在「模块」中启用')
     }
     const chip = this.chip(board, die)
-    const config: ConsoleConfig = lab
-      ? { kind: 'lab', labId: lab.id, device: lab.device, driver: lab.driver, lab: lab.config }
-      : { kind: 'local', alias: chip.alias!, gateToken: null }
+    const config: ConsoleConfig = { kind: 'local', alias: chip.alias!, gateToken: null }
     return this.invoke<MuxSession>(board, 'lab.console@1', 'open', config, { holder: 'boardd' }, { history: true })
   }
 
@@ -1085,11 +1046,7 @@ export class BoardService {
     if (input.wait) {
       try { pattern = new RegExp(input.wait) } catch { throw new BoardError('invalid', `等待模式不是合法正则：${input.wait}`) }
     }
-    // A lab's serial reader has no input gate of boardd's; the lease is the only check there.
-    const lab = this.labOf(board)
-    const config: ConsoleConfig = lab
-      ? { kind: 'lab', labId: lab.id, device: lab.device, driver: lab.driver, lab: lab.config }
-      : { kind: 'local', alias: chip.alias!, gateToken: this.heldLease(board)?.gateToken ?? null }
+    const config: ConsoleConfig = { kind: 'local', alias: chip.alias!, gateToken: this.heldLease(board)?.gateToken ?? null }
     const session = await this.invoke<MuxSession>(board, 'lab.console@1', 'open', config, caller, { history: false })
     let output = ''
     try {
@@ -1136,7 +1093,7 @@ export class BoardService {
     const chip = input.die ? target.chips.find(item => item.die === input.die) : target.chips[0]
     if (!chip?.downloadUsbPath) throw new BoardError('invalid', `${board} 没有登记下载口`)
     const image = this.verifiedFirmware(input.firmware, target.soc)
-    const config = this.downloadConfig(board)
+    const config = this.downloadConfig()
     try {
       const output = await this.invoke<string>(board, 'lab.download@1', 'stage', config, caller, {
         usbPath: chip.downloadUsbPath,
@@ -1192,7 +1149,7 @@ export class BoardService {
     const chip = input.die ? target.chips.find(item => item.die === input.die) : target.chips[0]
     if (!chip?.downloadUsbPath) throw new BoardError('invalid', `${board} 没有登记下载口`)
     const timing = this.options.bootTiming ?? BOOT_TIMING
-    const config = this.downloadConfig(board)
+    const config = this.downloadConfig()
     const outputs: string[] = []
     for (const [index, file] of files.entries()) {
       const step = `${chip.die}: ${index + 1}/${files.length} ${basename(file.path)} ${file.sha256.slice(0, 12)}`
@@ -1226,11 +1183,8 @@ export class BoardService {
     }
   }
 
-  private downloadConfig(board: string): DownloadConfig {
-    const lab = this.labOf(board)
-    return lab
-      ? { kind: 'lab', labId: lab.id, device: lab.device, driver: lab.driver, lab: lab.config }
-      : { kind: 'local' }
+  private downloadConfig(): DownloadConfig {
+    return { kind: 'local' }
   }
 
   /** Resolve a firmware file by purpose from enabled firmware and scan modules. */
@@ -2011,240 +1965,6 @@ export class BoardService {
     this.changed(null)
   }
 
-  // ---------- remote labs ----------
-
-  private labDriver(id: string): LabDriver {
-    const driver = this.options.labs?.[id]
-    if (!driver) throw new BoardError('not-found', `没有实验室 ${id}`)
-    return driver
-  }
-
-  private labConfig(id: string): LabConfig {
-    const get = (key: string) => this.setting(`lab.${id}.${key}`)
-    if (get('enabled') !== '1') throw new BoardError('invalid', `实验室 ${id} 没有开启`)
-    const url = get('url'), username = get('username'), password = get('password')
-    if (!url || !username || !password) throw new BoardError('invalid', `实验室 ${id} 的地址、账号或密码没有填`)
-    return { url, username, password, jump: get('jump') ?? this.labDriver(id).defaultJump(new URL(url)) }
-  }
-
-  /** The lab a board sits in, with what reaching it takes; null for a board on this machine. */
-  private labOf(board: string): { id: string, device: string, driver: LabDriver, config: LabConfig } | null {
-    const row = this.db.prepare('SELECT lab, lab_device FROM boards WHERE name=?').get(board)
-    if (!row?.lab) return null
-    const id = String(row.lab)
-    return { id, device: String(row.lab_device), driver: this.labDriver(id), config: this.labConfig(id) }
-  }
-
-  labSettings(): LabSettings[] {
-    return Object.entries(this.options.labs ?? {}).map(([id, driver]) => {
-      const get = (key: string) => this.setting(`lab.${id}.${key}`)
-      const flag = (key: string) => { const value = get(key); return value === null ? null : value === '1' }
-      const url = get('url')
-      return {
-        id, kind: driver.kind, enabled: get('enabled') === '1', url, username: get('username'), hasPassword: !!get('password'),
-        jump: get('jump'), defaultJump: url ? driver.defaultJump(new URL(url)) : null, devices: get('devices'),
-        manual: get('manual') === '1', picked: this.picked(id),
-        verifiedAt: get('verified_at'), verifyOk: flag('verify_ok'), verifyMessage: get('verify_message'),
-        syncedAt: get('synced_at'), syncOk: flag('sync_ok'), syncMessage: get('sync_message'),
-      }
-    })
-  }
-
-  /** The lab's names for the boards added to it by hand, in the order they were added. */
-  private picked(id: string): string[] {
-    return (this.setting(`lab.${id}.picked`) ?? '').split(' ').filter(Boolean)
-  }
-
-  /**
-   * Save a lab's access and whether boardd uses it. The password is write-only: omit it to keep the stored one. Enabling
-   * checks the access and lists the lab's boards; disabling takes them off the list, once nobody holds any of them.
-   * `manual` lists only the boards added by hand instead of those in the range; both lists are kept for switching back.
-   */
-  async configureLab(actor: string, id: string, input: { enabled: boolean, url?: string | null, username?: string | null, password?: string | null, jump?: string | null, devices?: string | null, manual?: boolean }): Promise<LabSettings> {
-    this.labDriver(id)
-    const key = (name: string) => `lab.${id}.${name}`
-    let url: string | null = null
-    if (input.url?.trim()) {
-      let parsed: URL
-      try { parsed = new URL(input.url.trim()) } catch { throw new BoardError('invalid', '实验室地址不合法') }
-      if (!/^https?:$/.test(parsed.protocol)) throw new BoardError('invalid', '实验室地址须是 http 或 https')
-      url = parsed.toString().replace(/\/$/, '')
-    }
-    const jump = input.jump?.trim() || null
-    if (jump && !JUMP.test(jump)) throw new BoardError('invalid', `跳板机格式不对：${jump}（要写成 user@host 或 user@host:port）`)
-    const devices = (input.devices ?? '').split(/[\s,]+/).filter(Boolean)
-    const bad = devices.find(item => !DEVICE_PATTERN.test(item))
-    if (bad) throw new BoardError('invalid', `设备范围里有不合法的名字：${bad}（只能用字母、数字、点、横线、下划线和 *）`)
-    const username = input.username?.trim() || null
-    const password = input.password || this.setting(key('password'))
-    if (input.enabled && (!url || !username || !password)) throw new BoardError('invalid', '开启实验室要先填地址、账号和密码')
-    if (!input.enabled) {
-      const held = this.db.prepare(`SELECT leases.board, leases.holder FROM leases JOIN boards ON boards.name = leases.board WHERE boards.lab=? AND leases.status='held' LIMIT 1`).get(id)
-      if (held) throw new BoardError('locked', `${String(held.board)} 正被 ${String(held.holder)} 使用，放锁以后才能关掉实验室`)
-    }
-    transaction(this.db, () => {
-      this.setSetting(key('enabled'), input.enabled ? '1' : '0')
-      this.setSetting(key('url'), url)
-      this.setSetting(key('username'), username)
-      if (input.password) this.setSetting(key('password'), input.password)
-      this.setSetting(key('jump'), jump)
-      this.setSetting(key('devices'), devices.length ? devices.join(' ') : null)
-      this.setSetting(key('manual'), input.manual ? '1' : null)
-      if (!input.enabled) this.dropLabBoards(id, () => true)
-    })
-    this.record(actor, null, 'lab-config', `${id}${input.enabled ? ' 开启' : ' 关闭'}`, true, input.password ? '已更新密码' : null)
-    this.changed(null)
-    if (input.enabled) return this.testLab(actor, id)
-    return this.labSettings().find(lab => lab.id === id)!
-  }
-
-  /** Check a lab's access, then list its boards again. */
-  async testLab(actor: string, id: string): Promise<LabSettings> {
-    const config = this.labConfig(id)
-    let ok = true, message: string
-    try { message = await this.labDriver(id).verify(config) }
-    catch (error) { ok = false; message = (error as Error).message }
-    this.setSetting(`lab.${id}.verified_at`, this.iso())
-    this.setSetting(`lab.${id}.verify_ok`, ok ? '1' : '0')
-    this.setSetting(`lab.${id}.verify_message`, message)
-    this.record(actor, null, 'lab-test', id, ok, message)
-    // A lab whose jump host is out of reach still has power and consoles.
-    await this.syncLab(id, actor).catch(() => {})
-    this.changed(null)
-    return this.labSettings().find(lab => lab.id === id)!
-  }
-
-  /** List every enabled lab's boards again; a lab that cannot be read keeps what it had. */
-  async syncLabs(): Promise<void> {
-    for (const lab of this.labSettings().filter(item => item.enabled)) await this.syncLab(lab.id).catch(() => {})
-  }
-
-  /**
-   * List a lab's boards: each one in its device range, or added by hand when the lab takes them that way, becomes the
-   * board `<lab>-<device>` here, with the lab's serial port and download port as its chip. Boards that left the range,
-   * the hand-added list or the lab go, unless someone holds them.
-   */
-  async syncLab(id: string, actor = 'boardd'): Promise<void> {
-    this.applyLab(id, await this.listLab(id), actor)
-  }
-
-  private labStatus(id: string, ok: boolean, message: string) {
-    this.setSetting(`lab.${id}.synced_at`, this.iso())
-    this.setSetting(`lab.${id}.sync_ok`, ok ? '1' : '0')
-    this.setSetting(`lab.${id}.sync_message`, message)
-  }
-
-  /** Every board the lab has, listed here or not; a failure becomes the lab's listing status. */
-  private async listLab(id: string): Promise<LabDevice[]> {
-    const config = this.labConfig(id)
-    try {
-      return await this.invoke<LabDevice[]>(`lab:${id}`, 'lab.inventory@1', 'list', {
-        kind: 'lab', labId: id, driver: this.labDriver(id), lab: config,
-      }, { holder: 'boardd' })
-    }
-    catch (error) {
-      this.labStatus(id, false, (error as Error).message)
-      this.changed(null)
-      throw new BoardError('hardware', (error as Error).message)
-    }
-  }
-
-  private applyLab(id: string, all: LabDevice[], actor: string) {
-    const range = this.setting(`lab.${id}.devices`)
-    const manual = this.setting(`lab.${id}.manual`) === '1'
-    const picked = this.picked(id)
-    const wanted = manual ? (name: string) => picked.includes(name) : deviceFilter(range)
-    const devices = all.filter(device => wanted(device.name))
-    const missing = manual ? picked.filter(name => !all.some(device => device.name === name)) : []
-    const listing = () => JSON.stringify(this.db.prepare('SELECT boards.name, chips.serial_path, chips.download_usb_path FROM boards LEFT JOIN chips ON chips.board = boards.name WHERE boards.lab=? ORDER BY boards.name').all(id))
-    const known = () => JSON.stringify([...this.labDevices].filter(([name]) => name.startsWith(`${id}-`)))
-    const before = listing(), beforeStatus = known()
-    const seen = this.iso()
-    const listed = new Set<string>(), clashes: string[] = []
-    let kept: string[] = []
-    transaction(this.db, () => {
-      for (const device of devices) {
-        const name = `${id}-${device.name}`
-        const existing = this.db.prepare('SELECT lab, lab_device FROM boards WHERE name=?').get(name)
-        if (!BOARD_NAME.test(name) || (existing && (existing.lab !== id || existing.lab_device !== device.name))) { clashes.push(device.name); continue }
-        listed.add(name)
-        const soc = device.model && /^k\d+$/i.test(device.model) ? device.model.toLowerCase() : null
-        this.db.prepare(`INSERT INTO boards(name, product, soc, source, lab, lab_device, last_seen_at) VALUES(?,?,?,'lab',?,?,?)
-          ON CONFLICT(name) DO UPDATE SET product=COALESCE(excluded.product, boards.product), soc=COALESCE(excluded.soc, boards.soc), last_seen_at=excluded.last_seen_at`)
-          .run(name, device.model, soc, id, device.name, seen)
-        // A download port learned when the board last entered download mode stays until the lab names another.
-        this.upsertChip(name, 'die0', { serial_path: device.serialPort, last_seen_at: seen, ...(device.downloadUsbPath ? { download_usb_path: device.downloadUsbPath } : {}) })
-      }
-      kept = this.dropLabBoards(id, name => !listed.has(name))
-    })
-    for (const name of [...this.labDevices.keys()]) if (name.startsWith(`${id}-`) && !listed.has(name)) this.labDevices.delete(name)
-    for (const device of devices) if (listed.has(`${id}-${device.name}`)) this.labDevices.set(`${id}-${device.name}`, device)
-    const message = [
-      `列出 ${listed.size} 块（实验室共 ${all.length} 台，${manual ? `手动添加 ${picked.length} 块` : range ? `范围 ${range}` : '全部列出'}）`,
-      ...(missing.length ? [`实验室里已经没有：${missing.join(', ')}`] : []),
-      ...(clashes.length ? [`和已有的板子重名，没有列出：${clashes.join(', ')}`] : []),
-      ...(kept.length ? [`${kept.join(', ')} 已经不在${manual ? '手动添加的板子' : '范围'}里，有人在用，先留着`] : []),
-    ].join('；')
-    this.labStatus(id, true, message)
-    if (listing() !== before) this.record(actor, null, 'lab-sync', id, true, message)
-    if (listing() !== before || known() !== beforeStatus) this.changed(null)
-  }
-
-  /**
-   * Add one of a lab's boards by hand, by the lab's name for it or by its IP. The name is what is kept, so the board
-   * stays when the lab hands it another address.
-   */
-  async addLabBoard(actor: string, id: string, target: string): Promise<LabSettings> {
-    this.labDriver(id)
-    if (this.setting(`lab.${id}.manual`) !== '1') throw new BoardError('invalid', `实验室 ${id} 按范围列出板子，改成手动添加后才能一块块加`)
-    const wanted = target.trim()
-    if (!wanted) throw new BoardError('invalid', '填设备名或 IP')
-    const all = await this.listLab(id)
-    const found = all.filter(device => device.name === wanted || device.ip === wanted)
-    if (!found.length) throw new BoardError('not-found', `实验室 ${id} 里没有设备名或 IP 是 ${wanted} 的板子`)
-    if (found.length > 1) throw new BoardError('conflict', `${wanted} 对上了好几块板子：${found.map(device => device.name).join(', ')}，改填设备名`)
-    const device = found[0]!
-    const picked = this.picked(id)
-    if (picked.includes(device.name)) throw new BoardError('conflict', `${device.name}${device.ip ? `（${device.ip}）` : ''} 已经加过了`)
-    this.setSetting(`lab.${id}.picked`, [...picked, device.name].join(' '))
-    this.record(actor, `${id}-${device.name}`, 'lab-add', `${id} ${device.name}${device.ip ? `（${device.ip}）` : ''}`, true)
-    this.applyLab(id, all, actor)
-    this.changed(null)
-    return this.labSettings().find(lab => lab.id === id)!
-  }
-
-  /** Take a board added by hand off the lab's list; a board somebody holds has to be released first. */
-  removeLabBoard(actor: string, id: string, device: string): LabSettings {
-    this.labDriver(id)
-    const picked = this.picked(id)
-    if (!picked.includes(device)) throw new BoardError('not-found', `实验室 ${id} 没有手动添加过 ${device}`)
-    const name = `${id}-${device}`
-    const held = this.heldLease(name)
-    if (held) throw new BoardError('locked', `${name} 正被 ${held.holder} 使用，放锁以后才能去掉`)
-    transaction(this.db, () => {
-      this.setSetting(`lab.${id}.picked`, picked.filter(item => item !== device).join(' ') || null)
-      if (this.setting(`lab.${id}.manual`) === '1') this.dropLabBoards(id, item => item === name)
-    })
-    this.record(actor, name, 'lab-remove', `${id} ${device}`, true)
-    this.changed(null)
-    return this.labSettings().find(lab => lab.id === id)!
-  }
-
-  /** Take a lab's boards that `drop` names off the list, except held ones, which are returned. */
-  private dropLabBoards(id: string, drop: (name: string) => boolean): string[] {
-    const kept: string[] = []
-    for (const row of this.db.prepare('SELECT name FROM boards WHERE lab=?').all(id)) {
-      const name = String(row.name)
-      if (!drop(name)) continue
-      if (this.db.prepare(`SELECT 1 FROM leases WHERE board=? AND status='held'`).get(name)) { kept.push(name); continue }
-      this.db.prepare('DELETE FROM lease_waiters WHERE board=?').run(name)
-      this.db.prepare('DELETE FROM boards WHERE name=?').run(name)
-      this.kernel.registry.removeTarget(name)
-      this.labDevices.delete(name)
-    }
-    return kept
-  }
-
   // ---------- inventory ----------
 
   /** Register a board by hand; its chips' serial ports and download ports are whatever the person states. */
@@ -2268,7 +1988,6 @@ export class BoardService {
   removeBoard(actor: string, name: string) {
     const board = this.board(name)
     if (board.remote) throw new BoardError('invalid', `${name} 来自远端模块 ${board.remote.moduleId}，请在对应模块中断开或移除远端连接`)
-    if (board.lab) throw new BoardError('invalid', `${name} 跟着实验室 ${board.lab.id} 的设置走：在设置里改设备范围、去掉手动添加的板子，或关掉实验室`)
     if (board.lease) throw new BoardError('locked', `${name} 正被 ${board.lease.holder} 使用`)
     this.db.prepare('DELETE FROM boards WHERE name=?').run(name)
     this.kernel.registry.removeTarget(name)
@@ -2278,8 +1997,8 @@ export class BoardService {
 
   exportToml(): string {
     const boards: TomlTable = {}
-    // Lab and remote-module boards are dynamic, not kept by hand.
-    for (const board of this.boards().filter(item => !item.lab && !item.remote)) {
+    // Remote-module boards are dynamic, not kept by hand.
+    for (const board of this.boards().filter(item => !item.remote)) {
       const table: TomlTable = {}
       if (board.slot !== null) table.slot = board.slot
       if (board.serial) table.board_serial = board.serial
@@ -2301,7 +2020,6 @@ export class BoardService {
   updateBoard(actor: string, name: string, patch: { notes?: string | null, slot?: number | null }) {
     const board = this.board(name)
     if (board.remote) throw new BoardError('invalid', `${name} 是远端插槽板子，不能在本地修改登记信息`)
-    if (board.lab && patch.slot !== undefined) throw new BoardError('invalid', `${name} 在实验室里，没有控制槽位`)
     if (patch.notes !== undefined) this.db.prepare('UPDATE boards SET notes=? WHERE name=?').run(patch.notes, name)
     if (patch.slot !== undefined) {
       try { this.db.prepare('UPDATE boards SET slot=? WHERE name=?').run(patch.slot, name) }
@@ -2501,7 +2219,7 @@ export class BoardService {
 
   private async bindConsolesNow(name: string, adapters = this.options.hardware.serialAdapters()): Promise<string[]> {
     const board = this.boards().find(item => item.name === name)
-    if (!board || board.lab || board.remote) return []
+    if (!board || board.remote) return []
     const failures: string[] = []
     const wanted = new Set<string>()
     for (const chip of board.chips) {

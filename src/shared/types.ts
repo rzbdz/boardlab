@@ -2,7 +2,7 @@
 
 export type LeaseStatus = 'held' | 'released' | 'stolen'
 export type BoardMode = 'unknown' | 'normal' | 'resetting' | 'fastboot'
-export type BoardSource = 'import' | 'scan' | 'manual' | 'lab' | 'remote'
+export type BoardSource = 'import' | 'scan' | 'manual' | 'remote'
 
 export interface Lease {
   id: string
@@ -46,8 +46,6 @@ export interface Board {
   lease: Lease | null
   waiters: Waiter[]
   lastSeenAt: string | null
-  /** Set for a board in a remote lab: which lab, and the lab's own name for it. */
-  lab: BoardLab | null
   /** Set for a board mounted from an external module (e.g. peer-to-peer remote board). */
   remote?: BoardRemote | null
 }
@@ -82,14 +80,6 @@ export interface FastbootStatus {
   product: string | null
 }
 
-export interface BoardLab {
-  id: string
-  device: string
-  /** The lab sees the board's own system running, as of its last listing. */
-  online: boolean
-  ip: string | null
-}
-
 /**
  * A control slot. `ha` slots are buttons on the Home Assistant controller and follow it on their own; `script` slots run
  * shell scripts entered on the page, for anything else that can power-cycle a board (a smart plug, say).
@@ -115,34 +105,6 @@ export interface HaSettings {
   verifiedAt: string | null
   verifyOk: boolean | null
   verifyMessage: string | null
-}
-
-/**
- * A remote lab boardd can use. Its boards are listed from the lab once it is enabled; the password, like the HA token,
- * is write-only.
- */
-export interface LabSettings {
-  id: string
-  kind: string
-  enabled: boolean
-  url: string | null
-  username: string | null
-  hasPassword: boolean
-  /** The jump host as set, and the one used when it is not. */
-  jump: string | null
-  defaultJump: string | null
-  /** Which of the lab's boards to list: names or `*` patterns; empty lists them all. */
-  devices: string | null
-  /** Use only the boards added by hand, instead of the range. */
-  manual: boolean
-  /** The lab's names for the boards added by hand. */
-  picked: string[]
-  verifiedAt: string | null
-  verifyOk: boolean | null
-  verifyMessage: string | null
-  syncedAt: string | null
-  syncOk: boolean | null
-  syncMessage: string | null
 }
 
 export interface Action {
@@ -270,7 +232,6 @@ export interface State {
   boards: Board[]
   slots: Slot[]
   ha: HaSettings
-  labs: LabSettings[]
   moduleSync: ModuleSyncSettings
   updates: UpdatesSummary
   /** Only true in the offline preview server (`pnpm run preview`) to expose the Debug sidebar tab. */

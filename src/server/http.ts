@@ -103,12 +103,6 @@ export function createApi(service: BoardService): (request: IncomingMessage, res
     'POST /api/slots/script/remove': ({ body, caller }) => { service.removeScriptSlot(caller.holder, Number(body.slot)); return { ok: true } },
     'POST /api/ha': ({ body, caller }) => service.configureHa(caller.holder, { url: required(body.url, 'url'), token: body.token }),
     'POST /api/ha/test': ({ caller }) => service.testHa(caller.holder),
-    'POST /api/labs': ({ body, caller }) => service.configureLab(caller.holder, required(body.id, 'id'), {
-      enabled: body.enabled === true, url: optional(body.url), username: optional(body.username), password: optional(body.password), jump: optional(body.jump), devices: optional(body.devices), manual: body.manual === true,
-    }),
-    'POST /api/labs/test': ({ body, caller }) => service.testLab(caller.holder, required(body.id, 'id')),
-    'POST /api/labs/boards': ({ body, caller }) => service.addLabBoard(caller.holder, required(body.id, 'id'), required(body.board, 'board')),
-    'POST /api/labs/boards/remove': ({ body, caller }) => service.removeLabBoard(caller.holder, required(body.id, 'id'), required(body.device, 'device')),
     'POST /api/boards/add': ({ body, caller }) => { service.addBoard(caller.holder, body); return { ok: true } },
     'POST /api/boards/remove': ({ body, caller }) => { service.removeBoard(caller.holder, required(body.name, 'name')); return { ok: true } },
     'POST /api/board': ({ body, caller }) => { service.updateBoard(caller.holder, required(body.name, 'name'), { notes: body.notes, slot: body.slot }); return { ok: true } },
@@ -210,10 +204,6 @@ export function createApi(service: BoardService): (request: IncomingMessage, res
 function required(value: unknown, name: string): string {
   if (typeof value !== 'string' || !value) throw new BoardError('invalid', `缺少参数 ${name}`)
   return value
-}
-
-function optional(value: unknown): string | null {
-  return typeof value === 'string' ? value : null
 }
 
 function send(response: ServerResponse, status: number, body: unknown): void {

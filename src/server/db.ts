@@ -3,7 +3,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { chmodSync, mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 
-const SCHEMA_VERSION = 7
+const SCHEMA_VERSION = 8
 
 export function openDatabase(file: string): DatabaseSync {
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
@@ -89,7 +89,7 @@ export function openDatabase(file: string): DatabaseSync {
   addColumn('slots', 'label', 'TEXT')
   addColumn('slots', 'reset_script', 'TEXT')
   addColumn('slots', 'fastboot_script', 'TEXT')
-  // Version 4 adds boards listed from remote labs, with the lab's own name for each.
+  // Version 4 added boards listed from remote labs (`boards.lab` and `boards.lab_device` are now retired).
   addColumn('boards', 'lab', 'TEXT')
   addColumn('boards', 'lab_device', 'TEXT')
   // Version 6 adds module marketplace metadata (sources, install kind/path/version/checksum).
@@ -104,6 +104,14 @@ export function openDatabase(file: string): DatabaseSync {
     db.exec('ALTER TABLE module_sources ADD COLUMN insecure_tls INTEGER NOT NULL DEFAULT 0')
     db.exec("UPDATE module_sources SET insecure_tls=1 WHERE id='official'")
   }
+  // Version 8 retires the remote lab subsystem: remove leftover lab boards, their chips/leases/waiters, and lab.* settings.
+  db.exec(`
+    DELETE FROM leases WHERE board IN (SELECT name FROM boards WHERE lab IS NOT NULL);
+    DELETE FROM lease_waiters WHERE board IN (SELECT name FROM boards WHERE lab IS NOT NULL);
+    DELETE FROM chips WHERE board IN (SELECT name FROM boards WHERE lab IS NOT NULL);
+    DELETE FROM boards WHERE lab IS NOT NULL;
+    DELETE FROM settings WHERE key LIKE 'lab.%';
+  `)
   db.exec(`PRAGMA user_version=${SCHEMA_VERSION}`)
   return db
 }

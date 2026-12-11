@@ -77,7 +77,6 @@ export class ExternalBoardBridge {
         const normalized: Board[] = list.map(board => ({
           ...board,
           source: 'remote',
-          lab: null,
           remote: board.remote ? { ...board.remote, moduleId: this.moduleId } : null,
         }))
         const before = JSON.stringify(this.cachedBoards)

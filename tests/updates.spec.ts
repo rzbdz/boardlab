@@ -222,7 +222,6 @@ describe('BoardLab updates, ignores, channels, and lock-gated upgrade', () => {
       ...bench.options(db),
       modulesDir: null,
       managedModulesDir: join(root, 'modules'),
-      labs: {},
       updateDriver: fake.driver,
     })
 
@@ -561,7 +560,6 @@ describe('running build snapshot, undeployed detection, and deploy-only upgrade'
     const service = new BoardService({
       ...bench.options(db),
       modulesDir: null,
-      labs: {},
       updateDriver: driver,
     })
 

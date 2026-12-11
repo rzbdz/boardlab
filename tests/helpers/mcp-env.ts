@@ -108,7 +108,6 @@ export async function setupEnv(hasUpdateOrOptions: boolean | SetupEnvOptions = t
     ...bench.options(db),
     modulesDir: null,
     ...(options.withManagedModules ? { managedModulesDir: join(root, 'modules') } : {}),
-    labs: {},
     bootTiming: { firstMs: 0, laterMs: 0, waitMs: 5, pollMs: 1, fastbootSettleMs: 0 },
     scanTiming: { windowMs: 10, quietMs: 5, settleMaxMs: 40, minorMs: 10, rounds: 1 },
     updateDriver: makeUpdateDriver(hasUpdate),

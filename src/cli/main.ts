@@ -102,11 +102,10 @@ function printState(state: State) {
   for (const board of state.boards) {
     const place = board.remote
       ? `[远端 ${board.remote.peerLabel}${board.remote.remoteSlot !== null ? ` 槽位${board.remote.remoteSlot}` : ''}]`
-      : board.lab ? `[实验室 ${board.lab.id} ${board.lab.device}]` : board.slot === null ? '  -' : `[${board.slot}]`
+      : board.slot === null ? '  -' : `[${board.slot}]`
     console.log(`${place} ${board.name}  ${board.product ?? '型号未知'}  ${leaseText(board)}`)
     for (const chip of board.chips) {
       if (board.remote) { console.log(`      ${chip.die}: 远端串口（${chip.online ? '在线' : '离线'}）  下载口 ${chip.downloadUsbPath ?? '-'}`); continue }
-      if (board.lab) { console.log(`      ${chip.die}: 串口 BMC ${chip.serialPath ?? '-'}（${chip.online ? '在线' : '没有连上'}）  下载口 跳板机 ${chip.downloadUsbPath ?? '-'}`); continue }
       console.log(`      ${chip.die}: 串口 ${chip.serialPath ?? '-'}${chip.alias ? `（serial-mux ${chip.alias}${chip.online ? '' : '，未绑定设备'}）` : ''}  下载口 ${chip.downloadUsbPath ?? '-'}${chip.usbId ? ` (${chip.usbId})` : ''}`)
     }
   }
