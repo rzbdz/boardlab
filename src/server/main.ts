@@ -1,10 +1,9 @@
-/** `boards serve`: wire the real Home Assistant and USB adapters into the service. */
+/** `boards serve`: wire the real USB, fastboot and module adapters into the service. */
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { DEFAULT_PORT, socketPathFor } from '../shared/client.ts'
 import { openDatabase } from './db.ts'
-import { homeAssistant } from './ha.ts'
-import { fastbootTool, listSerialAdapters, listUsb, scriptRunner } from './hardware.ts'
+import { fastbootTool, listSerialAdapters, listUsb } from './hardware.ts'
 import { serve } from './http.ts'
 import { BoardService } from './service.ts'
 import { createGitUpdateDriver } from './updates.ts'
@@ -13,16 +12,16 @@ export async function startBoardd(options: { stateDir: string, port?: number, ho
   const db = openDatabase(join(options.stateDir, 'boards.sqlite'))
   const socketPath = socketPathFor(options.stateDir)
   const service = new BoardService({
-    db, ha: homeAssistant,
-    hardware: { usb: () => listUsb(), serialAdapters: () => listSerialAdapters(), fastboot: fastbootTool, scripts: scriptRunner },
+    db,
+    hardware: { usb: () => listUsb(), serialAdapters: () => listSerialAdapters(), fastboot: fastbootTool },
     modulesDir: options.modulesDir === undefined ? (process.env.BOARDS_MODULES_DIR || null) : options.modulesDir,
     managedModulesDir: join(options.stateDir, 'modules'),
     stateDir: options.stateDir,
     socketPath,
     updateDriver: createGitUpdateDriver(),
   })
-  // Pick up controller changes made in HA while boardd was down (only when HA module is enabled).
-  if (service.haModuleEnabled() && service.haSettings().hasToken) void service.syncSlots().catch(() => {})
+  // Pick up controller slot changes made while boardd was down from any enabled control module with a discover action.
+  void service.discoverControlSlots('boardd')
   // Boards keep their consoles across reboots and scans boardd did not live to finish.
   void service.restoreConsoles().catch(() => {})
   void service.checkBoardlabUpdateQuiet()

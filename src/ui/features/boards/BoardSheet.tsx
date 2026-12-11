@@ -90,7 +90,7 @@ export function BoardSheet({
   ]
 
   const connItems: KvItem[] = [
-    { label: '控制方式', value: boardControlLabel(board, meta.slot) },
+    { label: '控制方式', value: boardControlLabel(board, meta.slot, modules) },
   ]
   if (!board.chips.length) {
     connItems.push({ label: '串口', value: '没有登记串口', problem: true })

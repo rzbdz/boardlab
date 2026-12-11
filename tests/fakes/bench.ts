@@ -1,10 +1,10 @@
-/** Fake hardware bench (Home Assistant, serial-mux, USB, fastboot, slot scripts) shared by tests and UI preview. */
+/** Fake hardware bench (power providers, serial-mux, USB, fastboot) shared by tests and UI preview. */
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
+import type { Provider } from '../../src/kernel/provider.ts'
 import { openDatabase } from '../../src/server/db.ts'
-import type { HaClient } from '../../src/server/ha.ts'
 import type { SerialAdapter, UsbDevice } from '../../src/server/hardware.ts'
 import type { ConsoleBackend, ConsoleSession } from '../../src/server/console.ts'
 import type { ServiceOptions } from '../../src/server/service.ts'
@@ -23,9 +23,10 @@ export interface BenchConfig {
   fastbootLog?: (link: string, slot: number) => string
 }
 
-/** A bench of boards behind fake HA, serial-mux, USB and fastboot. */
+/** A bench of boards behind fake power providers, serial-mux, USB and fastboot. */
 export class Bench {
   calls: string[] = []
+  powerCalls: Array<{ providerId: string, method: string, config: Record<string, unknown> }> = []
   usbPresent: UsbDevice[] = [{ path: '1-1', usbId: '1d6b:0002', serial: null, product: 'hub' }]
   listeners = new Map<string, Set<(data: Buffer) => void>>()
   sent: Array<{ alias: string, data: string }> = []
@@ -40,7 +41,7 @@ export class Bench {
   gates = new Map<string, { token: string, note: string }>()
   /** Daemons from a serial-mux that has no input gate. */
   oldMux = new Set<string>()
-  /** Slot scripts run, with the environment boardd gave them. */
+  /** Script-like power invocations recorded with the slot environment. */
   scriptRuns: Array<{ script: string, env: Record<string, string> }> = []
   private readonly config: BenchConfig
 
@@ -71,14 +72,58 @@ export class Bench {
     }
   }
 
-  ha: HaClient = {
-    verify: async config => { if (config.token !== 'secret-token-value') throw new Error('Home Assistant 拒绝了令牌（401）'); return 'API running；Lab 2026.10' },
-    call: async (_config, entity) => {
-      this.calls.push(entity)
-      const [, slotText, kind] = entity.match(/board_(\d+)_(reset|fastboot_mode)$/)!
-      this.press(Number(slotText), kind === 'reset' ? 'reset' : 'fastboot')
-    },
-    discover: async () => ({ devices: [], slots: [], unassigned: [] }),
+  /** Create a fake `lab.power@1` provider that drives this bench's slots and records every call. */
+  powerProvider(id = 'fake-power', title = 'Fake Power', sleep?: (ms: number) => Promise<void>): Provider {
+    return {
+      id,
+      title,
+      contracts: ['lab.power@1'],
+      call: async call => {
+        const cfg = (call.config && typeof call.config === 'object' ? call.config : {}) as Record<string, unknown>
+        this.powerCalls.push({ providerId: id, method: call.method, config: cfg })
+        const action: 'reset' | 'fastboot' = call.method === 'enter-download' ? 'fastboot' : 'reset'
+        const slotObj = cfg.slot && typeof cfg.slot === 'object' ? cfg.slot as Record<string, unknown> : {}
+        const slotNum = typeof cfg.slot === 'number' ? cfg.slot : Number(slotObj.slot)
+        const entity = action === 'fastboot'
+          ? (typeof cfg.fastbootEntity === 'string' ? cfg.fastbootEntity : typeof slotObj.fastbootEntity === 'string' ? slotObj.fastbootEntity : null)
+          : (typeof cfg.resetEntity === 'string' ? cfg.resetEntity : typeof slotObj.resetEntity === 'string' ? slotObj.resetEntity : null)
+        const script = action === 'fastboot'
+          ? (typeof cfg.fastbootScript === 'string' ? cfg.fastbootScript : typeof slotObj.fastbootScript === 'string' ? slotObj.fastbootScript : null)
+          : (typeof cfg.resetScript === 'string' ? cfg.resetScript : typeof slotObj.resetScript === 'string' ? slotObj.resetScript : null)
+        if (entity) {
+          this.calls.push(entity)
+        } else {
+          this.calls.push(`${id}:${action}:${slotNum}`)
+        }
+        if (script) {
+          const env = {
+            BOARDS_SLOT: String(slotNum),
+            BOARDS_ACTION: action,
+            BOARDS_BOARD: String(cfg.board ?? ''),
+          }
+          this.scriptRuns.push({ script, env })
+          const tail = script.match(/echo (.*)/)?.[1] ?? ''
+          const code = Number(script.match(/exit (\d+)/)?.[1] ?? 0)
+          if (code) throw new Error(`脚本退出码 ${code}${tail ? `：${tail}` : ''}`)
+          if (Number.isFinite(slotNum)) this.press(slotNum, action)
+          return { message: tail || null }
+        }
+        for (const val of Object.values(cfg)) {
+          if (typeof val === 'string') {
+            const match = val.match(/exit (\d+)/)
+            if (match && Number(match[1]) !== 0) {
+              throw new Error(`退出码 ${match[1]}`)
+            }
+          }
+        }
+        if (Number.isFinite(slotNum)) this.press(slotNum, action)
+        const settleMs = typeof cfg.settleMs === 'number' ? cfg.settleMs : 0
+        if (action === 'fastboot' && settleMs > 0 && sleep) {
+          await sleep(settleMs)
+        }
+        return { message: null }
+      },
+    }
   }
 
   consoleBackend(): ConsoleBackend {
@@ -134,25 +179,17 @@ export class Bench {
 
   options(
     db: DatabaseSync = openDatabase(join(mkdtempSync(join(tmpdir(), 'boards-')), 'b.sqlite')),
-    overrides: { modulesDir?: string | null } = {},
+    overrides: { modulesDir?: string | null, providers?: Provider[], sleep?: (ms: number) => Promise<void> } = {},
   ): ServiceOptions {
     const backend = this.consoleBackend()
     return {
       db,
-      ha: this.ha,
       console: () => backend,
+      sleep: overrides.sleep,
+      providers: overrides.providers ?? [this.powerProvider('fake-power', 'Fake Power', overrides.sleep), this.powerProvider('fake-script', 'Fake Script', overrides.sleep)],
       hardware: {
         usb: () => [...this.usbPresent],
         serialAdapters: () => this.adapters(),
-        // A script acts like its slot's button; `exit N` in it fails the run with that code.
-        scripts: {
-          run: async (script, env) => {
-            this.scriptRuns.push({ script, env })
-            const code = Number(script.match(/exit (\d+)/)?.[1] ?? 0)
-            if (!code) this.press(Number(env.BOARDS_SLOT), env.BOARDS_ACTION === 'fastboot' ? 'fastboot' : 'reset')
-            return { code, output: script.match(/echo (.*)/)?.[1] ?? '', timedOut: false }
-          },
-        },
         fastboot: {
           run: async args => {
             const path = args[1]!.replace('usb:', '')

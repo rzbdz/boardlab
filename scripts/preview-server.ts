@@ -389,7 +389,7 @@ export async function main(argv: string[]): Promise<void> {
     const previewUpdateDriver = createPreviewUpdateDriver(undeployed)
 
     service = new BoardService({
-      ...bench.options(db),
+      ...bench.options(db, { providers: [] }),
       modulesDir: null,
       managedModulesDir: join(stateDir, 'modules'),
       now: () => Date.now() + clockOffset,

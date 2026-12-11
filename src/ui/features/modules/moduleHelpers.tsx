@@ -141,12 +141,11 @@ export function formatActionResult(res: unknown): { text: string, pre: boolean }
   return { text: JSON.stringify(res, null, 2), pre: true }
 }
 
-export function isCustomSlotsModule(id: string): boolean {
-  return id === 'control-custom-slots' || id === 'power-custom-slots'
-}
-
-export function isHaModule(id: string): boolean {
-  return id === 'control-home-assistant' || id === 'power-home-assistant'
+export function isManualPowerModule(mod: ModuleInfo): boolean {
+  const hasPower = mod.manifest.contracts.some(c => c.startsWith('lab.power@'))
+  if (!hasPower) return false
+  const actions = mod.actions ?? mod.manifest.ui?.actions ?? []
+  return !actions.some(a => a.id === 'discover')
 }
 
 export function middleTruncate(text: string, maxLen = 52): string {

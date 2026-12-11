@@ -37,11 +37,6 @@ export function moduleExclusiveGroups(manifest: Pick<ModuleManifest, 'capabiliti
   return [...groups]
 }
 
-const LEGACY_MODULE_ID_MAP: Record<string, string> = {
-  'power-home-assistant': 'control-home-assistant',
-  'power-custom-slots': 'control-custom-slots',
-}
-
 interface ManagedModuleRecord {
   manifest: ModuleManifest
   dir: string
@@ -112,7 +107,6 @@ export class ModuleManager {
       this.marketplace = null
     }
     this.initDb()
-    this.migrateRenamedModules()
     this.migrateLegacyModules()
     this.scanAndLoad()
   }
@@ -341,64 +335,6 @@ export class ModuleManager {
     const rows = this.db.prepare('SELECT id, enabled FROM modules').all() as Array<{ id: string, enabled: number }>
     for (const r of rows) {
       if (r.enabled === 1) this.enabledSet.add(r.id)
-    }
-  }
-
-  /** Migrate renamed module IDs (power-* -> control-*) in SQLite and installed/ links. */
-  private migrateRenamedModules(): void {
-    const discoveredById = new Map<string, string>()
-    if (this.modulesRoot && existsSync(this.modulesRoot)) {
-      for (const dir of this.discoverDirs(this.modulesRoot)) {
-        try {
-          const m = validateManifest(JSON.parse(readFileSync(join(dir, 'manifest.json'), 'utf8')), dir)
-          discoveredById.set(m.id, resolve(dir))
-        } catch {}
-      }
-    }
-
-    for (const [oldId, newId] of Object.entries(LEGACY_MODULE_ID_MAP)) {
-      const oldRow = this.db.prepare('SELECT * FROM modules WHERE id=?').get(oldId) as DbModuleRow | undefined
-      const newRow = this.db.prepare('SELECT * FROM modules WHERE id=?').get(newId) as DbModuleRow | undefined
-      const newDir = discoveredById.get(newId) ?? null
-      const hasOldOnDisk = this.installedDir ? (() => { try { lstatSync(join(this.installedDir!, oldId)); return true } catch { return false } })() : false
-
-      // Only migrate if the new module exists in modulesRoot or old link is broken / new row already exists.
-      const oldLinkBroken = this.installedDir && hasOldOnDisk && !existsSync(join(this.installedDir, oldId))
-      if (!newDir && !newRow && !oldLinkBroken) continue
-
-      if (oldRow && !newRow) {
-        this.db.prepare(`
-          INSERT INTO modules(id, enabled, config, source_id, install_kind, install_path, installed_version, sha256)
-          VALUES(?, ?, ?, ?, ?, ?, ?, ?)
-        `).run(
-          newId,
-          oldRow.enabled,
-          oldRow.config,
-          oldRow.source_id ?? null,
-          oldRow.install_kind ?? 'local-link',
-          newDir ?? oldRow.install_path ?? null,
-          oldRow.installed_version ?? null,
-          oldRow.sha256 ?? null,
-        )
-        this.db.prepare('DELETE FROM modules WHERE id=?').run(oldId)
-        this.enabledSet.delete(oldId)
-        if (oldRow.enabled === 1) this.enabledSet.add(newId)
-      } else if (oldRow && newRow) {
-        if ((newRow.config === '{}' || !newRow.config) && oldRow.config && oldRow.config !== '{}') {
-          this.db.prepare('UPDATE modules SET config=? WHERE id=?').run(oldRow.config, newId)
-        }
-        this.db.prepare('DELETE FROM modules WHERE id=?').run(oldId)
-        this.enabledSet.delete(oldId)
-      }
-
-      if (this.installedDir && hasOldOnDisk) {
-        const oldDest = join(this.installedDir, oldId)
-        const newDest = join(this.installedDir, newId)
-        rmSync(oldDest, { recursive: true, force: true })
-        if (newDir && !existsSync(newDest)) {
-          try { symlinkSync(newDir, newDest, 'dir') } catch {}
-        }
-      }
     }
   }
 
@@ -730,7 +666,10 @@ export class ModuleManager {
     } else {
       this.enabledSet.delete(id)
       this.db.prepare('UPDATE modules SET enabled=0 WHERE id=?').run(id)
-      this.stopConsoleBackendAndProvider(id, item.provider)
+      const provider = item.provider
+      item.provider = null
+      this.registry.removeProvider(id)
+      this.stopConsoleBackendAndProvider(id, provider)
     }
     return target
   }

@@ -64,6 +64,12 @@ export const CONTRACTS: Record<string, ContractSpec> = {
       log: { about: '读控制台历史', mutating: false, input: { type: 'object', properties: { lines: { type: 'integer', minimum: 1 } }, additionalProperties: false } },
     },
   },
+  /**
+   * Power control contract implemented by control modules.
+   * Slot capability convention: reset capability is derived from any non-empty trimmed string value under a key
+   * starting with `reset`, and download-mode capability from any non-empty trimmed string value under a key starting
+   * with the download-mode prefix.
+   */
   'lab.power@1': {
     version: '1.0',
     about: '目标的电源与复位',

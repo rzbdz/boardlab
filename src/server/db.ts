@@ -3,7 +3,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { chmodSync, mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 
-const SCHEMA_VERSION = 8
+const SCHEMA_VERSION = 9
 
 export function openDatabase(file: string): DatabaseSync {
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
@@ -112,6 +112,96 @@ export function openDatabase(file: string): DatabaseSync {
     DELETE FROM boards WHERE lab IS NOT NULL;
     DELETE FROM settings WHERE key LIKE 'lab.%';
   `)
+  // Version 9 moves slots to a generic module-owned model (`slots.module`, `slots.config`) and retires
+  // `slots.reset_entity`, `slots.fastboot_entity`, `slots.kind`, `slots.reset_script`, `slots.fastboot_script`
+  // as well as built-in `ha.*` settings and legacy `power-*` module IDs.
+  addColumn('slots', 'module', 'TEXT')
+  addColumn('slots', 'config', "TEXT NOT NULL DEFAULT '{}'")
+  if (version < 9) {
+    const parseJsonObj = (raw: unknown): Record<string, unknown> => {
+      if (typeof raw !== 'string' || !raw.trim()) return {}
+      try {
+        const parsed = JSON.parse(raw) as unknown
+        return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, unknown> : {}
+      } catch {
+        return {}
+      }
+    }
+    const nonEmptyStr = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v : null)
+
+    // 1. Migrate legacy `power-*` module IDs to `control-*`.
+    const renamedModules: Array<[string, string]> = [
+      ['power-home-assistant', 'control-home-assistant'],
+      ['power-custom-slots', 'control-custom-slots'],
+    ]
+    for (const [oldId, newId] of renamedModules) {
+      const oldRow = db.prepare('SELECT * FROM modules WHERE id=?').get(oldId) as Record<string, unknown> | undefined
+      if (!oldRow) continue
+      const newRow = db.prepare('SELECT * FROM modules WHERE id=?').get(newId) as Record<string, unknown> | undefined
+      if (!newRow) {
+        db.prepare(`
+          INSERT INTO modules(id, enabled, config, source_id, install_kind, install_path, installed_version, sha256)
+          VALUES(?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(
+          newId,
+          Number(oldRow.enabled ?? 1),
+          String(oldRow.config ?? '{}'),
+          (oldRow.source_id as string | null) ?? null,
+          String(oldRow.install_kind ?? 'legacy'),
+          (oldRow.install_path as string | null) ?? null,
+          (oldRow.installed_version as string | null) ?? null,
+          (oldRow.sha256 as string | null) ?? null,
+        )
+      } else {
+        const oldConf = parseJsonObj(oldRow.config)
+        const newConf = parseJsonObj(newRow.config)
+        const merged: Record<string, unknown> = { ...oldConf }
+        for (const [k, v] of Object.entries(newConf)) {
+          if (v !== undefined && v !== null && v !== '') merged[k] = v
+        }
+        db.prepare('UPDATE modules SET config=? WHERE id=?').run(JSON.stringify(merged), newId)
+      }
+      db.prepare('DELETE FROM modules WHERE id=?').run(oldId)
+    }
+
+    // 2. Backfill `slots.module` and `slots.config` from retired per-kind columns.
+    const slotRows = db.prepare(
+      'SELECT slot, kind, reset_entity, fastboot_entity, reset_script, fastboot_script FROM slots WHERE module IS NULL',
+    ).all() as Array<Record<string, unknown>>
+    for (const row of slotRows) {
+      const isScript = row.kind === 'script'
+      const moduleId = isScript ? 'control-custom-slots' : 'control-home-assistant'
+      const config: Record<string, string> = {}
+      if (isScript) {
+        const resetScript = nonEmptyStr(row.reset_script)
+        const fastbootScript = nonEmptyStr(row.fastboot_script)
+        if (resetScript) config.resetScript = resetScript
+        if (fastbootScript) config.fastbootScript = fastbootScript
+      } else {
+        const resetEntity = nonEmptyStr(row.reset_entity)
+        const fastbootEntity = nonEmptyStr(row.fastboot_entity)
+        if (resetEntity) config.resetEntity = resetEntity
+        if (fastbootEntity) config.fastbootEntity = fastbootEntity
+      }
+      db.prepare('UPDATE slots SET module=?, config=? WHERE slot=?').run(moduleId, JSON.stringify(config), Number(row.slot))
+    }
+
+    // 3. Migrate `ha.url` and `ha.token` from `settings` into `control-home-assistant` module config, then drop `ha.*`.
+    const haUrlRow = db.prepare(`SELECT value FROM settings WHERE key='ha.url'`).get() as { value?: unknown } | undefined
+    const haTokenRow = db.prepare(`SELECT value FROM settings WHERE key='ha.token'`).get() as { value?: unknown } | undefined
+    const haUrl = nonEmptyStr(haUrlRow?.value)
+    const haToken = nonEmptyStr(haTokenRow?.value)
+    if (haUrl || haToken) {
+      const haMod = db.prepare(`SELECT config FROM modules WHERE id='control-home-assistant'`).get() as { config?: unknown } | undefined
+      if (haMod) {
+        const conf = parseJsonObj(haMod.config)
+        if (haUrl && !nonEmptyStr(conf.url)) conf.url = haUrl
+        if (haToken && !nonEmptyStr(conf.token)) conf.token = haToken
+        db.prepare(`UPDATE modules SET config=? WHERE id='control-home-assistant'`).run(JSON.stringify(conf))
+      }
+    }
+    db.exec(`DELETE FROM settings WHERE key LIKE 'ha.%';`)
+  }
   db.exec(`PRAGMA user_version=${SCHEMA_VERSION}`)
   return db
 }

@@ -1,17 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { createServer as createHttpServer, request } from 'node:http'
-import { createServer, type Server, type Socket as NetSocket } from 'node:net'
+import { request } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { BoardsClient } from '../src/shared/client.ts'
 import { parseArgs } from '../src/cli/main.ts'
 import { openDatabase } from '../src/server/db.ts'
-import { groupEntities, homeAssistant, type HaClient } from '../src/server/ha.ts'
 import { adapterPortName, diffUsb, listSerialAdapters, type SerialAdapter, type UsbDevice } from '../src/server/hardware.ts'
 import { serve } from '../src/server/http.ts'
 import { BoardService, type ServiceOptions } from '../src/server/service.ts'
+import { slotCapabilities } from '../src/server/slots.ts'
 import { Bench } from './fakes/bench.ts'
 
 let dir: string
@@ -51,12 +50,20 @@ function shipFirmware(purpose: string, content: string, soc = 'k3') {
   return file
 }
 
-/** HA access is entered on the web page and slots come from discovery; tests seed both directly. */
+/** Seed two fake-power slots (0 and 1) and one registered board on slot 1. */
 function service(bench = new Bench([]), now?: () => number, sleep?: (ms: number) => Promise<void>) {
   const db = openDatabase(join(dir, 'boards.sqlite'))
-  const svc = track(new BoardService({ ...bench.options(db, { modulesDir: join(dir, 'modules') }), now, sleep }))
-  db.prepare(`INSERT INTO settings(key, value) VALUES('ha.url', 'http://ha.test:8123'), ('ha.token', 'secret-token-value')`).run()
-  svc.confirmSlots('user:troy', [0, 1].map(slot => ({ slot, resetEntity: `switch.ctrl_001_board_${slot}_reset`, fastbootEntity: `button.ctrl_001_board_${slot}_fastboot_mode` })))
+  const svc = track(new BoardService({ ...bench.options(db, { modulesDir: join(dir, 'modules'), sleep }), now, sleep }))
+  for (const slot of [0, 1]) {
+    svc.saveSlot('user:troy', {
+      slot,
+      module: 'fake-power',
+      config: {
+        resetEntity: `switch.ctrl_001_board_${slot}_reset`,
+        fastbootEntity: `button.ctrl_001_board_${slot}_fastboot_mode`,
+      },
+    })
+  }
   svc.addBoard('user:troy', { name: 'com260', slot: 1, product: 'k3_com260', chips: [{ serialPath: '/dev/ttyUSB1', alias: 'com260', downloadUsbPath: '3-2.3' }] })
   return svc
 }
@@ -64,7 +71,7 @@ function service(bench = new Bench([]), now?: () => number, sleep?: (ms: number)
 describe('inventory', () => {
   it('starts empty: no boards until a scan or a person registers one', () => {
     const svc = new BoardService(new Bench([]).options(openDatabase(join(dir, 'empty.sqlite'))))
-    expect(svc.state('user:troy')).toMatchObject({ boards: [], slots: [], ha: { url: null, hasToken: false } })
+    expect(svc.state('user:troy')).toMatchObject({ boards: [], slots: [] })
   })
 
   it('registers boards by hand and exports TOML', () => {
@@ -172,7 +179,7 @@ describe('leases', () => {
   })
 })
 
-describe('Home Assistant buttons', () => {
+describe('power buttons', () => {
   it('returns from fastboot only after the reset that comes late', async () => {
     const bench = new Bench([])
     const sleeps: Array<{ ms: number, calls: number, done: () => void }> = []
@@ -193,6 +200,9 @@ describe('Home Assistant buttons', () => {
 
     await svc.reset('com260', { holder: 'claude:s1', token: lease.token })
     expect(sleeps).toHaveLength(1)
+    const actions = svc.history().actions
+    expect(actions.find(a => a.kind === 'fastboot')).toMatchObject({ ok: true, detail: '槽位 1' })
+    expect(actions.find(a => a.kind === 'reset')).toMatchObject({ ok: true, detail: '槽位 1' })
   })
 })
 
@@ -299,7 +309,7 @@ describe('serial gates', () => {
         VALUES('waiter-lab', 'lab1-sub0', 'claude:a', 'next', '2026-10-29T00:01:00Z');
       INSERT INTO settings(key, value) VALUES('lab.lab1.enabled', '1');
       INSERT INTO settings(key, value) VALUES('lab.lab1.url', 'http://example.invalid');
-      INSERT INTO settings(key, value) VALUES('ha.url', 'http://ha.local:8123');
+      INSERT INTO settings(key, value) VALUES('update.channel', 'stable');
     `)
     raw.close()
 
@@ -308,62 +318,205 @@ describe('serial gates', () => {
     expect(db.prepare('SELECT board FROM chips ORDER BY board').all().map(r => r.board)).toEqual(['local-1'])
     expect(db.prepare('SELECT id FROM leases ORDER BY id').all().map(r => r.id)).toEqual(['lease-local'])
     expect(db.prepare('SELECT id FROM lease_waiters').all()).toEqual([])
-    expect(db.prepare('SELECT key FROM settings ORDER BY key').all().map(r => r.key)).toEqual(['ha.url'])
+    expect(db.prepare('SELECT key FROM settings ORDER BY key').all().map(r => r.key)).toEqual(['update.channel'])
 
     const bench = new Bench([])
     const svc = track(new BoardService(bench.options(db)))
     expect(svc.boards().map(b => b.name)).toEqual(['local-1'])
   })
+
+  it('migrates v8 databases (slots, legacy power-* modules, and ha.* settings) cleanly to v9 and preserves across reopen', async () => {
+    const { DatabaseSync } = await import('node:sqlite')
+    const createV8 = (file: string, includeHaModule: boolean) => {
+      const raw = new DatabaseSync(file)
+      raw.exec(`
+        PRAGMA user_version=8;
+        CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE slots (
+          slot INTEGER PRIMARY KEY, reset_entity TEXT, fastboot_entity TEXT, device TEXT, confirmed_at TEXT,
+          kind TEXT NOT NULL DEFAULT 'ha', label TEXT, reset_script TEXT, fastboot_script TEXT
+        );
+        CREATE TABLE boards (
+          name TEXT PRIMARY KEY, slot INTEGER UNIQUE, serial TEXT, product TEXT, base_mac TEXT, soc TEXT,
+          notes TEXT, source TEXT NOT NULL, mode TEXT NOT NULL DEFAULT 'unknown', last_seen_at TEXT, lab TEXT, lab_device TEXT
+        );
+        CREATE TABLE chips (
+          board TEXT NOT NULL, die TEXT NOT NULL, serial_path TEXT, baud INTEGER NOT NULL DEFAULT 115200,
+          alias TEXT, download_usb_path TEXT, usb_id TEXT, last_seen_at TEXT, PRIMARY KEY(board, die)
+        );
+        CREATE TABLE leases (
+          id TEXT PRIMARY KEY, board TEXT NOT NULL, holder TEXT NOT NULL, purpose TEXT NOT NULL,
+          token_hash TEXT NOT NULL, started_at TEXT NOT NULL, status TEXT NOT NULL,
+          ended_at TEXT, end_reason TEXT, gate_token TEXT
+        );
+        CREATE TABLE lease_waiters (
+          id TEXT PRIMARY KEY, board TEXT NOT NULL, holder TEXT NOT NULL, purpose TEXT NOT NULL, queued_at TEXT NOT NULL
+        );
+        CREATE TABLE modules (
+          id TEXT PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 1, config TEXT NOT NULL DEFAULT '{}',
+          source_id TEXT, install_kind TEXT NOT NULL DEFAULT 'legacy', install_path TEXT,
+          installed_version TEXT, sha256 TEXT
+        );
+        CREATE TABLE module_sources (
+          id TEXT PRIMARY KEY, name TEXT NOT NULL, url TEXT NOT NULL, auth_token TEXT,
+          builtin INTEGER NOT NULL DEFAULT 0, enabled INTEGER NOT NULL DEFAULT 1,
+          insecure_tls INTEGER NOT NULL DEFAULT 0, last_sync_at TEXT, last_error TEXT, created_at TEXT NOT NULL
+        );
+        INSERT INTO slots(slot, kind, reset_entity, fastboot_entity, device, confirmed_at)
+          VALUES(0, 'ha', 'switch.b0_reset', 'button.b0_fastboot_mode', 'ctrl_001', '2026-10-01T00:00:00Z');
+        INSERT INTO slots(slot, kind, label, reset_script, fastboot_script, confirmed_at)
+          VALUES(4, 'script', '米家插座', 'echo reset', '', '2026-10-01T00:00:00Z');
+        INSERT INTO settings(key, value) VALUES('ha.url', 'http://ha.v8:8123');
+        INSERT INTO settings(key, value) VALUES('ha.token', 'v8-secret-token');
+        INSERT INTO settings(key, value) VALUES('ha.verify_ok', '1');
+        INSERT INTO settings(key, value) VALUES('update.channel', 'preview');
+      `)
+      if (includeHaModule) {
+        raw.exec(`
+          INSERT INTO modules(id, enabled, config, install_kind)
+            VALUES('power-home-assistant', 1, '{"url":"http://ha.existing:8123"}', 'registry');
+          INSERT INTO modules(id, enabled, config, install_kind)
+            VALUES('power-custom-slots', 1, '{}', 'registry');
+        `)
+      }
+      raw.close()
+    }
+
+    // Case 1: v8 DB with legacy power-* module rows present.
+    const fileWithMod = join(dir, 'v8-with-mod.sqlite')
+    createV8(fileWithMod, true)
+    const db1 = openDatabase(fileWithMod)
+    expect(Number(db1.prepare('PRAGMA user_version').get()?.user_version)).toBe(9)
+    const slots1 = db1.prepare('SELECT slot, module, label, config, device FROM slots ORDER BY slot').all()
+    expect(slots1).toEqual([
+      {
+        slot: 0,
+        module: 'control-home-assistant',
+        label: null,
+        config: JSON.stringify({ resetEntity: 'switch.b0_reset', fastbootEntity: 'button.b0_fastboot_mode' }),
+        device: 'ctrl_001',
+      },
+      {
+        slot: 4,
+        module: 'control-custom-slots',
+        label: '米家插座',
+        config: JSON.stringify({ resetScript: 'echo reset' }),
+        device: null,
+      },
+    ])
+    const mods1 = db1.prepare('SELECT id, config FROM modules ORDER BY id').all()
+    expect(mods1.map(m => m.id)).toEqual(['control-custom-slots', 'control-home-assistant'])
+    // Existing url is preserved; missing token is merged from ha.token.
+    const haConf1 = JSON.parse(String(mods1.find(m => m.id === 'control-home-assistant')!.config))
+    expect(haConf1).toEqual({ url: 'http://ha.existing:8123', token: 'v8-secret-token' })
+    expect(db1.prepare('SELECT key FROM settings ORDER BY key').all().map(r => r.key)).toEqual(['update.channel'])
+    db1.close()
+
+    // Reopening v9 DB preserves everything without re-running migration.
+    const db1Reopen = openDatabase(fileWithMod)
+    expect(db1Reopen.prepare('SELECT slot, module, config FROM slots ORDER BY slot').all()).toEqual([
+      {
+        slot: 0,
+        module: 'control-home-assistant',
+        config: JSON.stringify({ resetEntity: 'switch.b0_reset', fastbootEntity: 'button.b0_fastboot_mode' }),
+      },
+      {
+        slot: 4,
+        module: 'control-custom-slots',
+        config: JSON.stringify({ resetScript: 'echo reset' }),
+      },
+    ])
+    db1Reopen.close()
+
+    // Case 2: v8 DB without control-home-assistant row in modules.
+    const fileWithoutMod = join(dir, 'v8-no-mod.sqlite')
+    createV8(fileWithoutMod, false)
+    const db2 = openDatabase(fileWithoutMod)
+    expect(Number(db2.prepare('PRAGMA user_version').get()?.user_version)).toBe(9)
+    expect(db2.prepare('SELECT id FROM modules').all()).toEqual([])
+    expect(db2.prepare('SELECT key FROM settings ORDER BY key').all().map(r => r.key)).toEqual(['update.channel'])
+    expect(db2.prepare('SELECT slot, module FROM slots ORDER BY slot').all()).toEqual([
+      { slot: 0, module: 'control-home-assistant' },
+      { slot: 4, module: 'control-custom-slots' },
+    ])
+    db2.close()
+  })
 })
 
-describe('script slots', () => {
-  it('adds a slot run by scripts, which can only reset without a fastboot script', async () => {
+describe('control slots', () => {
+  it('derives slotCapabilities generically from reset* and fastboot* config keys', () => {
+    expect(slotCapabilities({})).toEqual({ canReset: false, canFastboot: false })
+    expect(slotCapabilities({ resetEntity: '  ', fastbootUrl: '' })).toEqual({ canReset: false, canFastboot: false })
+    expect(slotCapabilities({ resetPin: 'gpio12' })).toEqual({ canReset: true, canFastboot: false })
+    expect(slotCapabilities({ resetCmd: 'reboot', fastbootCmd: 'dfu' })).toEqual({ canReset: true, canFastboot: true })
+  })
+
+  it('adds a slot owned by a control module, checks capabilities, and passes full config payload to lab.power@1', async () => {
     const bench = new Bench([])
     const svc = service(bench)
-    const slot = svc.saveScriptSlot('user:troy', { slot: 5, label: '米家插座', resetScript: 'echo plug off-on' })
-    expect(slot).toMatchObject({ slot: 5, kind: 'script', label: '米家插座', canReset: true, canFastboot: false, fastbootScript: null })
-    expect(() => svc.saveScriptSlot('user:troy', { slot: 1, resetScript: 'true' })).toThrow(/属于 Home Assistant/)
-    expect(() => svc.saveScriptSlot('user:troy', { slot: 6, resetScript: '  ' })).toThrow(/复位脚本不能为空/)
+    const slot = svc.saveSlot('user:troy', { slot: 5, module: 'fake-script', label: '米家插座', config: { resetScript: 'echo plug off-on' } })
+    expect(slot).toMatchObject({ slot: 5, module: 'fake-script', label: '米家插座', canReset: true, canFastboot: false, config: { resetScript: 'echo plug off-on' } })
+    expect(() => svc.saveSlot('user:troy', { slot: 1, module: 'fake-script', config: { resetScript: 'true' } })).toThrow(/已被模块 fake-power 占用/)
+    expect(() => svc.saveSlot('user:troy', { slot: 6, module: 'fake-script', config: { resetScript: '  ' } })).toThrow(/槽位必须包含复位配置/)
+    expect(() => svc.saveSlot('user:troy', { slot: 6, module: 'missing-mod', config: { resetScript: 'echo ok' } })).toThrow(/控制模块 missing-mod 没有安装或没有启用/)
 
     await svc.lock('slot:5', 'user:troy', '试插座')
     await svc.reset('slot:5', { holder: 'user:troy' })
     expect(bench.scriptRuns).toEqual([{ script: 'echo plug off-on', env: { BOARDS_SLOT: '5', BOARDS_ACTION: 'reset', BOARDS_BOARD: '' } }])
-    expect(svc.history().actions[0]).toMatchObject({ kind: 'reset', ok: true, detail: '槽位 5 的复位脚本', message: 'plug off-on' })
+    expect(bench.powerCalls.at(-1)).toMatchObject({
+      providerId: 'fake-script',
+      method: 'reset',
+      config: {
+        resetScript: 'echo plug off-on',
+        slot: { slot: 5, label: '米家插座', resetScript: 'echo plug off-on' },
+        board: null,
+        settleMs: 0,
+      },
+    })
+    expect(svc.history().actions[0]).toMatchObject({ kind: 'reset', ok: true, detail: '槽位 5（米家插座）', message: 'plug off-on' })
     await expect(svc.fastboot('slot:5', { holder: 'user:troy' })).rejects.toThrow(/槽位 5 只能复位/)
 
-    // Adding a fastboot script later lets it switch the board too.
-    expect(svc.saveScriptSlot('user:troy', { slot: 5, label: '米家插座', resetScript: 'echo off-on', fastbootScript: 'echo strap' }).canFastboot).toBe(true)
+    // Adding a fastboot key later lets it switch the board too.
+    expect(svc.saveSlot('user:troy', { slot: 5, module: 'fake-script', label: '米家插座', config: { resetScript: 'echo off-on', fastbootScript: 'echo strap' } }).canFastboot).toBe(true)
     await svc.fastboot('slot:5', { holder: 'user:troy' })
     expect(bench.scriptRuns.at(-1)!.env.BOARDS_ACTION).toBe('fastboot')
   })
 
-  it('reports a failing script with its exit code', async () => {
+  it('reports a failing control provider call with its error message', async () => {
     const svc = service(new Bench([]))
-    svc.saveScriptSlot('user:troy', { slot: 6, resetScript: 'echo relay offline\nexit 7' })
+    svc.saveSlot('user:troy', { slot: 6, module: 'fake-script', config: { resetScript: 'echo relay offline\nexit 7' } })
     await svc.lock('slot:6', 'user:troy', '试')
     await expect(svc.reset('slot:6', { holder: 'user:troy' })).rejects.toThrow(/脚本退出码 7：relay offline/)
     expect(svc.history().actions[0]).toMatchObject({ kind: 'reset', ok: false })
   })
 
-  it('leaves script slots alone when Home Assistant slots change', async () => {
+  it('rejects power control when a slot control module is missing or disabled', async () => {
     const bench = new Bench([])
-    const svc = service(bench)
-    svc.saveScriptSlot('user:troy', { slot: 5, resetScript: 'echo x' })
-    // The controller now reports slots 0 and 5; slot 1 keeps its board, slot 5 stays a script slot.
-    bench.ha.discover = async () => ({ devices: [], unassigned: [], slots: [0, 5].map(slot => ({ slot, resetEntity: `switch.ctrl_002_board_${slot}_reset`, fastbootEntity: `button.ctrl_002_board_${slot}_fastboot_mode`, device: 'ctrl_002' })) })
-    await svc.syncSlots()
-    expect(svc.slots().map(slot => [slot.slot, slot.kind, slot.resetEntity])).toEqual([
-      [0, 'ha', 'switch.ctrl_002_board_0_reset'], [1, 'ha', 'switch.ctrl_001_board_1_reset'], [5, 'script', null],
-    ])
-    expect(() => svc.removeScriptSlot('user:troy', 0)).toThrow(/来自 Home Assistant/)
-    svc.removeScriptSlot('user:troy', 5)
+    const db = openDatabase(join(dir, 'disabled-mod.sqlite'))
+    const svc = track(new BoardService(bench.options(db)))
+    svc.saveSlot('user:troy', { slot: 5, module: 'fake-script', config: { resetScript: 'echo ok' } })
+    svc.addBoard('user:troy', { name: 'plug-board', slot: 5 })
+    await svc.lock('plug-board', 'user:troy', '测试禁用控制模块')
+    // Simulate disabling/uninstalling the control provider while the lease is held.
+    svc.kernel.registry.removeProvider('fake-script')
+    await expect(svc.reset('plug-board', { holder: 'user:troy' })).rejects.toThrow(/槽位 5 的控制模块 fake-script 没有安装或没有启用/)
+  })
+
+  it('removes unoccupied unlocked slots and refuses occupied or locked ones', async () => {
+    const svc = service(new Bench([]))
+    svc.saveSlot('user:troy', { slot: 5, module: 'fake-script', config: { resetScript: 'echo x' } })
+    expect(() => svc.removeSlot('user:troy', 1)).toThrow(/还有板子 com260/)
+    await svc.lock('slot:5', 'user:troy', '占用')
+    expect(() => svc.removeSlot('user:troy', 5)).toThrow(/正被使用/)
+    svc.unlock('slot:5', { holder: 'user:troy' })
+    svc.removeSlot('user:troy', 5)
     expect(svc.slots().map(slot => slot.slot)).toEqual([0, 1])
   })
 
   it('finds a reset-only slot\'s serial port by its boot log and registers the board under the name given', async () => {
     const bench = new Bench([{ slot: 5, serial: ['/dev/serial/by-id/plug-uart'], usb: [] }])
     const svc = service(bench)
-    svc.saveScriptSlot('user:troy', { slot: 5, label: '米家插座', resetScript: 'echo off-on' })
+    svc.saveSlot('user:troy', { slot: 5, module: 'fake-script', label: '米家插座', config: { resetScript: 'echo off-on' } })
     const id = (await svc.startScan('user:troy', { slots: [5], confirmed: true })).id
     for (let i = 0; i < 200 && svc.scan(id).status === 'running'; i++) await new Promise(resolve => setTimeout(resolve, 10))
     const scan = svc.scan(id)
@@ -371,7 +524,7 @@ describe('script slots', () => {
     expect(scan.result).toEqual([{ slot: 5, board: null, flags: ['这个槽位只能复位，没有下载口，读不到型号'], chips: [{ die: 'die0', serialPath: '/dev/serial/by-id/plug-uart', downloadUsbPath: null, usbId: null, product: null, pending: true }] }])
     // Two reset rounds and no extra reset at the end: the board is already booting normally.
     expect(bench.scriptRuns.map(run => run.env.BOARDS_ACTION)).toEqual(['reset', 'reset'])
-    expect(bench.calls).toEqual([])
+    expect(bench.calls).toEqual(['fake-script:reset:5', 'fake-script:reset:5'])
 
     const [proposal] = svc.state('user:troy').proposals
     expect(proposal).toMatchObject({ kind: 'new-board', slot: 5, summary: '槽位 5 发现新板子（只能复位，读不到型号，填板名后应用）' })
@@ -393,7 +546,7 @@ describe('script slots', () => {
   it('names each port after its die once a board gains a second chip, in the same batch as other changes', async () => {
     const bench = new Bench([{ slot: 4, serial: ['/dev/serial/by-path/a'], usb: [] }])
     const svc = service(bench)
-    svc.saveScriptSlot('user:troy', { slot: 4, label: '米家插座', resetScript: 'echo off-on' })
+    svc.saveSlot('user:troy', { slot: 4, module: 'fake-script', label: '米家插座', config: { resetScript: 'echo off-on' } })
     await scanSlot(svc, 4)
     const [found] = svc.state('user:troy').proposals
     await svc.resolveProposals('user:troy', [found!.id], 'apply', { [found!.id]: 'gemini' })
@@ -414,7 +567,7 @@ describe('script slots', () => {
   it('keeps a reset-only board\'s dies when a scan hears only some of its ports', async () => {
     const bench = new Bench([{ slot: 4, serial: ['/dev/serial/by-path/b'], usb: [] }])
     const svc = service(bench)
-    svc.saveScriptSlot('user:troy', { slot: 4, resetScript: 'echo off-on' })
+    svc.saveSlot('user:troy', { slot: 4, module: 'fake-script', config: { resetScript: 'echo off-on' } })
     svc.addBoard('user:troy', { name: 'gemini', slot: 4, chips: [{ die: 'die0', serialPath: '/dev/serial/by-path/a' }, { die: 'die1', serialPath: '/dev/serial/by-path/b' }] })
     const scan = await scanSlot(svc, 4)
     // Only die1's port printed this time: it keeps its die, and die0 is reported, not moved.
@@ -426,7 +579,7 @@ describe('script slots', () => {
   it('separates ports that ended up sharing one name when consoles are restored', async () => {
     const bench = new Bench([{ slot: 4, serial: ['/dev/serial/by-path/a', '/dev/serial/by-path/b'], usb: [] }])
     const svc = service(bench)
-    svc.saveScriptSlot('user:troy', { slot: 4, resetScript: 'echo off-on' })
+    svc.saveSlot('user:troy', { slot: 4, module: 'fake-script', config: { resetScript: 'echo off-on' } })
     svc.addBoard('user:troy', { name: 'gemini', slot: 4, chips: [{ die: 'die0', serialPath: '/dev/serial/by-path/a', alias: 'gemini' }, { die: 'die1', serialPath: '/dev/serial/by-path/b', alias: 'gemini' }] })
     await svc.restoreConsoles()
     expect(svc.board('gemini').chips.map(chip => chip.alias)).toEqual(['gemini-die0', 'gemini-die1'])
@@ -460,7 +613,7 @@ describe('script slots', () => {
       ...base,
       console: () => wrappedConsole,
     })
-    svc.saveScriptSlot('user:troy', { slot: 4, resetScript: 'echo off-on' })
+    svc.saveSlot('user:troy', { slot: 4, module: 'fake-script', config: { resetScript: 'echo off-on' } })
     svc.addBoard('user:troy', {
       name: 'gemini',
       slot: 4,
@@ -483,15 +636,6 @@ describe('script slots', () => {
     expect(maxInFlight.get('gemini-die1')).toBe(1)
     expect(inFlight.get('gemini-die0')).toBe(0)
     expect(inFlight.get('gemini-die1')).toBe(0)
-  })
-
-  it('runs scripts with bash or their own interpreter, with the slot in the environment, and stops hung ones', async () => {
-    const { scriptRunner } = await import('../src/server/hardware.ts')
-    expect(await scriptRunner.run('echo "slot $BOARDS_SLOT $BOARDS_ACTION"; echo oops >&2; exit 3', { BOARDS_SLOT: '5', BOARDS_ACTION: 'reset' }, 5000))
-      .toEqual({ code: 3, output: 'slot 5 reset\noops', timedOut: false })
-    expect(await scriptRunner.run('#!/bin/sh\necho "from sh"', {}, 5000)).toEqual({ code: 0, output: 'from sh', timedOut: false })
-    const hung = await scriptRunner.run('echo started; sleep 30', {}, 300)
-    expect(hung).toMatchObject({ timedOut: true, output: 'started' })
   })
 })
 
@@ -562,172 +706,93 @@ describe('console and firmware', () => {
   })
 })
 
-describe('Home Assistant setup', () => {
-  it('groups controller entities into slots', () => {
-    const found = groupEntities([
-      { entity_id: 'switch.ctrl_board_1_reset', device_id: 'd' },
-      { entity_id: 'button.ctrl_board_1_fastboot_mode', device_id: 'd' },
-      { entity_id: 'switch.ctrl_board_0_reset', device_id: 'd' },
-      { entity_id: 'switch.ctrl_status_led', device_id: 'd' },
-      { entity_id: 'sensor.ctrl_uptime', device_id: 'd' },
-    ], new Map([['d', 'wanlong-board-ctrl-001']]))
-    expect(found.slots).toEqual([
-      { slot: 0, resetEntity: 'switch.ctrl_board_0_reset', fastbootEntity: null, device: 'wanlong-board-ctrl-001' },
-      { slot: 1, resetEntity: 'switch.ctrl_board_1_reset', fastbootEntity: 'button.ctrl_board_1_fastboot_mode', device: 'wanlong-board-ctrl-001' },
-    ])
-    expect(found.unassigned).toEqual(['switch.ctrl_status_led'])
-  })
-
-  it('calls HA services on a fresh connection and reports rejected tokens without echoing them', async () => {
-    const seen: Array<{ method: string, url: string, auth: string, connection: string, body: string }> = []
-    const server = createHttpServer((req, res) => {
-      let body = ''
-      req.on('data', chunk => { body += chunk })
-      req.on('end', () => {
-        seen.push({ method: req.method!, url: req.url!, auth: req.headers.authorization!, connection: String(req.headers.connection), body })
-        if (req.headers.authorization !== 'Bearer good') { res.writeHead(401); return res.end('{}') }
-        res.setHeader('Content-Type', 'application/json')
-        res.end(req.url === '/api/config' ? '{"location_name":"Lab","version":"2026.5.2"}' : req.url === '/api/' ? '{"message":"API running."}' : '[]')
-      })
-    })
-    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
-    const url = `http://127.0.0.1:${(server.address() as { port: number }).port}`
-    try {
-      expect(await homeAssistant.verify({ url, token: 'good' })).toBe('API running.；Lab 2026.5.2')
-      await homeAssistant.call({ url, token: 'good' }, 'switch.ctrl_board_1_reset')
-      expect(seen.at(-1)).toMatchObject({ method: 'POST', url: '/api/services/switch/turn_on', connection: 'close', body: '{"entity_id":"switch.ctrl_board_1_reset"}' })
-      const error = await homeAssistant.call({ url, token: 'bad-secret' }, 'button.ctrl_board_1_fastboot_mode').then(() => null, (e: Error) => e)
-      expect(error?.message).toBe('Home Assistant 拒绝了令牌（401）')
-    } finally { server.close() }
-  })
-
-  it('retries a request whose connection never opened, but never resends one that reached HA', async () => {
-    // Nothing listens yet: the first attempt is refused and a later one connects.
-    const probe = createServer()
-    await new Promise<void>(resolve => probe.listen(0, '127.0.0.1', resolve))
-    const port = (probe.address() as { port: number }).port
-    await new Promise<void>(resolve => probe.close(() => resolve()))
-    const requests: string[] = []
-    const server = createHttpServer((req, res) => {
-      requests.push(req.url!)
-      if (req.url!.includes('button')) return req.socket.destroy()
-      res.setHeader('Content-Type', 'application/json'); res.end('[]')
-    })
-    setTimeout(() => server.listen(port, '127.0.0.1'), 150)
-    const url = `http://127.0.0.1:${port}`
-    try {
-      await homeAssistant.call({ url, token: 't' }, 'switch.ctrl_board_1_reset')
-      await expect(homeAssistant.call({ url, token: 't' }, 'button.ctrl_board_1_fastboot_mode')).rejects.toThrow(/无法连接/)
-      expect(requests).toEqual(['/api/services/switch/turn_on', '/api/services/button/press'])
-    } finally { server.close() }
-  })
-
-  it('keeps slots in step with Home Assistant on its own, without asking anyone', async () => {
-    const bench = new Bench([])
-    let reported = [0, 1, 2].map(slot => ({ slot, resetEntity: `switch.ctrl_board_${slot}_reset`, fastbootEntity: `button.ctrl_board_${slot}_fastboot_mode`, device: 'ctrl' }))
-    bench.ha.discover = async () => ({ devices: [], slots: reported, unassigned: [] })
-    const svc = service(bench)
-    await svc.testHa('user:troy')
-    expect(svc.slots().map(slot => [slot.slot, slot.resetEntity])).toEqual([[0, 'switch.ctrl_board_0_reset'], [1, 'switch.ctrl_board_1_reset'], [2, 'switch.ctrl_board_2_reset']])
-    // Slot 0 disappears from HA and is dropped; slot 1 vanishes too but com260 sits there, so it stays.
-    reported = reported.filter(slot => slot.slot === 2)
-    await svc.startScan('user:troy', { slots: [2], confirmed: true }).catch(() => null)
-    expect(svc.slots().map(slot => slot.slot)).toEqual([1, 2])
-    // An empty answer changes nothing.
-    reported = []
-    await svc.testHa('user:troy')
-    expect(svc.slots().map(slot => slot.slot)).toEqual([1, 2])
-  })
-
-  it('keeps the stored token when only the address changes and never reports it', async () => {
-    const svc = service()
-    const settings = await svc.configureHa('user:troy', { url: 'http://ha.test:8123/' })
-    expect(settings).toMatchObject({ url: 'http://ha.test:8123', hasToken: true, verifyOk: true })
-    const bad = await svc.configureHa('user:troy', { url: 'http://ha.test:8123', token: 'wrong' })
-    expect(bad).toMatchObject({ verifyOk: false, verifyMessage: 'Home Assistant 拒绝了令牌（401）' })
-    expect(JSON.stringify(svc.history())).not.toMatch(/secret-token-value|wrong/)
-  })
-
-  it('filters discovered entities by what GET /api/states returns', async () => {
-    const sendWs = (socket: NetSocket, payload: unknown) => {
-      const data = Buffer.from(JSON.stringify(payload))
-      const header = data.length < 126
-        ? Buffer.from([0x81, data.length])
-        : (() => { const h = Buffer.alloc(4); h[0] = 0x81; h[1] = 126; h.writeUInt16BE(data.length, 2); return h })()
-      socket.write(Buffer.concat([header, data]))
-    }
-    const server = createHttpServer((req, res) => {
-      if (req.headers.authorization !== 'Bearer good') { res.writeHead(401); return res.end('{}') }
-      if (req.url === '/api/states') {
-        res.setHeader('Content-Type', 'application/json')
-        res.end(JSON.stringify([
-          { entity_id: 'switch.troy_board_0_reset' },
-          { entity_id: 'button.troy_board_0_fastboot_mode' },
-        ]))
-        return
-      }
-      res.writeHead(404); res.end()
-    })
-    server.on('upgrade', (req, socket) => {
-      const accept = createHash('sha1').update(`${req.headers['sec-websocket-key']}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64')
-      socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`)
-      sendWs(socket as NetSocket, { type: 'auth_required' })
-      let buf = Buffer.alloc(0)
-      socket.on('data', (chunk: Buffer) => {
-        buf = Buffer.concat([buf, chunk])
-        while (buf.length >= 2) {
-          const opcode = buf[0]! & 0x0f
-          const masked = (buf[1]! & 0x80) !== 0
-          let len = buf[1]! & 0x7f, offset = 2
-          if (len === 126) { if (buf.length < 4) break; len = buf.readUInt16BE(2); offset = 4 }
-          const need = offset + (masked ? 4 : 0) + len
-          if (buf.length < need) break
-          const payload = Buffer.alloc(len)
-          if (masked) {
-            const mask = buf.subarray(offset, offset + 4)
-            for (let i = 0; i < len; i++) payload[i] = buf[offset + 4 + i]! ^ mask[i % 4]!
-          } else {
-            buf.copy(payload, 0, offset, offset + len)
-          }
-          buf = buf.subarray(need)
-          if (opcode === 0x8) { socket.end(); return }
-          if (opcode !== 0x1) continue
-          const msg = JSON.parse(payload.toString('utf8'))
-          if (msg.type === 'auth') sendWs(socket as NetSocket, { type: 'auth_ok' })
-          else if (msg.type === 'config/device_registry/list') {
-            sendWs(socket as NetSocket, {
-              id: msg.id, type: 'result', success: true,
-              result: [
-                { id: 'dev-troy', name: 'Troy Board Ctrl 001' },
-                { id: 'dev-other', name: 'Other Board Ctrl 001' },
-              ],
-            })
-          } else if (msg.type === 'config/entity_registry/list') {
-            sendWs(socket as NetSocket, {
-              id: msg.id, type: 'result', success: true,
-              result: [
-                { entity_id: 'switch.troy_board_0_reset', device_id: 'dev-troy', platform: 'esphome' },
-                { entity_id: 'button.troy_board_0_fastboot_mode', device_id: 'dev-troy', platform: 'esphome' },
-                { entity_id: 'switch.other_board_0_reset', device_id: 'dev-other', platform: 'esphome' },
-                { entity_id: 'button.other_board_0_fastboot_mode', device_id: 'dev-other', platform: 'esphome' },
-              ],
-            })
-          }
+describe('generic module discovery & write-only secrets', () => {
+  it('syncs discovered slots, reports conflicts with other modules, and prunes absent unoccupied slots', async () => {
+    const modDir = join(dir, 'modules', 'ctrl-discovery')
+    mkdirSync(modDir, { recursive: true })
+    const stateFile = join(dir, 'discover-slots.json')
+    writeFileSync(stateFile, JSON.stringify([
+      { slot: 0, resetEntity: 'switch.b0_reset', fastbootEntity: 'button.b0_fastboot', device: 'ctrl-a' },
+      { slot: 1, resetEntity: 'switch.b1_reset', device: 'ctrl-a' },
+      { slot: 5, resetEntity: 'switch.b5_reset', device: 'ctrl-a' },
+    ]))
+    writeFileSync(join(modDir, 'manifest.json'), JSON.stringify({
+      id: 'ctrl-discovery',
+      name: 'Discovery Control',
+      category: 'control',
+      version: '0.1.0',
+      entry: `${process.execPath} index.mjs`,
+      contracts: ['lab.power@1'],
+      ui: {
+        title: 'Discovery',
+        fields: [
+          { key: 'url', label: 'URL', type: 'string', required: true },
+          { key: 'apiKey', label: 'API Key', type: 'password' },
+        ],
+        actions: [
+          { id: 'discover', label: 'Discover' },
+          { id: 'echo-secret', label: 'Echo' },
+        ],
+      },
+    }))
+    writeFileSync(join(modDir, 'index.mjs'), `
+      import { readFileSync } from 'node:fs'
+      import { createInterface } from 'node:readline'
+      const rl = createInterface({ input: process.stdin })
+      rl.on('line', line => {
+        if (!line.trim()) return
+        const msg = JSON.parse(line)
+        if (msg.method === 'action/discover') {
+          const slots = JSON.parse(readFileSync(${JSON.stringify(stateFile)}, 'utf8'))
+          process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { ok: true, slots } }) + '\\n')
+          return
         }
+        if (msg.method === 'action/echo-secret') {
+          const cfg = msg.params?.config || {}
+          process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { ok: true, seenUrl: cfg.url, hasKey: cfg.apiKey === 'top-secret-key' } }) + '\\n')
+          return
+        }
+        process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { message: null } }) + '\\n')
       })
-    })
-    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
-    const url = `http://127.0.0.1:${(server.address() as { port: number }).port}`
-    try {
-      const found = await homeAssistant.discover({ url, token: 'good' })
-      expect(found).toEqual({
-        devices: [{ id: 'dev-troy', name: 'Troy Board Ctrl 001' }],
-        slots: [{ slot: 0, resetEntity: 'switch.troy_board_0_reset', fastbootEntity: 'button.troy_board_0_fastboot_mode', device: 'Troy Board Ctrl 001' }],
-        unassigned: [],
-      })
-    } finally { server.close() }
-  })
+    `)
 
+    const bench = new Bench([])
+    const db = openDatabase(join(dir, 'discover.sqlite'))
+    const svc = track(new BoardService(bench.options(db, { modulesDir: join(dir, 'modules') })))
+    // Slot 5 is already owned by another control provider.
+    svc.saveSlot('user:troy', { slot: 5, module: 'fake-script', config: { resetScript: 'echo keep' } })
+
+    // Write-only password field: saved, omitted from POST and GET responses, listed in secretsSet, preserved on empty update.
+    const saved = svc.saveModuleConfig('user:troy', 'ctrl-discovery', { url: 'http://ctrl.local', apiKey: 'top-secret-key' })
+    expect(saved).toEqual({ id: 'ctrl-discovery', config: { url: 'http://ctrl.local' }, secretsSet: ['apiKey'] })
+    expect(svc.moduleConfig('ctrl-discovery')).toEqual({ id: 'ctrl-discovery', config: { url: 'http://ctrl.local' }, secretsSet: ['apiKey'] })
+
+    const updated = svc.saveModuleConfig('user:troy', 'ctrl-discovery', { url: 'http://ctrl-v2.local', apiKey: '' })
+    expect(updated).toEqual({ id: 'ctrl-discovery', config: { url: 'http://ctrl-v2.local' }, secretsSet: ['apiKey'] })
+    const echo = await svc.runModuleAction('user:troy', 'ctrl-discovery', 'echo-secret') as { seenUrl: string, hasKey: boolean }
+    expect(echo).toEqual({ ok: true, seenUrl: 'http://ctrl-v2.local', hasKey: true })
+
+    // Discover upserts slots 0 and 1, leaves slot 5 alone, and reports slot 5 in conflicts.
+    const disc1 = await svc.runModuleAction('user:troy', 'ctrl-discovery', 'discover') as { conflicts?: number[] }
+    expect(disc1.conflicts).toEqual([5])
+    expect(svc.slots().map(s => [s.slot, s.module, s.canReset, s.canFastboot])).toEqual([
+      [0, 'ctrl-discovery', true, true],
+      [1, 'ctrl-discovery', true, false],
+      [5, 'fake-script', true, false],
+    ])
+
+    // Register a board on slot 1, then remove both 0 and 1 from discovery: slot 0 is pruned, slot 1 is kept.
+    svc.addBoard('user:troy', { name: 'board-on-1', slot: 1 })
+    writeFileSync(stateFile, JSON.stringify([
+      { slot: 2, resetEntity: 'switch.b2_reset', device: 'ctrl-a' },
+    ]))
+    await svc.runModuleAction('user:troy', 'ctrl-discovery', 'discover')
+    expect(svc.slots().map(s => [s.slot, s.module])).toEqual([
+      [1, 'ctrl-discovery'],
+      [2, 'ctrl-discovery'],
+      [5, 'fake-script'],
+    ])
+  })
 })
 
 describe('scan', () => {
@@ -1010,7 +1075,7 @@ describe('history', () => {
     expect(small.actions.some(a => a.kind === 'send' && a.detail?.includes('old-lease'))).toBe(true)
     expect(small.actions.filter(a => a.kind === 'send' && a.detail?.includes('cmd-'))).toHaveLength(15)
     expect(small.actions.some(a => a.kind === 'edit' && a.board === 'com260')).toBe(true)
-    // There are > 2 standalone actions from setup (confirmSlots, addBoard, updateBoard), so hasMore is true.
+    // There are > 2 standalone actions from setup (saveSlot, addBoard, updateBoard), so hasMore is true.
     expect(small.hasMore).toBe(true)
 
     const all = svc.history(50)
@@ -1075,7 +1140,7 @@ describe('kernel wiring', () => {
     const bench = new Bench([])
     const svc = service(bench)
     expect(svc.kernel.registry.findByName('com260')?.scope).toBe('local')
-    expect(svc.kernel.registry.resolve('com260', 'lab.power@1')?.provider.id).toBe('local')
+    expect(svc.kernel.registry.resolve('com260', 'lab.power@1')?.provider.id).toBe('fake-power')
     expect(svc.kernel.registry.resolve('com260', 'lab.download@1')?.provider.id).toBe('local')
     const lease = await svc.lock('com260', 'user:troy', '测试内核')
     await svc.reset('com260', { holder: 'user:troy', token: lease.token })
@@ -1100,7 +1165,7 @@ describe('kernel wiring', () => {
     const detail = await svc.target('com260')
     expect(detail).toMatchObject({ id: 'com260', kind: 'board', scope: 'local' })
     expect(detail.bindings).toEqual(expect.arrayContaining([
-      expect.objectContaining({ contract: 'lab.power@1', provider: 'local' }),
+      expect.objectContaining({ contract: 'lab.power@1', provider: 'fake-power' }),
       expect.objectContaining({ contract: 'lab.download@1', provider: 'local' }),
     ]))
     expect(await svc.leaseState('com260')).toBeNull()
@@ -1114,7 +1179,9 @@ describe('kernel wiring', () => {
     const bench = new Bench([])
     const db = openDatabase(join(dir, 'restart.sqlite'))
     const svc1 = new BoardService(bench.options(db))
-    svc1.confirmSlots('user:troy', [0, 1].map(slot => ({ slot, resetEntity: `switch.ctrl_001_board_${slot}_reset`, fastbootEntity: `button.ctrl_001_board_${slot}_fastboot_mode` })))
+    for (const slot of [0, 1]) {
+      svc1.saveSlot('user:troy', { slot, module: 'fake-power', config: { resetEntity: `switch.ctrl_001_board_${slot}_reset`, fastbootEntity: `button.ctrl_001_board_${slot}_fastboot_mode` } })
+    }
     svc1.addBoard('user:troy', { name: 'com260', slot: 1, product: 'k3_com260', chips: [{ serialPath: '/dev/ttyUSB1', alias: 'com260', downloadUsbPath: '3-2.3' }] })
 
     const svc2 = new BoardService(bench.options(db))
@@ -1125,7 +1192,7 @@ describe('kernel wiring', () => {
     const svc3 = new BoardService(bench.options(db))
     const detail = await svc3.target('com260')
     expect(detail.bindings).toEqual(expect.arrayContaining([
-      expect.objectContaining({ contract: 'lab.power@1', provider: 'local' }),
+      expect.objectContaining({ contract: 'lab.power@1', provider: 'fake-power' }),
     ]))
     await expect(svc3.target('nope')).rejects.toThrow(/没有目标/)
     expect(await svc3.leaseState('com260')).toBeNull()
@@ -1144,7 +1211,7 @@ describe('kernel runs API', () => {
       await expect(client.run('nope')).rejects.toMatchObject({ status: 404 })
       expect((await client.targets()).targets.map(target => target.id)).toContain('com260')
       expect((await client.target('com260')).bindings).toEqual(expect.arrayContaining([
-        expect.objectContaining({ contract: 'lab.power@1', provider: 'local' }),
+        expect.objectContaining({ contract: 'lab.power@1', provider: 'fake-power' }),
       ]))
       await expect(client.target('nope')).rejects.toMatchObject({ status: 404 })
       expect((await client.lease('com260')).lease).toBeNull()

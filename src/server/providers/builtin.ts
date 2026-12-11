@@ -1,21 +1,11 @@
 /**
- * The drivers boardd already had, offered through the kernel's contracts. These are the first providers: they keep
- * the exact behaviour of the code they came from, but the kernel no longer knows that a control is a Home Assistant
- * entity, a script or a local download port.
+ * Local drivers boardd offers through the kernel's contracts (`lab.console@1` and `lab.download@1`).
+ * Power control (`lab.power@1`) is always supplied by control modules.
  */
-import type { Slot } from '../../shared/types.ts'
 import type { Provider, ProviderCall } from '../../kernel/provider.ts'
 import { KernelError } from '../../kernel/errors.ts'
-import type { HaClient, HaConfig } from '../ha.ts'
-import { flashPartition, runFastbootCommand, stageAndContinue, type FastbootRunner, type ScriptRunner, type UsbDevice } from '../hardware.ts'
+import { flashPartition, runFastbootCommand, stageAndContinue, type FastbootRunner, type UsbDevice } from '../hardware.ts'
 import type { ConsoleBackend } from '../console.ts'
-
-/** A power-cycle through a smart plug can take a while; anything longer is treated as hung. */
-const SCRIPT_TIMEOUT_MS = 120_000
-
-export interface ScriptPowerConfig { kind: 'script', slot: Slot, board: string | null }
-export interface HaPowerConfig { kind: 'ha', slot: Slot, board: string | null, settle: boolean, ha: () => HaConfig }
-export type PowerConfig = ScriptPowerConfig | HaPowerConfig
 
 export interface LocalConsoleConfig { kind: 'local', alias: string, gateToken: string | null }
 export type ConsoleConfig = LocalConsoleConfig
@@ -23,16 +13,10 @@ export type ConsoleConfig = LocalConsoleConfig
 export interface LocalDownloadConfig { kind: 'local' }
 export type DownloadConfig = LocalDownloadConfig
 
-export interface PowerAnswer { message: string | null }
-
 export interface BuiltinDeps {
-  ha: HaClient
-  scripts: ScriptRunner
   fastboot: FastbootRunner
   usb: () => UsbDevice[]
   console: ConsoleBackend
-  sleep: (ms: number) => Promise<void>
-  fastbootSettleMs: () => number
 }
 
 export function builtinProviders(deps: BuiltinDeps): Provider[] {
@@ -43,38 +27,15 @@ function localProvider(deps: BuiltinDeps): Provider {
   return {
     id: 'local',
     title: '本机',
-    contracts: ['lab.power@1', 'lab.console@1', 'lab.download@1'],
+    contracts: ['lab.console@1', 'lab.download@1'],
     async call(call) {
       switch (call.contract.split('@')[0]) {
-        case 'lab.power': return power(deps, call)
         case 'lab.console': return consoleSession(deps, call)
         case 'lab.download': return download(deps, call)
         default: throw new KernelError('unsupported', `本机不提供 ${call.contract}`)
       }
     },
   }
-}
-
-async function power(deps: BuiltinDeps, call: ProviderCall): Promise<PowerAnswer> {
-  const config = call.config as PowerConfig
-  const fastboot = call.method === 'enter-download'
-  if (config.kind === 'script') {
-    const script = (fastboot ? config.slot.fastbootScript : config.slot.resetScript)!
-    const result = await deps.scripts.run(script, {
-      BOARDS_SLOT: String(config.slot.slot),
-      BOARDS_ACTION: fastboot ? 'fastboot' : 'reset',
-      BOARDS_BOARD: config.board ?? '',
-    }, SCRIPT_TIMEOUT_MS)
-    const tail = result.output.split('\n').slice(-5).join('\n').slice(-500)
-    if (result.timedOut) throw new KernelError('failed', `脚本超过 ${SCRIPT_TIMEOUT_MS / 1000} 秒没有结束，已终止${tail ? `：${tail}` : ''}`)
-    if (result.code !== 0) throw new KernelError('failed', `脚本退出码 ${result.code ?? '未知'}${tail ? `：${tail}` : ''}`)
-    return { message: tail || null }
-  }
-  const entity = (fastboot ? config.slot.fastbootEntity : config.slot.resetEntity)!
-  await deps.ha.call(config.ha(), entity)
-  // Otherwise a board already waiting in the boot ROM takes the next file at once and the late reset cuts it off.
-  if (fastboot && config.settle) await deps.sleep(deps.fastbootSettleMs())
-  return { message: null }
 }
 
 async function consoleSession(deps: BuiltinDeps, call: ProviderCall): Promise<unknown> {

@@ -115,7 +115,7 @@ export function ScanPage() {
                     : 'free'
                 const metaParts: string[] = []
                 if (board?.product) metaParts.push(board.product)
-                if (!board && slot.kind === 'script' && slot.label) metaParts.push(slot.label)
+                if (!board && slot.label) metaParts.push(slot.label)
                 if (!slot.canFastboot) metaParts.push('只能复位')
                 if (locked) {
                   const holder = displayHolder(board!.lease!.holder, you).label

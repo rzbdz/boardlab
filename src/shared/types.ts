@@ -81,30 +81,20 @@ export interface FastbootStatus {
 }
 
 /**
- * A control slot. `ha` slots are buttons on the Home Assistant controller and follow it on their own; `script` slots run
- * shell scripts entered on the page, for anything else that can power-cycle a board (a smart plug, say).
+ * A control slot owned by a control module (`lab.power@1`).
+ * Capability rule: `canReset` is true when `config` has a non-empty trimmed string value under any key starting with
+ * `reset`; `canFastboot` is true when `config` has a non-empty trimmed string value under any key starting with
+ * `fastboot`.
  */
 export interface Slot {
   slot: number
-  kind: 'ha' | 'script'
+  module: string
   label: string | null
-  resetEntity: string | null
-  fastbootEntity: string | null
-  resetScript: string | null
-  /** Empty for a slot that can only reset its board. */
-  fastbootScript: string | null
+  config: Record<string, string>
   device: string | null
   confirmedAt: string | null
   canReset: boolean
   canFastboot: boolean
-}
-
-export interface HaSettings {
-  url: string | null
-  hasToken: boolean
-  verifiedAt: string | null
-  verifyOk: boolean | null
-  verifyMessage: string | null
 }
 
 export interface Action {
@@ -152,9 +142,6 @@ export interface Proposal {
   change: Record<string, unknown>
   status: 'pending' | 'applied' | 'rejected'
 }
-
-export interface HaCandidate { slot: number, resetEntity: string | null, fastbootEntity: string | null, device: string | null }
-export interface HaDiscovery { devices: Array<{ id: string, name: string }>, slots: HaCandidate[], unassigned: string[] }
 
 export type UpdateChannel = 'stable' | 'preview'
 
@@ -231,7 +218,6 @@ export interface ModuleSyncSettings {
 export interface State {
   boards: Board[]
   slots: Slot[]
-  ha: HaSettings
   moduleSync: ModuleSyncSettings
   updates: UpdatesSummary
   /** Only true in the offline preview server (`pnpm run preview`) to expose the Debug sidebar tab. */
@@ -385,6 +371,7 @@ export interface ModuleInfo {
 export interface ModuleConfigState {
   id: string
   config: Record<string, unknown>
+  secretsSet?: string[]
 }
 
 export interface ModuleSource {

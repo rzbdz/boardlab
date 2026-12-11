@@ -223,9 +223,11 @@ export function BoardsPage() {
                 <div className="board-main">
                   <div className="board-name">槽位 {slot.slot} 空着</div>
                   <div className="board-meta">
-                    {slot.kind === 'script'
-                      ? `${slot.label ?? '自定义'}${slot.canFastboot ? '' : '，只能复位'}；接上板子后扫描即可登记`
-                      : '接上板子后扫描即可登记'}
+                    {slot.label
+                      ? `${slot.label}${slot.canFastboot ? '' : '，只能复位'}；接上板子后扫描即可登记`
+                      : slot.canFastboot
+                        ? '接上板子后扫描即可登记'
+                        : '只能复位；接上板子后扫描即可登记'}
                   </div>
                 </div>
                 <div className="board-actions">

@@ -61,6 +61,16 @@ rl.on('line', async (line) => {
     process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { ok: true, message: 'API running；Lab 2026.10（预览模式）' } }) + '\\n')
     return
   }
+  if (method === 'action/discover') {
+    const slots = [0, 1, 2, 3].map(slot => ({
+      slot,
+      resetEntity: \`switch.ctrl_001_board_\${slot}_reset\`,
+      fastbootEntity: \`button.ctrl_001_board_\${slot}_fastboot_mode\`,
+      device: 'ctrl_001',
+    }))
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { ok: true, devices: [{ id: 'ctrl_001', name: 'ctrl_001' }], slots, unassigned: [] } }) + '\\n')
+    return
+  }
   process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { ok: true } }) + '\\n')
 })
 `
@@ -145,7 +155,10 @@ export function createPreviewHub(stateDir: string, benchSockPath: string): Previ
             { key: 'url', label: '地址', type: 'string', placeholder: 'http://homeassistant.local:8123' },
             { key: 'token', label: '长期访问令牌', type: 'password' },
           ],
-          actions: [{ id: 'test', label: '测试连接' }],
+          actions: [
+            { id: 'test', label: '测试连接' },
+            { id: 'discover', label: '发现槽位' },
+          ],
         },
       },
       author: 'BoardLab Team',

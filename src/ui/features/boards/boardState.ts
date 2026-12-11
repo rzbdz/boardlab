@@ -1,5 +1,5 @@
 /** Pure helpers for board status, slot capabilities, problems, and display strings. */
-import type { Board, Slot } from '../../../shared/types.ts'
+import type { Board, ModuleInfo, Slot } from '../../../shared/types.ts'
 import { displayHolder, type SlotTone } from '../../components/index.ts'
 
 export const BOARD_MODE_LABEL: Record<Board['mode'], string> = {
@@ -122,10 +122,10 @@ export function getBoardRowMeta(board: Board, slots: Slot[], you: string): Board
   }
 }
 
-export function boardControlLabel(board: Board, slot: Slot | undefined): string {
+export function boardControlLabel(board: Board, slot: Slot | undefined, modules?: ModuleInfo[]): string {
   if (board.remote) return `远端节点 ${board.remote.peerLabel}${board.remote.remoteSlot !== null ? `（槽位 ${board.remote.remoteSlot}）` : ''}`
   if (!slot) return '未绑定控制槽位'
-  if (slot.kind === 'ha') return slot.canFastboot ? 'Home Assistant 控制器' : 'Home Assistant（只能复位）'
-  const name = slot.label || '自定义脚本'
+  const modName = modules?.find(m => m.manifest.id === slot.module)?.manifest.name ?? slot.module
+  const name = slot.label || modName
   return slot.canFastboot ? name : `${name}（只能复位）`
 }

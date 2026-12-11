@@ -108,22 +108,23 @@ export async function seedPreview(options: {
   advance(40_000)
   await service.installModule(localUser, { localPath: hub.localSampleDir, mode: 'link' })
 
-  // Configure fake Home Assistant and confirm HA slots 0..3.
+  // Configure preview Home Assistant control module and discover its slots 0..3.
   advance(5 * 60_000)
-  db.prepare(`INSERT OR REPLACE INTO settings(key, value) VALUES('ha.url', 'http://ha.preview.local:8123'), ('ha.token', 'secret-token-value')`).run()
-  service.confirmSlots(localUser, [0, 1, 2, 3].map(slot => ({
-    slot,
-    resetEntity: `switch.ctrl_001_board_${slot}_reset`,
-    fastbootEntity: `button.ctrl_001_board_${slot}_fastboot_mode`,
-    device: 'ctrl_001',
-  })))
+  service.saveModuleConfig(localUser, 'control-home-assistant', {
+    url: 'http://ha.preview.local:8123',
+    token: 'secret-token-value',
+  })
+  await service.runModuleAction(localUser, 'control-home-assistant', 'discover')
 
-  // Slot 4: reset-only script slot (no fastbootScript).
+  // Slot 4: reset-only manual slot (no fastbootScript).
   advance(3 * 60_000)
-  service.saveScriptSlot(localUser, {
+  service.saveSlot(localUser, {
     slot: 4,
+    module: 'control-custom-slots',
     label: '米家智能插座',
-    resetScript: '#!/bin/sh\necho "mijia-plug slot4 off-on ok"',
+    config: {
+      resetScript: '#!/bin/sh\necho "mijia-plug slot4 off-on ok"',
+    },
   })
 
   // Register boards on slots 1..4 (slot 0 stays empty for the pending scan proposal).

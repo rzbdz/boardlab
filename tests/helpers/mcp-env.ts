@@ -120,11 +120,14 @@ export async function setupEnv(hasUpdateOrOptions: boolean | SetupEnvOptions = t
   }
 
   if (!options.withManagedModules) {
-    service.saveScriptSlot('user:troy', {
+    service.saveSlot('user:troy', {
       slot: 1,
+      module: 'fake-script',
       label: 'Slot 1',
-      resetScript: '#!/bin/sh\necho reset',
-      fastbootScript: '#!/bin/sh\necho fastboot',
+      config: {
+        resetScript: '#!/bin/sh\necho reset',
+        fastbootScript: '#!/bin/sh\necho fastboot',
+      },
     })
   }
   service.addBoard('user:troy', {
@@ -142,11 +145,14 @@ export async function setupEnv(hasUpdateOrOptions: boolean | SetupEnvOptions = t
 
   for (const b of extraBoards) {
     if (!options.withManagedModules) {
-      service.saveScriptSlot('user:troy', {
+      service.saveSlot('user:troy', {
         slot: b.slot,
+        module: 'fake-script',
         label: `Slot ${b.slot}`,
-        resetScript: '#!/bin/sh\necho reset',
-        fastbootScript: '#!/bin/sh\necho fastboot',
+        config: {
+          resetScript: '#!/bin/sh\necho reset',
+          fastbootScript: '#!/bin/sh\necho fastboot',
+        },
       })
     }
     service.addBoard('user:troy', {

@@ -1,4 +1,4 @@
-/** Custom script slots editor inside ModuleSheet for the custom-slots module. */
+/** Manual slot editor inside ModuleSheet for control modules that do not auto-discover slots. */
 import { useState, type FormEvent } from 'react'
 import type { Slot } from '../../../shared/types.ts'
 import { api } from '../../api.ts'
@@ -7,7 +7,7 @@ import { Button, Field } from '../../components/index.ts'
 
 const BLANK_SLOT = { slot: '', label: '', resetScript: '', fastbootScript: '' }
 
-export function ScriptSlotsSection({ enabled }: { enabled: boolean }) {
+export function ManualSlotsSection({ moduleId, enabled }: { moduleId: string, enabled: boolean }) {
   const { state, busy, run, confirm } = useShell()
   const [form, setForm] = useState(BLANK_SLOT)
   const [editing, setEditing] = useState<number | null>(null)
@@ -15,13 +15,13 @@ export function ScriptSlotsSection({ enabled }: { enabled: boolean }) {
   if (!enabled) {
     return (
       <div className="mod-sheet-section">
-        <div className="mod-sheet-section-title">自定义槽位</div>
-        <p className="field-hint">模块已停用，启用后可管理自定义槽位并恢复对应槽位与板子显示。</p>
+        <div className="mod-sheet-section-title">手动槽位</div>
+        <p className="field-hint">模块已停用，启用后可管理手动槽位并恢复对应槽位与板子显示。</p>
       </div>
     )
   }
 
-  const scripted = state.slots.filter(slot => slot.kind === 'script')
+  const ownedSlots = state.slots.filter(slot => slot.module === moduleId)
   const boardIn = (slotNum: number) => state.boards.find(board => board.slot === slotNum)
   const slotNumber = Number(form.slot)
   const clash = editing === null && form.slot !== '' && state.slots.find(s => s.slot === slotNumber)
@@ -31,8 +31,8 @@ export function ScriptSlotsSection({ enabled }: { enabled: boolean }) {
     setForm({
       slot: String(slot.slot),
       label: slot.label ?? '',
-      resetScript: slot.resetScript ?? '',
-      fastbootScript: slot.fastbootScript ?? '',
+      resetScript: slot.config.resetScript ?? '',
+      fastbootScript: slot.config.fastbootScript ?? '',
     })
   }
 
@@ -44,12 +44,14 @@ export function ScriptSlotsSection({ enabled }: { enabled: boolean }) {
   const handleSubmit = (event: FormEvent) => {
     event.preventDefault()
     if (clash || !form.slot || !form.resetScript.trim()) return
+    const config: Record<string, string> = { resetScript: form.resetScript }
+    if (form.fastbootScript.trim()) config.fastbootScript = form.fastbootScript
     void run(editing === null ? `已添加槽位 ${slotNumber}` : `已保存槽位 ${editing}`, async () => {
-      await api.saveScriptSlot({
+      await api.saveSlot({
         slot: slotNumber,
+        module: moduleId,
         label: form.label,
-        resetScript: form.resetScript,
-        fastbootScript: form.fastbootScript,
+        config,
       })
       resetForm()
     })
@@ -57,14 +59,14 @@ export function ScriptSlotsSection({ enabled }: { enabled: boolean }) {
 
   return (
     <div className="mod-sheet-section">
-      <div className="mod-sheet-section-title">自定义槽位</div>
+      <div className="mod-sheet-section-title">手动槽位</div>
       <p className="field-hint">
-        控制器以外的板子可用脚本复位（如智能插座断电重上电）。脚本可读取 BOARDS_SLOT、BOARDS_ACTION 和 BOARDS_BOARD。
+        手动添加由该控制模块驱动的槽位。脚本可读取 BOARDS_SLOT、BOARDS_ACTION 和 BOARDS_BOARD。
       </p>
 
-      {scripted.length > 0 && (
+      {ownedSlots.length > 0 && (
         <div className="kv-list">
-          {scripted.map(slot => {
+          {ownedSlots.map(slot => {
             const board = boardIn(slot.slot)
             const cap = slot.canFastboot ? '复位、fastboot' : '只能复位'
             return (
@@ -85,12 +87,12 @@ export function ScriptSlotsSection({ enabled }: { enabled: boolean }) {
                     title={board ? '槽位上还有板子' : undefined}
                     onClick={() => confirm({
                       title: `删除槽位 ${slot.slot}`,
-                      body: '删除后该槽位的脚本会一并移除。',
+                      body: '删除后该槽位的配置会一并移除。',
                       action: '删除',
                       danger: true,
                       toastLabel: `已删除槽位 ${slot.slot}`,
                       run: async () => {
-                        await api.removeScriptSlot(slot.slot)
+                        await api.removeSlot(slot.slot)
                         if (editing === slot.slot) resetForm()
                       },
                     })}
@@ -159,7 +161,7 @@ export function ScriptSlotsSection({ enabled }: { enabled: boolean }) {
 
         {clash && (
           <p className="mod-inline-error">
-            槽位 {slotNumber} 已存在{clash.kind === 'ha' ? '（属于 Home Assistant 控制器）' : '，可点击它的「编辑」修改'}。
+            槽位 {slotNumber} 已存在{clash.module !== moduleId ? `（属于模块 ${clash.module}）` : '，可点击它的「编辑」修改'}。
           </p>
         )}
 
