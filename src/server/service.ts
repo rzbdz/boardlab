@@ -18,7 +18,7 @@ import { builtinProviders, type ConsoleConfig, type DownloadConfig, type PowerAn
 import { kernelProviders } from './providers/kernel.ts'
 import { formatToml, type TomlTable } from './toml.ts'
 import { DEFAULT_TIMING, runScan, ScanCancelled, type ScanTiming } from './scan.ts'
-import type { MuxSession } from './serial-mux.ts'
+import type { ConsoleBackend, ConsoleSession } from './console.ts'
 import type { DynamicToolAdapter, McpToolDefinition } from './mcp/types.ts'
 import { listModuleFirmware, resolveModuleFirmware } from './modules/firmware.ts'
 import { ModuleManager } from './modules/manager.ts'
@@ -27,20 +27,6 @@ import { defaultRepoRoot, readBuildInfo, readSourceInfo, reconcileBoardlabUpdate
 
 export class BoardError extends Error {
   constructor(readonly code: 'not-found' | 'invalid' | 'locked' | 'forbidden' | 'conflict' | 'hardware', message: string) { super(message) }
-}
-
-export interface Mux {
-  /** `token` is the lease's gate token, so boardd's own input passes the port's serial-mux gate. */
-  open(alias: string, token?: string | null): Promise<MuxSession>
-  /** Turn the port's input gate on with this token, or off with null; fails on a serial-mux without the gate. */
-  gate(alias: string, gate: { token: string, note: string } | null): Promise<void>
-  /** Whether a daemon for this alias is running with a serial device bound. */
-  online(alias: string): boolean
-  stopAll(): Promise<string[]>
-  /** Run the adapter's daemon under `alias`, replacing whatever held the port or the name. */
-  start(adapter: SerialAdapter, alias: string): Promise<string>
-  /** Stop and forget the daemon under `alias`; nothing happens if there is none. */
-  stop(alias: string): Promise<void>
 }
 
 export interface Hardware {
@@ -53,7 +39,7 @@ export interface Hardware {
 export interface ServiceOptions {
   db: DatabaseSync
   ha: HaClient
-  mux: Mux
+  console?: () => ConsoleBackend | null
   hardware: Hardware
   /** Optional BoardLab self-update driver (real git in production, simulated in preview/tests). */
   updateDriver?: UpdateDriver
@@ -91,6 +77,8 @@ const BOARD_NAME = /^[A-Za-z0-9_.-]{1,64}$/
 const SCRIPT_LIMIT = 64 * 1024
 const ANSI = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07]*(\x07|\x1b\\)|\x1b[@-Z\\-_]/g
 
+const NO_CONSOLE_MODULE_ERROR = '没有启用的控制台模块，请先在「模块」中安装并启用控制台模块'
+
 export const isHuman = (holder: string) => holder.startsWith('user:')
 /** Printable text only: ANSI sequences and control bytes go, so a K3 ROM banner's leading NULs cannot cut stored text short. */
 export const stripAnsi = (text: string) => text.replace(ANSI, '').replace(/\r(?!\n)/g, '').replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '')
@@ -115,7 +103,8 @@ export class BoardService {
   private consoleBinding: Promise<unknown> = Promise.resolve()
   private readonly modulesDir: string | null
   readonly modulesManager: ModuleManager
-  private readonly mux: Mux
+  private readonly resolveConsole: () => ConsoleBackend | null
+  private readonly console: ConsoleBackend
   private readonly updateDriver: UpdateDriver | null
   private moduleAutoSyncActive = false
   private moduleAutoSyncTimer: ReturnType<typeof setInterval> | null = null
@@ -136,49 +125,37 @@ export class BoardService {
       onExternalEvent: event => this.emit(event),
       onConsoleBackendReady: () => { void this.handleConsoleBackendReady() },
     })
-    const hasInstalledConsoleBackend = () => this.modulesManager.list().some(
-      m => Boolean(m.manifest.capabilities?.includes('console-backend')),
-    )
-    this.mux = {
+    const resolveConsole = options.console ?? (() => this.modulesManager.activeConsoleBackend())
+    this.resolveConsole = resolveConsole
+    this.console = {
       open: async (alias, token) => {
-        const backend = this.modulesManager.activeConsoleBackend()
-        if (backend) return backend.open(alias, token)
-        if (hasInstalledConsoleBackend() && !this.modulesManager.activeConsoleModule()) {
-          throw new BoardError('invalid', '控制台模块已禁用，请先在「模块」中启用')
-        }
-        return options.mux.open(alias, token)
+        const backend = resolveConsole()
+        if (!backend) throw new BoardError('invalid', NO_CONSOLE_MODULE_ERROR)
+        return backend.open(alias, token)
       },
       gate: async (alias, gate) => {
-        const backend = this.modulesManager.activeConsoleBackend()
-        if (backend) return backend.gate(alias, gate)
-        if (hasInstalledConsoleBackend() && !this.modulesManager.activeConsoleModule()) return
-        return options.mux.gate(alias, gate)
+        const backend = resolveConsole()
+        if (!backend) return
+        return backend.gate(alias, gate)
       },
       online: (alias) => {
-        const backend = this.modulesManager.activeConsoleBackend()
-        if (backend) return backend.online(alias)
-        if (hasInstalledConsoleBackend() && !this.modulesManager.activeConsoleModule()) return false
-        return options.mux.online(alias)
+        const backend = resolveConsole()
+        return backend ? backend.online(alias) : false
       },
       start: async (adapter, alias) => {
-        const backend = this.modulesManager.activeConsoleBackend()
-        if (backend) return backend.startAlias(adapter, alias)
-        if (hasInstalledConsoleBackend() && !this.modulesManager.activeConsoleModule()) {
-          throw new BoardError('invalid', '控制台模块已禁用，请先在「模块」中启用')
-        }
-        return options.mux.start(adapter, alias)
+        const backend = resolveConsole()
+        if (!backend) throw new BoardError('invalid', NO_CONSOLE_MODULE_ERROR)
+        return backend.start(adapter, alias)
       },
       stop: async (alias) => {
-        const backend = this.modulesManager.activeConsoleBackend()
-        if (backend) return backend.stopAlias(alias)
-        if (hasInstalledConsoleBackend() && !this.modulesManager.activeConsoleModule()) return
-        return options.mux.stop(alias)
+        const backend = resolveConsole()
+        if (!backend) return
+        return backend.stop(alias)
       },
       stopAll: async () => {
-        const backend = this.modulesManager.activeConsoleBackend()
-        if (backend) return backend.stopAllAliases()
-        if (hasInstalledConsoleBackend() && !this.modulesManager.activeConsoleModule()) return []
-        return options.mux.stopAll()
+        const backend = resolveConsole()
+        if (!backend) return []
+        return backend.stopAll()
       },
     }
     for (const provider of builtinProviders({
@@ -186,7 +163,7 @@ export class BoardService {
       scripts: options.hardware.scripts,
       fastboot: options.hardware.fastboot,
       usb: () => options.hardware.usb(),
-      mux: this.mux,
+      console: this.console,
       sleep: this.sleep,
       fastbootSettleMs: () => (options.bootTiming ?? BOOT_TIMING).fastbootSettleMs,
     })) registry.addProvider(provider)
@@ -249,7 +226,7 @@ export class BoardService {
       }
     }
     const chips = this.db.prepare('SELECT * FROM chips ORDER BY board, die').all().map(toChip)
-      .map(chip => ({ ...chip, online: !!chip.alias && this.mux.online(chip.alias), gateError: chip.alias ? this.gateErrors.get(chip.alias) ?? null : null }))
+      .map(chip => ({ ...chip, online: !!chip.alias && this.console.online(chip.alias), gateError: chip.alias ? this.gateErrors.get(chip.alias) ?? null : null }))
     const leases = new Map(this.db.prepare(`SELECT * FROM leases WHERE status='held'`).all().map(row => [String(row.board), toLease(row)]))
     const waiters = this.db.prepare('SELECT * FROM lease_waiters ORDER BY queued_at').all().map(toWaiter)
     const localBoards: Board[] = this.db.prepare('SELECT * FROM boards ORDER BY slot IS NULL, slot, name').all()
@@ -593,7 +570,7 @@ export class BoardService {
     for (const chip of board.chips) {
       if (!chip.alias || !chip.online) continue
       try {
-        await this.mux.gate(chip.alias, gate)
+        await this.console.gate(chip.alias, gate)
         if (this.gateErrors.delete(chip.alias)) changed = true
       } catch (error) {
         const message = (error as Error).message
@@ -1003,23 +980,18 @@ export class BoardService {
     const chip = die ? chips.find(item => item.die === die) : chips[0]
     if (!chip) throw new BoardError('not-found', die ? `${board} 没有 ${die}` : `${board} 没有登记串口`)
     if (!chip.alias) throw new BoardError('invalid', `${board}.${chip.die} 没有登记串口`)
+    if (!this.resolveConsole()) throw new BoardError('invalid', NO_CONSOLE_MODULE_ERROR)
     if (!chip.online) throw new BoardError('invalid', `${board}.${chip.die} 的串口 ${chip.alias} 没有绑定设备，无法使用`)
     return chip
   }
 
   /** Read-only console stream. Returns the session's history; the caller closes the session when done. */
-  async openConsole(board: string, die?: string): Promise<MuxSession> {
+  async openConsole(board: string, die?: string): Promise<ConsoleSession> {
     const ext = this.externalOf(board)
     if (ext) return this.runExternal(() => ext.bridge.openConsole(board, die))
-    const hasConsoleBackend = this.modulesManager.list().some(
-      m => Boolean(m.manifest.capabilities?.includes('console-backend')),
-    )
-    if (hasConsoleBackend && !this.modulesManager.activeConsoleModule()) {
-      throw new BoardError('invalid', '控制台模块已禁用，请先在「模块」中启用')
-    }
     const chip = this.chip(board, die)
     const config: ConsoleConfig = { kind: 'local', alias: chip.alias!, gateToken: null }
-    return this.invoke<MuxSession>(board, 'lab.console@1', 'open', config, { holder: 'boardd' }, { history: true })
+    return this.invoke<ConsoleSession>(board, 'lab.console@1', 'open', config, { holder: 'boardd' }, { history: true })
   }
 
   async log(board: string, die?: string, lines = 200): Promise<string[]> {
@@ -1047,7 +1019,7 @@ export class BoardService {
       try { pattern = new RegExp(input.wait) } catch { throw new BoardError('invalid', `等待模式不是合法正则：${input.wait}`) }
     }
     const config: ConsoleConfig = { kind: 'local', alias: chip.alias!, gateToken: this.heldLease(board)?.gateToken ?? null }
-    const session = await this.invoke<MuxSession>(board, 'lab.console@1', 'open', config, caller, { history: false })
+    const session = await this.invoke<ConsoleSession>(board, 'lab.console@1', 'open', config, caller, { history: false })
     let output = ''
     try {
       const matched = await new Promise<boolean>(resolve => {
@@ -2148,10 +2120,10 @@ export class BoardService {
     try {
       rows = await runScan({
         serialAdapters: () => hw.serialAdapters(),
-        stopMux: () => this.mux.stopAll(),
-        listen: async adapter => { const alias = await this.mux.start(adapter, `port-${adapterPortName(adapter, hw.serialAdapters())}`); listeners.add(alias); return alias },
+        stopMux: () => this.console.stopAll(),
+        listen: async adapter => { const alias = await this.console.start(adapter, `port-${adapterPortName(adapter, hw.serialAdapters())}`); listeners.add(alias); return alias },
         watch: async (alias, onData) => {
-          const session = await this.mux.open(alias)
+          const session = await this.console.open(alias)
           session.onOutput(data => onData(data.toString('utf8')))
           return () => session.close()
         },
@@ -2174,7 +2146,7 @@ export class BoardService {
       const claimed = new Set(this.boards().flatMap(board => board.chips.map(chip => chip.alias)))
       for (const alias of listeners) {
         if (claimed.has(alias)) continue
-        try { await this.mux.stop(alias) } catch (error) { report.step(null, 'console', `没能停掉临时监听 ${alias}：${(error as Error).message}`) }
+        try { await this.console.stop(alias) } catch (error) { report.step(null, 'console', `没能停掉临时监听 ${alias}：${(error as Error).message}`) }
       }
       this.db.prepare('UPDATE scans SET status=?, finished_at=?, message=?, result=? WHERE id=?').run(status, this.iso(), message, JSON.stringify(rows), id)
       for (const { target, token, own } of tokens) {
@@ -2188,7 +2160,7 @@ export class BoardService {
   }
 
   private async handleConsoleBackendReady(): Promise<void> {
-    if (!this.mux || this.scanAbort) return
+    if (!this.resolveConsole() || this.scanAbort) return
     try {
       await this.restoreConsoles()
     } catch {}
@@ -2229,7 +2201,7 @@ export class BoardService {
       if (chip.alias !== alias) this.db.prepare('UPDATE chips SET alias=? WHERE board=? AND die=?').run(alias, name, chip.die)
       const adapter = adapters.find(item => item.link === chip.serialPath)
       if (!adapter) continue
-      try { await this.mux.start(adapter, alias) }
+      try { await this.console.start(adapter, alias) }
       catch (error) {
         const message = `${name}.${chip.die} 的串口 ${alias} 没能启动：${(error as Error).message}`
         failures.push(message)
@@ -2238,7 +2210,7 @@ export class BoardService {
     }
     for (const chip of board.chips) {
       if (!chip.alias || wanted.has(chip.alias)) continue
-      try { await this.mux.stop(chip.alias) } catch {}
+      try { await this.console.stop(chip.alias) } catch {}
     }
     await this.syncGates(name)
     return failures

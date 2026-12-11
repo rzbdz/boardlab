@@ -12,7 +12,7 @@ import { BoardsClient } from '../src/shared/client.ts'
 import { openDatabase } from '../src/server/db.ts'
 import { serve } from '../src/server/http.ts'
 import { BoardService } from '../src/server/service.ts'
-import type { MuxSession } from '../src/server/serial-mux.ts'
+import type { ConsoleBackend, ConsoleSession } from '../src/server/console.ts'
 import { HUB_DIR, hubModule } from './helpers/hub.ts'
 
 const REMOTE_PEER_MODULE_DIR = hubModule('remote/peer')
@@ -62,8 +62,8 @@ function createFakeMux() {
       histories.set(alias, hist)
       for (const fn of outputs.get(alias) ?? []) fn(Buffer.from(text, 'utf8'))
     },
-    mux: {
-      async open(alias: string, token?: string | null): Promise<MuxSession> {
+    console: {
+      async open(alias: string, token?: string | null): Promise<ConsoleSession> {
         let listeners = outputs.get(alias)
         if (!listeners) { listeners = new Set(); outputs.set(alias, listeners) }
         const closeListeners = new Set<(reason: string) => void>()
@@ -96,7 +96,7 @@ function createFakeMux() {
       stopAll: async () => [],
       start: async (_adapter: any, alias: string) => alias,
       stop: async () => {},
-    },
+    } satisfies ConsoleBackend,
   }
 }
 
@@ -144,7 +144,7 @@ async function startNode(name: string, options: {
       call: async () => {},
       discover: async () => ({ devices: [], slots: [], unassigned: [] }),
     },
-    mux: fakeMux.mux,
+    console: () => fakeMux.console,
     hardware: {
       usb: () => usbDevices,
       serialAdapters: () => [],

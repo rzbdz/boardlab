@@ -282,14 +282,6 @@ rl.on('line', (line) => {
         call: async () => { resetCount++ },
         discover: async () => ({ devices: [], slots: [], unassigned: [] }),
       },
-      mux: {
-        open: async () => { throw new Error('unused') },
-        gate: async () => {},
-        online: () => false,
-        stopAll: async () => [],
-        start: async (_a, alias) => alias,
-        stop: async () => {},
-      },
       hardware: {
         usb: () => [],
         serialAdapters: () => [],
@@ -362,14 +354,6 @@ rl.on('line', (line) => {
         verify: async () => 'ok',
         call: async () => {},
         discover: async () => ({ devices: [], slots: [], unassigned: [] }),
-      },
-      mux: {
-        open: async () => { throw new Error('unused') },
-        gate: async () => {},
-        online: () => false,
-        stopAll: async () => [],
-        start: async (_a, alias) => alias,
-        stop: async () => {},
       },
       hardware: {
         usb: () => [],
@@ -477,14 +461,6 @@ rl.on('line', (line) => {
         call: async () => {},
         discover: async () => ({ devices: [], slots: [], unassigned: [] }),
       },
-      mux: {
-        open: async () => { throw new Error('unused') },
-        gate: async () => {},
-        online: () => false,
-        stopAll: async () => [],
-        start: async (_a, alias) => alias,
-        stop: async () => {},
-      },
       hardware: {
         usb: () => [],
         serialAdapters: () => [],
@@ -550,7 +526,6 @@ rl.on('line', (line) => {
       modulesDir: null,
       managedModulesDir: managedDir,
       ha: { verify: async () => 'ok', call: async () => {}, discover: async () => ({ devices: [], slots: [], unassigned: [] }) },
-      mux: { open: async () => { throw new Error('unused') }, gate: async () => {}, online: () => false, stopAll: async () => [], start: async (_a, a) => a, stop: async () => {} },
       hardware: { usb: () => [], serialAdapters: () => [], fastboot: { run: async () => '' }, scripts: { run: async () => ({ code: 0, output: '', timedOut: false }) } },
     })
     const server = await serve(svc, { port: 0, socketPath: sock, uiDir: null })
@@ -835,7 +810,6 @@ createInterface({ input: process.stdin }).on('line', (l) => {
       modulesDir: modulesRoot,
       managedModulesDir: managedDir,
       ha: { verify: async () => 'ok', call: async () => {}, discover: async () => ({ devices: [], slots: [], unassigned: [] }) },
-      mux: { open: async () => { throw new Error('unused') }, gate: async () => {}, online: () => false, stopAll: async () => [], start: async (_a, a) => a, stop: async () => {} },
       hardware: {
         usb: () => [{ path: '1-1', usbId: '361c:1001', serial: null, product: null }],
         serialAdapters: () => [],
@@ -940,7 +914,6 @@ createInterface({ input: process.stdin }).on('line', (l) => {
       modulesDir: null,
       managedModulesDir: managedDir,
       ha: { verify: async () => 'ok', call: async () => {}, discover: async () => ({ devices: [], slots: [], unassigned: [] }) },
-      mux: { open: async () => { throw new Error('unused') }, gate: async () => {}, online: () => false, stopAll: async () => [], start: async (_a, alias) => alias, stop: async () => {} },
       hardware: { usb: () => [], serialAdapters: () => [], fastboot: { run: async () => '' }, scripts: { run: async () => ({ code: 0, output: '', timedOut: false }) } },
     })
 
@@ -1029,7 +1002,7 @@ createInterface({ input: process.stdin }).on('line', (l) => {
     const { BoardService } = await import('../src/server/service.ts')
     const { serve } = await import('../src/server/http.ts')
     const { createServer: createNetServer } = await import('node:net')
-    const { encodeMessage, FrameDecoder } = await import('../src/server/serial-mux.ts')
+    const { encodeMessage, FrameDecoder } = await import('./fakes/mux-framing.ts')
 
     const root = mkdtempSync(join(tmpdir(), 'boardlab-console-mod-'))
     const db = openDatabase(join(root, 'console.sqlite'))
@@ -1099,14 +1072,6 @@ createInterface({ input: process.stdin }).on('line', l => {
       managedModulesDir: managedDir,
       stateDir: root,
       ha: { verify: async () => 'ok', call: async () => {}, discover: async () => ({ devices: [], slots: [], unassigned: [] }) },
-      mux: {
-        open: async () => { throw new Error('builtin mux should not be used when console-backend is active') },
-        gate: async () => {},
-        online: () => false,
-        stopAll: async () => [],
-        start: async (_a, a) => a,
-        stop: async () => {},
-      },
       hardware: { usb: () => [], serialAdapters: () => [], fastboot: { run: async () => '' }, scripts: { run: async () => ({ code: 0, output: '', timedOut: false }) } },
     })
 
@@ -1280,7 +1245,7 @@ createInterface({ input: process.stdin }).on('line', l => {
       expect(svc.module('console-nyterm').enabled).toBe(true)
       expect(svc.modulesManager.activeConsoleModule()).toBeNull()
       expect(svc.boards().find(b => b.name === alias)?.chips[0]?.online).toBe(false)
-      await expect(svc.openConsole(alias)).rejects.toThrow(/控制台模块已禁用/)
+      await expect(svc.openConsole(alias)).rejects.toThrow(/没有启用的控制台模块/)
 
       // 5. Explicit exclusiveGroup enforces mutual exclusion across arbitrary modules
       const groupADir = join(root, 'grp-a')
@@ -1444,14 +1409,6 @@ createInterface({ input: process.stdin }).on('line', line => {
       managedModulesDir: managedDir,
       stateDir: root,
       ha: { verify: async () => 'ok', call: async () => {}, discover: async () => ({ devices: [], slots: [], unassigned: [] }) },
-      mux: {
-        open: async () => { throw new Error('builtin mux unused') },
-        gate: async () => {},
-        online: () => false,
-        stopAll: async () => [],
-        start: async (_a, a) => a,
-        stop: async () => {},
-      },
       hardware: {
         usb: () => [],
         serialAdapters: () => [{ link: '/dev/serial/by-path/hot-port-0', device: '/dev/ttyUSB0', usbPath: '1-1', usbInterface: '1-1:1.0' }],

@@ -1,4 +1,4 @@
-/** `boards serve`: wire the real Home Assistant, serial-mux and USB adapters into the service. */
+/** `boards serve`: wire the real Home Assistant and USB adapters into the service. */
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { DEFAULT_PORT, socketPathFor } from '../shared/client.ts'
@@ -6,17 +6,14 @@ import { openDatabase } from './db.ts'
 import { homeAssistant } from './ha.ts'
 import { fastbootTool, listSerialAdapters, listUsb, scriptRunner } from './hardware.ts'
 import { serve } from './http.ts'
-import { SerialMux, startAlias, stopAlias, stopAll } from './serial-mux.ts'
 import { BoardService } from './service.ts'
 import { createGitUpdateDriver } from './updates.ts'
 
 export async function startBoardd(options: { stateDir: string, port?: number, hosts?: string[], uiDir?: string | null, modulesDir?: string | null }) {
   const db = openDatabase(join(options.stateDir, 'boards.sqlite'))
-  const mux = new SerialMux()
   const socketPath = socketPathFor(options.stateDir)
   const service = new BoardService({
     db, ha: homeAssistant,
-    mux: { open: (alias, token) => mux.open(alias, { token }), gate: (alias, gate) => mux.gate(alias, gate), online: alias => mux.daemons().some(daemon => daemon.alias === alias && !!daemon.device), stopAll: () => stopAll(mux), start: (adapter, alias) => startAlias(mux, adapter, alias), stop: alias => stopAlias(mux, alias) },
     hardware: { usb: () => listUsb(), serialAdapters: () => listSerialAdapters(), fastboot: fastbootTool, scripts: scriptRunner },
     modulesDir: options.modulesDir === undefined ? (process.env.BOARDS_MODULES_DIR || null) : options.modulesDir,
     managedModulesDir: join(options.stateDir, 'modules'),

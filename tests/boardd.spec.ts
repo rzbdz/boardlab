@@ -11,7 +11,6 @@ import { openDatabase } from '../src/server/db.ts'
 import { groupEntities, homeAssistant, type HaClient } from '../src/server/ha.ts'
 import { adapterPortName, diffUsb, listSerialAdapters, type SerialAdapter, type UsbDevice } from '../src/server/hardware.ts'
 import { serve } from '../src/server/http.ts'
-import { encodeMessage, FrameDecoder, SerialMux, startAlias } from '../src/server/serial-mux.ts'
 import { BoardService, type ServiceOptions } from '../src/server/service.ts'
 import { Bench } from './fakes/bench.ts'
 
@@ -440,24 +439,26 @@ describe('script slots', () => {
     const bench = new Bench([{ slot: 4, serial: ['/dev/serial/by-path/a', '/dev/serial/by-path/b'], usb: [] }])
     const db = openDatabase(join(dir, 'boards.sqlite'))
     const base = bench.options(db)
+    const baseConsole = base.console!()!
     const inFlight = new Map<string, number>()
     const maxInFlight = new Map<string, number>()
+    const wrappedConsole = {
+      ...baseConsole,
+      start: async (adapter: SerialAdapter, alias: string) => {
+        const current = (inFlight.get(alias) ?? 0) + 1
+        inFlight.set(alias, current)
+        maxInFlight.set(alias, Math.max(maxInFlight.get(alias) ?? 0, current))
+        try {
+          await new Promise(resolve => setTimeout(resolve, 15))
+          return await baseConsole.start(adapter, alias)
+        } finally {
+          inFlight.set(alias, (inFlight.get(alias) ?? 1) - 1)
+        }
+      },
+    }
     const svc = new BoardService({
       ...base,
-      mux: {
-        ...base.mux,
-        start: async (adapter, alias) => {
-          const current = (inFlight.get(alias) ?? 0) + 1
-          inFlight.set(alias, current)
-          maxInFlight.set(alias, Math.max(maxInFlight.get(alias) ?? 0, current))
-          try {
-            await new Promise(resolve => setTimeout(resolve, 15))
-            return await base.mux.start(adapter, alias)
-          } finally {
-            inFlight.set(alias, (inFlight.get(alias) ?? 1) - 1)
-          }
-        },
-      },
+      console: () => wrappedConsole,
     })
     svc.saveScriptSlot('user:troy', { slot: 4, resetScript: 'echo off-on' })
     svc.addBoard('user:troy', {
@@ -928,90 +929,22 @@ describe('scan', () => {
   })
 })
 
-describe('serial-mux protocol', () => {
-  let server: Server
-  afterEach(() => new Promise<void>(resolve => server ? server.close(() => resolve()) : resolve()))
-
-  it('handshakes, replays history, streams output and sends base64 input', async () => {
-    const home = join(dir, 'mux')
-    const { mkdirSync } = await import('node:fs')
-    mkdirSync(join(home, 'sock'), { recursive: true })
-    const received: unknown[] = []
-    server = createServer(socket => {
-      const decoder = new FrameDecoder()
-      socket.on('data', chunk => {
-        for (const message of decoder.push(chunk)) {
-          received.push(message)
-          if (message.type === 'hello') {
-            const ack = encodeMessage({ type: 'hello_ack', alias: 'com260', device: '/dev/ttyUSB1', baud: 115200, transport: 'serial', terminal_owner: false })
-            const history = encodeMessage({ type: 'history', lines: ['[2026-10-28 10:00:00] login:'] })
-            // Split frames across writes to exercise the decoder.
-            const both = Buffer.concat([ack, history])
-            socket.write(both.subarray(0, 7)); socket.write(both.subarray(7))
-          }
-          if (message.type === 'input') socket.write(encodeMessage({ type: 'output', data: Buffer.from('echo:' + Buffer.from(String(message.data), 'base64')).toString('base64') }))
-        }
-      })
+describe('console without backend module', () => {
+  it('marks consoles offline and fails opening or binding when no console backend is active', async () => {
+    const bench = new Bench([{ slot: 1, serial: ['/dev/serial/by-id/com260-uart'], usb: [] }])
+    const db = openDatabase(join(dir, 'no-console.sqlite'))
+    const svc = track(new BoardService({ ...bench.options(db), console: () => null }))
+    svc.addBoard('user:troy', {
+      name: 'com260',
+      slot: 1,
+      chips: [{ die: 'die0', serialPath: '/dev/serial/by-id/com260-uart', alias: 'com260' }],
     })
-    await new Promise<void>(resolve => server.listen(join(home, 'sock', 'com260.sock'), resolve))
-    const session = await new SerialMux(home).open('com260')
-    expect(session.hello).toEqual({ alias: 'com260', device: '/dev/ttyUSB1', baud: 115200, transport: 'serial' })
-    expect(session.history).toEqual(['[2026-10-28 10:00:00] login:'])
-    const output = new Promise<string>(resolve => session.onOutput(data => resolve(data.toString())))
-    session.send('ls\n')
-    expect(await output).toBe('echo:ls\n')
-    expect(received[0]).toEqual({ type: 'hello', interactive: false })
-    session.close()
-  })
-})
 
-describe('serial-mux input gate', () => {
-  let server: Server
-  afterEach(() => new Promise<void>(resolve => server ? server.close(() => resolve()) : resolve()))
-
-  /** A daemon that answers the handshake, offering the gate or not, and records what it was sent. */
-  async function daemon(capabilities: string[] | undefined) {
-    const home = join(dir, 'mux')
-    const { mkdirSync } = await import('node:fs')
-    mkdirSync(join(home, 'sock'), { recursive: true })
-    const received: Array<Record<string, unknown>> = []
-    server = createServer(socket => {
-      const decoder = new FrameDecoder()
-      socket.on('data', chunk => {
-        for (const message of decoder.push(chunk)) {
-          received.push(message)
-          if (message.type === 'hello') {
-            socket.write(encodeMessage({ type: 'hello_ack', alias: 'com260', device: '/dev/ttyUSB1', baud: 115200, transport: 'serial', ...(capabilities ? { capabilities } : {}) }))
-            socket.write(encodeMessage({ type: 'history', lines: [] }))
-          }
-          if (message.type === 'gate_set') socket.write(encodeMessage({ type: 'gate_ack', enabled: true, note: message.note }))
-          if (message.type === 'gate_clear') socket.write(encodeMessage({ type: 'gate_ack', enabled: false, note: null }))
-        }
-      })
-    })
-    await new Promise<void>(resolve => server.listen(join(home, 'sock', 'com260.sock'), resolve))
-    return { mux: new SerialMux(home), received }
-  }
-
-  it('sets and clears the gate, and presents the token when opening a session', async () => {
-    const { mux, received } = await daemon(['input-gate'])
-    await mux.gate('com260', { token: 't0k', note: 'user:troy 正在使用 com260（调试）' })
-    await mux.gate('com260', null)
-    const session = await mux.open('com260', { token: 't0k' })
-    session.close()
-    expect(received.filter(message => message.type !== 'hello')).toEqual([
-      { type: 'gate_set', token: 't0k', note: 'user:troy 正在使用 com260（调试）' },
-      { type: 'gate_clear' },
-    ])
-    expect(received.filter(message => message.type === 'hello').at(-1)).toEqual({ type: 'hello', interactive: false, token: 't0k' })
-  })
-
-  it('refuses to gate through an older serial-mux, which would leave input open', async () => {
-    const { mux, received } = await daemon(undefined)
-    await expect(mux.gate('com260', { token: 't0k', note: 'x' })).rejects.toThrow(/版本太旧，不支持输入闸门/)
-    // Turning the gate off needs nothing from a daemon that has none.
-    await mux.gate('com260', null)
-    expect(received.map(message => message.type)).toEqual(['hello', 'hello'])
+    expect(svc.board('com260').chips[0]!.online).toBe(false)
+    await expect(svc.openConsole('com260')).rejects.toThrow('没有启用的控制台模块，请先在「模块」中安装并启用控制台模块')
+    const failures = await svc.restoreConsoles()
+    expect(failures).toHaveLength(1)
+    expect(failures[0]).toContain('没有启用的控制台模块，请先在「模块」中安装并启用控制台模块')
   })
 })
 
@@ -1134,64 +1067,6 @@ describe('multi-port serial adapters', () => {
     expect(adapters.map(adapter => adapter.link)).toEqual(ports.map(([, usb, iface]) => join(dev, 'serial/by-path', byPath(usb, iface))))
     // Only the adapter whose ports share one USB port needs the interface in its name.
     expect(adapters.map(adapter => adapterPortName(adapter, adapters))).toEqual(['1-2.1', '1-2.3-1.0', '1-2.3-1.1', '1-2.3-1.2', '1-2.3-1.3'])
-  })
-
-  it('starts a daemon for each port, not one for the whole adapter', async () => {
-    const home = join(dir, 'mux')
-    mkdirSync(join(home, 'run'), { recursive: true })
-    mkdirSync(join(home, 'sock'), { recursive: true })
-    const mux = new SerialMux(home)
-    const calls: string[][] = []
-    const run = async (args: string[]) => {
-      calls.push(args)
-      if (args[0] === 'stop') { rmSync(mux.socketPath(args[1]!), { force: true }); rmSync(join(home, 'run', `${args[1]}.json`), { force: true }) }
-      if (args[0] !== 'start') return
-      const alias = args[2]!, link = args[5]!
-      const iface = link.match(/usb-0:([\d.]+:\d+\.\d+)-port0$/)![1]
-      writeFileSync(mux.socketPath(alias), '')
-      writeFileSync(join(home, 'run', `${alias}.json`), JSON.stringify({ alias, device: link, baud: 115200, pid: 1, socket: mux.socketPath(alias), usb_port: `pci0000:00/0000:00:14.0/usb/usb-1/usb-${iface.split(':')[0]}/usb-${iface}` }))
-    }
-    const adapter = (iface: string): SerialAdapter => ({ link: `/dev/serial/by-path/${byPath('1-2.3', iface)}`, device: `/dev/ttyUSB${5 + Number(iface.split('.')[1])}`, usbPath: '1-2.3', usbInterface: `1-2.3:${iface}` })
-    for (const iface of ['1.0', '1.1', '1.2', '1.3']) await startAlias(mux, adapter(iface), `port-1-2.3-${iface}`, 115200, run)
-    // Each port got its own daemon, and none stopped another port's daemon of the same adapter.
-    expect(calls.map(args => args.slice(0, 3))).toEqual(['1.0', '1.1', '1.2', '1.3'].map(iface => ['start', '--alias', `port-1-2.3-${iface}`]))
-    expect(mux.daemons().map(daemon => daemon.alias).sort()).toEqual(['port-1-2.3-1.0', 'port-1-2.3-1.1', 'port-1-2.3-1.2', 'port-1-2.3-1.3'])
-    // A port already under the name it asks for is left running; a new name for a held port replaces the old one.
-    calls.length = 0
-    await startAlias(mux, adapter('1.2'), 'port-1-2.3-1.2', 115200, run)
-    expect(calls).toEqual([])
-    await startAlias(mux, adapter('1.2'), 'gemini-die0', 115200, run)
-    expect(calls.map(args => args.slice(0, 3))).toEqual([['stop', 'port-1-2.3-1.2'], ['start', '--alias', 'gemini-die0']])
-  })
-
-  it('starts a daemon again after a reboot left its record and socket behind', async () => {
-    const home = join(dir, 'mux')
-    mkdirSync(join(home, 'run'), { recursive: true })
-    mkdirSync(join(home, 'sock'), { recursive: true })
-    const mux = new SerialMux(home, () => 'boot-now')
-    const usb: Record<string, string> = { pico: '1-2.1', com260: '1-2.2', evb: '1-2.4' }
-    const linkOf = (alias: string) => `/dev/serial/by-path/${byPath(usb[alias]!, '1.0')}`
-    const record = (alias: string, pid: number, bootId: string | undefined) => {
-      const port = usb[alias]!.slice(2)
-      writeFileSync(mux.socketPath(alias), '')
-      writeFileSync(join(home, 'run', `${alias}.json`), JSON.stringify({ alias, device: linkOf(alias), baud: 115200, pid, socket: mux.socketPath(alias), usb_port: `pci0000:00/0000:00:14.0/usb/usb-1/usb-1.${port}/usb-1.${port}:1.0`, ...(bootId ? { boot_id: bootId } : {}) }))
-    }
-    // From the last boot, even with a pid that happens to be alive now; from this boot but its process is gone; one running now.
-    record('pico', process.pid, 'boot-before')
-    record('com260', 2 ** 22 + 7, 'boot-now')
-    record('evb', process.pid, 'boot-now')
-    expect(mux.daemons().map(daemon => daemon.alias)).toEqual(['evb'])
-    expect(mux.records().map(daemon => daemon.alias).sort()).toEqual(['com260', 'evb', 'pico'])
-    const calls: string[][] = []
-    const run = async (args: string[]) => {
-      calls.push(args)
-      if (args[0] === 'stop') { rmSync(mux.socketPath(args[1]!), { force: true }); rmSync(join(home, 'run', `${args[1]}.json`), { force: true }) }
-      if (args[0] === 'start') record(args[2]!, process.pid, 'boot-now')
-    }
-    rmSync(join(home, 'run', 'evb.json')); rmSync(mux.socketPath('evb'))
-    await startAlias(mux, { link: linkOf('pico'), device: '/dev/ttyUSB1', usbPath: '1-2.1', usbInterface: null }, 'pico', 115200, run)
-    expect(calls.map(args => args.slice(0, 3))).toEqual([['stop', 'pico'], ['start', '--alias', 'pico']])
-    expect(mux.daemons().map(daemon => daemon.alias)).toEqual(['pico'])
   })
 })
 

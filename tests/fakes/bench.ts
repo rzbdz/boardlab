@@ -6,7 +6,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import { openDatabase } from '../../src/server/db.ts'
 import type { HaClient } from '../../src/server/ha.ts'
 import type { SerialAdapter, UsbDevice } from '../../src/server/hardware.ts'
-import type { MuxSession } from '../../src/server/serial-mux.ts'
+import type { ConsoleBackend, ConsoleSession } from '../../src/server/console.ts'
 import type { ServiceOptions } from '../../src/server/service.ts'
 
 export interface BenchSlotWiring {
@@ -81,61 +81,66 @@ export class Bench {
     discover: async () => ({ devices: [], slots: [], unassigned: [] }),
   }
 
+  consoleBackend(): ConsoleBackend {
+    return {
+      open: async (alias, token) => {
+        const listeners = new Set<(data: Buffer) => void>()
+        this.listeners.set(alias, this.listeners.get(alias) ?? new Set())
+        const all = this.listeners.get(alias)!
+        const session: ConsoleSession = {
+          hello: { alias, device: null, baud: 115200, transport: 'serial' },
+          history: this.config.consoleHistory ? this.config.consoleHistory(alias) : ['[t] old line'],
+          send: data => {
+            // A gated daemon drops input that does not carry its token.
+            const gate = this.gates.get(alias)
+            if (gate && gate.token !== token) return
+            this.sent.push({ alias, data: String(data) })
+            const str = String(data)
+            let echoed: string
+            if (str === '\x7f' || str === '\b') echoed = '\b \b'
+            else if (str === '\x03') echoed = '^C\r\nroot@board:~# '
+            else if (str.includes('\r') || str.includes('\n')) echoed = `${str.replace(/\r(?!\n)/g, '\r\n')}root@board:~# `
+            else echoed = str
+            setTimeout(() => all.forEach(fn => fn(Buffer.from(echoed))), 5)
+          },
+          onOutput: fn => { listeners.add(fn); all.add(fn); return () => all.delete(fn) },
+          onClose: () => {},
+          close: () => listeners.forEach(fn => all.delete(fn)),
+        }
+        return session
+      },
+      online: alias => !this.offline.has(alias),
+      stopAll: async () => { const names = [...this.names.values()]; this.stopped.push(...names); this.names.clear(); this.gates.clear(); return names },
+      start: async (adapter, alias) => {
+        // A fresh daemon starts ungated.
+        this.gates.delete(alias)
+        for (const [link, name] of this.names) if (name === alias) this.names.delete(link)
+        this.names.set(adapter.link, alias)
+        this.started.push([adapter.link, alias])
+        return alias
+      },
+      gate: async (alias, gate) => {
+        if (this.oldMux.has(alias)) {
+          if (gate) throw new Error(`serial-mux ${alias} 版本太旧，不支持输入闸门；升级 serial-mux 后重启这个守护进程`)
+          return
+        }
+        if (gate) this.gates.set(alias, gate); else this.gates.delete(alias)
+      },
+      stop: async alias => {
+        for (const [link, name] of this.names) if (name === alias) { this.names.delete(link); this.stopped.push(alias) }
+      },
+    }
+  }
+
   options(
     db: DatabaseSync = openDatabase(join(mkdtempSync(join(tmpdir(), 'boards-')), 'b.sqlite')),
     overrides: { modulesDir?: string | null } = {},
   ): ServiceOptions {
+    const backend = this.consoleBackend()
     return {
       db,
       ha: this.ha,
-      mux: {
-        open: async (alias, token) => {
-          const listeners = new Set<(data: Buffer) => void>()
-          this.listeners.set(alias, this.listeners.get(alias) ?? new Set())
-          const all = this.listeners.get(alias)!
-          const session: MuxSession = {
-            hello: { alias, device: null, baud: 115200, transport: 'serial' },
-            history: this.config.consoleHistory ? this.config.consoleHistory(alias) : ['[t] old line'],
-            send: data => {
-              // A gated daemon drops input that does not carry its token.
-              const gate = this.gates.get(alias)
-              if (gate && gate.token !== token) return
-              this.sent.push({ alias, data: String(data) })
-              const str = String(data)
-              let echoed: string
-              if (str === '\x7f' || str === '\b') echoed = '\b \b'
-              else if (str === '\x03') echoed = '^C\r\nroot@board:~# '
-              else if (str.includes('\r') || str.includes('\n')) echoed = `${str.replace(/\r(?!\n)/g, '\r\n')}root@board:~# `
-              else echoed = str
-              setTimeout(() => all.forEach(fn => fn(Buffer.from(echoed))), 5)
-            },
-            onOutput: fn => { listeners.add(fn); all.add(fn); return () => all.delete(fn) },
-            onClose: () => {},
-            close: () => listeners.forEach(fn => all.delete(fn)),
-          }
-          return session
-        },
-        online: alias => !this.offline.has(alias),
-        stopAll: async () => { const names = [...this.names.values()]; this.stopped.push(...names); this.names.clear(); this.gates.clear(); return names },
-        start: async (adapter, alias) => {
-          // A fresh daemon starts ungated.
-          this.gates.delete(alias)
-          for (const [link, name] of this.names) if (name === alias) this.names.delete(link)
-          this.names.set(adapter.link, alias)
-          this.started.push([adapter.link, alias])
-          return alias
-        },
-        gate: async (alias, gate) => {
-          if (this.oldMux.has(alias)) {
-            if (gate) throw new Error(`serial-mux ${alias} 版本太旧，不支持输入闸门；升级 serial-mux 后重启这个守护进程`)
-            return
-          }
-          if (gate) this.gates.set(alias, gate); else this.gates.delete(alias)
-        },
-        stop: async alias => {
-          for (const [link, name] of this.names) if (name === alias) { this.names.delete(link); this.stopped.push(alias) }
-        },
-      },
+      console: () => backend,
       hardware: {
         usb: () => [...this.usbPresent],
         serialAdapters: () => this.adapters(),

@@ -8,7 +8,7 @@ import type { Provider, ProviderCall } from '../../kernel/provider.ts'
 import { KernelError } from '../../kernel/errors.ts'
 import type { HaClient, HaConfig } from '../ha.ts'
 import { flashPartition, runFastbootCommand, stageAndContinue, type FastbootRunner, type ScriptRunner, type UsbDevice } from '../hardware.ts'
-import type { MuxSession } from '../serial-mux.ts'
+import type { ConsoleBackend } from '../console.ts'
 
 /** A power-cycle through a smart plug can take a while; anything longer is treated as hung. */
 const SCRIPT_TIMEOUT_MS = 120_000
@@ -30,7 +30,7 @@ export interface BuiltinDeps {
   scripts: ScriptRunner
   fastboot: FastbootRunner
   usb: () => UsbDevice[]
-  mux: { open(alias: string, token?: string | null): Promise<MuxSession> }
+  console: ConsoleBackend
   sleep: (ms: number) => Promise<void>
   fastbootSettleMs: () => number
 }
@@ -79,7 +79,7 @@ async function power(deps: BuiltinDeps, call: ProviderCall): Promise<PowerAnswer
 
 async function consoleSession(deps: BuiltinDeps, call: ProviderCall): Promise<unknown> {
   const config = call.config as ConsoleConfig
-  const session = await deps.mux.open(config.alias, config.gateToken)
+  const session = await deps.console.open(config.alias, config.gateToken)
   if (call.method === 'log') {
     session.close()
     return session.history.slice(-Number(call.input.lines ?? 200))

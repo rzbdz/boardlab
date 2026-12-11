@@ -18,6 +18,7 @@ import type {
   ModuleSource,
   ModuleUiFileState,
 } from '../../shared/types.ts'
+import type { ConsoleBackend } from '../console.ts'
 import { ConsoleBackendBridge } from './console-bridge.ts'
 import { ExternalBoardBridge } from './external-bridge.ts'
 import { ModuleMarketplace, validateManifest } from './marketplace.ts'
@@ -186,10 +187,10 @@ export class ModuleManager {
     if (caps.includes('console-backend')) {
       const existingConsole = this.consoleBridges.get(id)
       if (!existingConsole || existingConsole.socketPath !== ipcSocket) {
-        existingConsole?.stop()
+        existingConsole?.close()
         const bridge = new ConsoleBackendBridge(id, ipcSocket, event => this.onExternalEvent?.(event))
         this.consoleBridges.set(id, bridge)
-        bridge.start()
+        bridge.connect()
         this.onConsoleBackendReady?.(id)
       }
     }
@@ -215,7 +216,7 @@ export class ModuleManager {
     const consoleBridge = this.consoleBridges.get(id)
     if (consoleBridge) {
       this.consoleBridges.delete(id)
-      consoleBridge.stop()
+      consoleBridge.close()
     }
   }
 
@@ -238,7 +239,7 @@ export class ModuleManager {
     return null
   }
 
-  activeConsoleBackend(): ConsoleBackendBridge | null {
+  activeConsoleBackend(): ConsoleBackend | null {
     for (const [id, rec] of this.modules.entries()) {
       if (this.enabledSet.has(id) && rec.manifest.capabilities?.includes('console-backend')) {
         return this.consoleBridges.get(id) ?? null
@@ -265,7 +266,7 @@ export class ModuleManager {
     if (prevConsole && provider) {
       const stopTimer = setTimeout(() => { provider.stop() }, 500)
       stopTimer.unref()
-      void prevConsole.stopAllAliases().catch(() => {}).finally(() => {
+      void prevConsole.stopAll().catch(() => {}).finally(() => {
         clearTimeout(stopTimer)
         provider.stop()
       })
