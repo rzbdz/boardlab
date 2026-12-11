@@ -537,16 +537,14 @@ rl.on('line', (line) => {
     }
   })
 
-  it('syncs and installs real modules from GitLab hub, aggregates multi-source packages, and supports local link/reload/uninstall', async () => {
-    const { execFileSync } = await import('node:child_process')
-    const { existsSync } = await import('node:fs')
+  async function startMarketHarness(prefix: string) {
     const { BoardService } = await import('../src/server/service.ts')
     const { serve } = await import('../src/server/http.ts')
     const { BoardsClient } = await import('../src/shared/client.ts')
 
-    const db = openDatabase(join(tempDir, 'market.sqlite'))
-    const managedDir = join(tempDir, 'managed-modules')
-    const sock = join(tempDir, 'market.sock')
+    const db = openDatabase(join(tempDir, `${prefix}.sqlite`))
+    const managedDir = join(tempDir, `managed-${prefix}`)
+    const sock = join(tempDir, `${prefix}.sock`)
     const svc = new BoardService({
       db,
       modulesDir: null,
@@ -558,8 +556,24 @@ rl.on('line', (line) => {
     const server = await serve(svc, { port: 0, socketPath: sock, uiDir: null })
     const client = new BoardsClient(sock, 'user:troy')
 
+    return {
+      client,
+      async close() {
+        await server.close()
+        svc.modulesManager.stopAll()
+        db.close()
+      },
+    }
+  }
+
+  it('enforces built-in official source defaults, normalizes custom source URLs, and supports local link/reload/uninstall/tgz import', async () => {
+    const { execFileSync } = await import('node:child_process')
+    const { existsSync } = await import('node:fs')
+    const harness = await startMarketHarness('market-offline')
+    const { client } = harness
+
     try {
-      // 1. Built-in official source points to real GitLab :8443 and cannot be deleted
+      // 1. Built-in official source points to real GitLab :8443 and cannot be deleted or edited
       const initialSources = (await client.moduleSources()).sources
       const official = initialSources.find(s => s.id === 'official' && s.builtin)
       expect(official).toBeDefined()
@@ -568,12 +582,7 @@ rl.on('line', (line) => {
       await expect(client.removeModuleSource('official')).rejects.toThrow(/内置官方源不可删除/)
       await expect(client.saveModuleSource({ id: 'official', name: 'Modified Official', url: 'https://gitlab.dc.com:8443/troy/boardlab-hub.git' })).rejects.toThrow(/内置官方源不可编辑/)
 
-      // 2. Sync built-in official source directly from real GitLab (modulesDir is null, so no local fallback)
-      const officialSync = await client.syncModuleSources('official') as { source: { lastError: string | null }, moduleCount: number }
-      expect(officialSync.source.lastError).toBeNull()
-      expect(officialSync.moduleCount).toBeGreaterThanOrEqual(4)
-
-      // 3. Add a custom source using the .git URL (auto-normalized to /-/raw/main/dist/registry.json)
+      // 2. Add a custom source using the .git URL (auto-normalized to /-/raw/main/dist/registry.json)
       const mirror = await client.saveModuleSource({
         id: 'gitlab-mirror',
         name: 'GitLab Custom Mirror',
@@ -581,46 +590,8 @@ rl.on('line', (line) => {
         insecureTls: true,
       })
       expect(mirror.url).toBe('https://gitlab.dc.com:8443/troy/boardlab-hub/-/raw/main/dist/registry.json')
-      const mirrorSync = await client.syncModuleSources('gitlab-mirror') as { source: { lastError: string | null }, moduleCount: number }
-      expect(mirrorSync.source.lastError).toBeNull()
-      expect(mirrorSync.moduleCount).toBeGreaterThanOrEqual(4)
 
-      // 4. Market aggregates all four real GitLab modules across official + gitlab-mirror
-      const market = (await client.moduleMarket()).modules
-      const haEntry = market.find(m => m.id === 'control-home-assistant')!
-      const customSlotsEntry = market.find(m => m.id === 'control-custom-slots')!
-      const scanEntry = market.find(m => m.id === 'tools-scan')!
-      const fwEntry = market.find(m => m.id === 'firmware-default')!
-      expect(haEntry).toBeDefined()
-      expect(customSlotsEntry).toBeDefined()
-      expect(scanEntry).toBeDefined()
-      expect(fwEntry).toBeDefined()
-      expect(haEntry.latestVersion).toBe('0.1.1')
-      expect(customSlotsEntry.latestVersion).toBe('0.1.1')
-      expect(scanEntry.latestVersion).toBe('0.1.0')
-      expect(fwEntry.latestVersion).toBe('0.1.0')
-      expect(haEntry.sources.map(s => s.sourceId)).toEqual(['official', 'gitlab-mirror'])
-      expect(customSlotsEntry.sources.map(s => s.sourceId)).toEqual(['official', 'gitlab-mirror'])
-
-      // 5. Install control-custom-slots from real GitLab official source (downloads .tgz + verifies sha256)
-      const installedSlots = await client.installModule({ id: 'control-custom-slots', sourceId: 'official' })
-      expect(installedSlots.sourceId).toBe('official')
-      expect(installedSlots.installKind).toBe('registry')
-      expect(installedSlots.installedVersion).toBe('0.1.1')
-      expect(installedSlots.running).toBe(true)
-
-      // 6. Install control-home-assistant from custom GitLab source, then switch source to official
-      const installedHaMirror = await client.installModule({ id: 'control-home-assistant', sourceId: 'gitlab-mirror' })
-      expect(installedHaMirror.sourceId).toBe('gitlab-mirror')
-      expect(installedHaMirror.installedVersion).toBe('0.1.1')
-      expect(installedHaMirror.running).toBe(true)
-
-      const installedHaOfficial = await client.installModule({ id: 'control-home-assistant', sourceId: 'official' })
-      expect(installedHaOfficial.sourceId).toBe('official')
-      expect(installedHaOfficial.installedVersion).toBe('0.1.1')
-      expect(installedHaOfficial.running).toBe(true)
-
-      // 7. Local developer Link + Reload + Uninstall (without deleting developer source dir)
+      // 3. Local developer Link + Reload + Uninstall (without deleting developer source dir)
       const devDir = join(tempDir, 'dev-mod')
       mkdirSync(devDir, { recursive: true })
       writeFileSync(join(devDir, 'manifest.json'), JSON.stringify({
@@ -671,22 +642,86 @@ createInterface({ input: process.stdin }).on('line', (l) => {
       expect((await client.modules()).modules.some(m => m.manifest.id === 'dev-power')).toBe(false)
       expect(existsSync(join(devDir, 'manifest.json'))).toBe(true)
 
-      // 8. Local .tgz import (copy mode)
+      // 4. Local .tgz import (copy mode)
       const localTgz = join(tempDir, 'dev-power.tgz')
       execFileSync('tar', ['-czf', localTgz, '-C', devDir, '.'])
       const imported = await client.installModule({ localPath: localTgz, mode: 'copy' })
       expect(imported.installKind).toBe('local-copy')
       expect(imported.manifest.id).toBe('dev-power')
 
-      // 9. Remove custom source succeeds
+      // 5. Remove custom source succeeds
       await client.removeModuleSource('gitlab-mirror')
       expect((await client.moduleSources()).sources.some(s => s.id === 'gitlab-mirror')).toBe(false)
     } finally {
-      await server.close()
-      svc.modulesManager.stopAll()
-      db.close()
+      await harness.close()
     }
   }, 30_000)
+
+  it.skipIf(process.env.BOARDS_TEST_NETWORK !== '1')(
+    process.env.BOARDS_TEST_NETWORK === '1'
+      ? 'syncs and installs real modules from GitLab hub and aggregates multi-source packages'
+      : 'syncs and installs real modules from GitLab hub and aggregates multi-source packages (skipped: set BOARDS_TEST_NETWORK=1)',
+    async () => {
+      const harness = await startMarketHarness('market-network')
+      const { client } = harness
+
+      try {
+        // 1. Sync built-in official source directly from real GitLab (modulesDir is null, so no local fallback)
+        const officialSync = await client.syncModuleSources('official') as { source: { lastError: string | null }, moduleCount: number }
+        expect(officialSync.source.lastError).toBeNull()
+        expect(officialSync.moduleCount).toBeGreaterThanOrEqual(4)
+
+        // 2. Add a custom mirror source and sync it from real GitLab
+        await client.saveModuleSource({
+          id: 'gitlab-mirror',
+          name: 'GitLab Custom Mirror',
+          url: 'https://gitlab.dc.com:8443/troy/boardlab-hub.git',
+          insecureTls: true,
+        })
+        const mirrorSync = await client.syncModuleSources('gitlab-mirror') as { source: { lastError: string | null }, moduleCount: number }
+        expect(mirrorSync.source.lastError).toBeNull()
+        expect(mirrorSync.moduleCount).toBeGreaterThanOrEqual(4)
+
+        // 3. Market aggregates all four real GitLab modules across official + gitlab-mirror
+        const market = (await client.moduleMarket()).modules
+        const haEntry = market.find(m => m.id === 'control-home-assistant')!
+        const customSlotsEntry = market.find(m => m.id === 'control-custom-slots')!
+        const scanEntry = market.find(m => m.id === 'tools-scan')!
+        const fwEntry = market.find(m => m.id === 'firmware-default')!
+        expect(haEntry).toBeDefined()
+        expect(customSlotsEntry).toBeDefined()
+        expect(scanEntry).toBeDefined()
+        expect(fwEntry).toBeDefined()
+        expect(haEntry.latestVersion).toBe('0.1.1')
+        expect(customSlotsEntry.latestVersion).toBe('0.1.1')
+        expect(scanEntry.latestVersion).toBe('0.1.0')
+        expect(fwEntry.latestVersion).toBe('0.1.0')
+        expect(haEntry.sources.map(s => s.sourceId)).toEqual(['official', 'gitlab-mirror'])
+        expect(customSlotsEntry.sources.map(s => s.sourceId)).toEqual(['official', 'gitlab-mirror'])
+
+        // 4. Install control-custom-slots from real GitLab official source (downloads .tgz + verifies sha256)
+        const installedSlots = await client.installModule({ id: 'control-custom-slots', sourceId: 'official' })
+        expect(installedSlots.sourceId).toBe('official')
+        expect(installedSlots.installKind).toBe('registry')
+        expect(installedSlots.installedVersion).toBe('0.1.1')
+        expect(installedSlots.running).toBe(true)
+
+        // 5. Install control-home-assistant from custom GitLab source, then switch source to official
+        const installedHaMirror = await client.installModule({ id: 'control-home-assistant', sourceId: 'gitlab-mirror' })
+        expect(installedHaMirror.sourceId).toBe('gitlab-mirror')
+        expect(installedHaMirror.installedVersion).toBe('0.1.1')
+        expect(installedHaMirror.running).toBe(true)
+
+        const installedHaOfficial = await client.installModule({ id: 'control-home-assistant', sourceId: 'official' })
+        expect(installedHaOfficial.sourceId).toBe('official')
+        expect(installedHaOfficial.installedVersion).toBe('0.1.1')
+        expect(installedHaOfficial.running).toBe(true)
+      } finally {
+        await harness.close()
+      }
+    },
+    30_000,
+  )
 
   it('migrates legacy official source URL to troy/boardlab-hub without touching custom sources', async () => {
     const { ModuleMarketplace, OFFICIAL_SOURCE_URL } = await import('../src/server/modules/marketplace.ts')
