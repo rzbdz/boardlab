@@ -855,7 +855,7 @@ createInterface({ input: process.stdin }).on('line', (l) => {
       // 3. Disabling tools-scan blocks startScan and hides minor-board-info from firmware catalog
       await client.toggleModule('tools-scan', false)
       expect((await client.state()).firmware.some(f => f.purpose === 'minor-board-info')).toBe(false)
-      await expect(svc.startScan('user:troy', { confirmed: true })).rejects.toThrow(/一键扫描模块已禁用/)
+      await expect(svc.startScan('user:troy', { confirmed: true })).rejects.toThrow(/扫描模块已禁用/)
       await client.toggleModule('tools-scan', true)
       expect((await client.state()).firmware.some(f => f.purpose === 'minor-board-info')).toBe(true)
 
@@ -882,13 +882,13 @@ createInterface({ input: process.stdin }).on('line', (l) => {
 
       // Unknown firmware name gives not-found error with module hint
       await expect(svc.stage('k3-test', { holder: 'user:troy', token: lock.token }, { firmware: 'unknown-fw' }))
-        .rejects.toMatchObject({ code: 'not-found', message: expect.stringMatching(/firmware-default/) })
+        .rejects.toMatchObject({ code: 'not-found', message: expect.stringMatching(/固件或扫描模块|没有已启用模块提供/) })
 
       // Disabling firmware-default hides its firmware and rejects bare-name resolution
       await client.toggleModule('firmware-default', false)
       expect((await client.state()).firmware.map(f => f.purpose)).toEqual(['minor-board-info'])
       await expect(svc.boot('k3-test', { holder: 'user:troy', token: lock.token }, { files: ['fsbl', 'u-boot-opensbi', kernelPath] }))
-        .rejects.toMatchObject({ code: 'not-found', message: expect.stringMatching(/firmware-default/) })
+        .rejects.toMatchObject({ code: 'not-found', message: expect.stringMatching(/固件或扫描模块|没有已启用模块提供/) })
       await client.toggleModule('firmware-default', true)
     } finally {
       await server.close()

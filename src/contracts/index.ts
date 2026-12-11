@@ -129,13 +129,6 @@ export const CONTRACTS: Record<string, ContractSpec> = {
       status: { about: '查询下载口设备状态', mutating: false, input: { type: 'object', properties: { usbPath: { type: 'string', minLength: 1 } }, required: ['usbPath'], additionalProperties: false } },
     },
   },
-  'lab.inventory@1': {
-    version: '1.0',
-    about: '一个后端认识的目标',
-    methods: {
-      list: { about: '列出后端的目标', mutating: false, input: nothing },
-    },
-  },
 }
 
 /** The contract `text` names, whatever minor version it carries; throws when there is no such contract. */

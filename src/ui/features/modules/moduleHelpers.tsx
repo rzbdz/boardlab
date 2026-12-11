@@ -1,7 +1,7 @@
 /** Helpers for the Modules feature: category icons, source labels, update checks and formatting. */
 import type { ReactNode } from 'react'
 import { compareSemver } from '../../../shared/semver.ts'
-import type { MarketModule, MarketModuleSourceOffer, ModuleInfo } from '../../../shared/types.ts'
+import type { MarketModule, MarketModuleSourceOffer, ModuleInfo, ModuleManifest } from '../../../shared/types.ts'
 import {
   IconCpu,
   IconGlobe,
@@ -16,11 +16,9 @@ const CATEGORY_LABELS: Record<string, string> = {
   all: '全部',
   console: '控制台',
   control: '控制',
-  power: '电源控制',
   firmware: '固件',
   tools: '工具',
   remote: '远程互联',
-  lab: '实验室',
   notify: '通知',
 }
 
@@ -63,16 +61,19 @@ export function findActiveConsoleModule(modules: ModuleInfo[]): ModuleInfo | nul
   return findActiveConsoleModules(modules)[0] ?? null
 }
 
-export function moduleIcon(category: string, id?: string): ReactNode {
-  if (id === 'tools-scan') return <IconRadar size={18} />
+export function moduleIcon(category: string, manifest?: Pick<ModuleManifest, 'contracts' | 'ui'>): ReactNode {
+  if (
+    manifest?.contracts?.some(c => c.startsWith('lab.scan@')) ||
+    manifest?.ui?.navTabs?.some(t => t.icon === 'radar')
+  ) {
+    return <IconRadar size={18} />
+  }
   switch (category) {
     case 'console': return <IconTerminal size={18} />
-    case 'control':
-    case 'power': return <IconZap size={18} />
+    case 'control': return <IconZap size={18} />
     case 'firmware': return <IconCpu size={18} />
     case 'tools': return <IconSliders size={18} />
     case 'remote':
-    case 'lab':
     case 'notify': return <IconGlobe size={18} />
     default: return <IconModules size={18} />
   }

@@ -10,8 +10,8 @@ export interface ScanSlot { slot: number, board: string | null, fastboot: boolea
 
 export interface ScanHardware {
   serialAdapters(): SerialAdapter[]
-  /** Stop every serial-mux daemon; returns the names that were stopped. */
-  stopMux(): Promise<string[]>
+  /** Stop every console daemon; returns the names that were stopped. */
+  stopConsoles(): Promise<string[]>
   /** Start a fresh daemon listening on an adapter and return its name. */
   listen(adapter: SerialAdapter): Promise<string>
   watch(alias: string, onData: (text: string) => void): Promise<() => void>
@@ -56,7 +56,7 @@ export class ScanCancelled extends Error { constructor() { super('扫描已取�
 interface Port { adapter: SerialAdapter, alias: string, lastOutputAt: number, buffer: string }
 
 /**
- * Every serial-mux daemon is stopped first and each adapter gets a fresh listener, so nothing named before the scan is
+ * Every console daemon is stopped first and each adapter gets a fresh listener, so nothing named before the scan is
  * trusted. For each slot the fastboot button is pressed `rounds` times. A board in boot-ROM download mode prints one banner and
  * then stays quiet, so boards scanned earlier do not disturb later slots. Serial ports that respond in every round belong
  * to the slot; USB devices that appear after the first press are its download ports. K3 ports then load the registered
@@ -70,8 +70,8 @@ export async function runScan(hw: ScanHardware, slots: ScanSlot[], minorImage: s
   const unwatch: Array<() => void> = []
   const checkpoint = () => { if (report.cancelled()) throw new ScanCancelled() }
   try {
-    const stopped = await hw.stopMux()
-    report.step(null, 'prepare', `停止 ${stopped.length} 个 serial-mux 守护进程`, stopped)
+    const stopped = await hw.stopConsoles()
+    report.step(null, 'prepare', `停止 ${stopped.length} 个串口守护进程`, stopped)
     for (const adapter of hw.serialAdapters()) {
       const alias = await hw.listen(adapter)
       const port: Port = { adapter, alias, lastOutputAt: 0, buffer: '' }

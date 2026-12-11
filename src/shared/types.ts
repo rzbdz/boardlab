@@ -26,9 +26,9 @@ export interface Chip {
   downloadUsbPath: string | null
   usbId: string | null
   lastSeenAt: string | null
-  /** serial-mux has a daemon for the alias with a device bound; consoles and input need it. */
+  /** Console backend has a daemon for the alias with a device bound; consoles and input need it. */
   online: boolean
-  /** Why this port's serial-mux input gate does not follow the board's lock, when it does not. */
+  /** Why this port's console input gate does not follow the board's lock, when it does not. */
   gateError: string | null
 }
 
@@ -108,7 +108,7 @@ export interface Action {
   message: string | null
 }
 
-/** A firmware file provided by an enabled module (e.g. firmware-default or tools-scan). */
+/** A firmware file provided by an enabled module (e.g. a firmware or scan module). */
 export interface Firmware { soc: string, purpose: string, path: string, sha256: string, note: string | null }
 
 export type ScanStatus = 'running' | 'done' | 'failed' | 'cancelled'
@@ -444,7 +444,7 @@ export interface LocalModulePreview {
   alreadyInstalled: boolean
 }
 
-/** `gateToken` lets the holder type through serial-mux directly (`smtty --token`); boardd uses it for its own input. */
+/** `gateToken` lets the holder send input through the console backend directly; boardd uses it for its own input. */
 export interface LockResult { lease: Lease | null, token: string | null, gateToken: string | null, queued: { position: number } | null }
 export interface SendResult { output: string, matched: boolean }
 

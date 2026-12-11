@@ -239,15 +239,15 @@ describe('serial gates', () => {
     expect(bench.gates.get('com260')).toEqual({ token: carol.gateToken, note: 'user:carol 正在使用 com260（抢锁）' })
   })
 
-  it('reports a serial-mux without the gate instead of leaving input silently open', async () => {
+  it('reports a console backend without the gate instead of leaving input silently open', async () => {
     const bench = new Bench([])
-    bench.oldMux.add('com260')
+    bench.noGateAliases.add('com260')
     const svc = service(bench)
     await svc.lock('com260', 'user:troy', '调试')
     await svc.syncGates('com260')
     expect(svc.board('com260').chips[0]!.gateError).toMatch(/版本太旧，不支持输入闸门/)
     expect(svc.history().actions.find(action => action.kind === 'gate')).toMatchObject({ ok: false, board: 'com260', detail: 'com260' })
-    // A free port with an old serial-mux is open, which is what releasing asks for.
+    // A free port without gate support is open, which is what releasing asks for.
     svc.unlock('com260', { holder: 'user:troy' })
     await svc.syncGates('com260')
     expect(svc.board('com260').chips[0]!.gateError).toBeNull()
@@ -931,7 +931,7 @@ describe('scan', () => {
     expect(bench.names.get('/dev/serial/by-id/ftdi-A')).toBe('k3-pico-itx-slot0')
   })
 
-  it('gives every registered board its serial-mux daemon back when a scan ends', async () => {
+  it('gives every registered board its console daemon back when a scan ends', async () => {
     const bench = new Bench(wiring)
     const svc = service(bench)
     shipFirmware('minor-board-info', 'minor')

@@ -60,7 +60,6 @@ describe('contract versions', () => {
     expect(contractFor('lab.download@1').methods.present).toMatchObject({ mutating: false })
     expect(contractFor('lab.console@1').methods.open).toMatchObject({ mutating: false })
     expect(contractFor('lab.console@1').methods.log).toMatchObject({ mutating: false })
-    expect(contractFor('lab.inventory@1').methods.list).toMatchObject({ mutating: false })
     expect(contractFor('lab.run@1').methods.cancel).toMatchObject({ mutating: false })
     expect(() => contractFor('lab.nope@1')).toThrow(/没有这个契约/)
     for (const [name, spec] of Object.entries(CONTRACTS)) {

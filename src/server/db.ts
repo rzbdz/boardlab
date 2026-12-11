@@ -1,4 +1,4 @@
-/** boardd's own SQLite database. It is the authority once the hand-written inventory has been imported. */
+/** boardd's SQLite state store for boards, slots, locks, queue, history, modules and settings. */
 import { DatabaseSync } from 'node:sqlite'
 import { chmodSync, mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'

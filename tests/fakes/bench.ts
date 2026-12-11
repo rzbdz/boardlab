@@ -1,4 +1,4 @@
-/** Fake hardware bench (power providers, serial-mux, USB, fastboot) shared by tests and UI preview. */
+/** Fake hardware bench (power providers, console backend, USB, fastboot) shared by tests and UI preview. */
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -23,7 +23,7 @@ export interface BenchConfig {
   fastbootLog?: (link: string, slot: number) => string
 }
 
-/** A bench of boards behind fake power providers, serial-mux, USB and fastboot. */
+/** A bench of boards behind fake power providers, console backend, USB and fastboot. */
 export class Bench {
   calls: string[] = []
   powerCalls: Array<{ providerId: string, method: string, config: Record<string, unknown> }> = []
@@ -33,14 +33,14 @@ export class Bench {
   staged = new Map<string, string>()
   offline = new Set<string>()
   devnum = 10
-  /** serial-mux daemons by port; one daemon from before any scan already exists by default. */
+  /** Console daemons by port; one daemon from before any scan already exists by default. */
   names: Map<string, string>
   stopped: string[] = []
   started: Array<[string, string]> = []
-  /** serial-mux input gates by alias: the token input needs, and the note refused clients see. */
+  /** Console input gates by alias: the token input needs, and the note refused clients see. */
   gates = new Map<string, { token: string, note: string }>()
-  /** Daemons from a serial-mux that has no input gate. */
-  oldMux = new Set<string>()
+  /** Daemons from a console backend that has no input gate. */
+  noGateAliases = new Set<string>()
   /** Script-like power invocations recorded with the slot environment. */
   scriptRuns: Array<{ script: string, env: Record<string, string> }> = []
   private readonly config: BenchConfig
@@ -165,8 +165,8 @@ export class Bench {
         return alias
       },
       gate: async (alias, gate) => {
-        if (this.oldMux.has(alias)) {
-          if (gate) throw new Error(`serial-mux ${alias} 版本太旧，不支持输入闸门；升级 serial-mux 后重启这个守护进程`)
+        if (this.noGateAliases.has(alias)) {
+          if (gate) throw new Error(`串口守护进程 ${alias} 版本太旧，不支持输入闸门；升级后重启这个守护进程`)
           return
         }
         if (gate) this.gates.set(alias, gate); else this.gates.delete(alias)

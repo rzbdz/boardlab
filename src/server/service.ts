@@ -62,7 +62,7 @@ export interface ServiceOptions {
 /**
  * A RAM boot hands the port from the boot ROM to FSBL, then to U-Boot: each
  * stage needs time to come up and re-enumerate before the next file goes in.
- * Before that, a Home Assistant fastboot button answers once its key sequence
+ * Before that, a power controller's enter-download action answers once its key sequence
  * starts, and the board resets about 2 s later; `fastbootSettleMs` waits that out.
  */
 export interface BootTiming { firstMs: number, laterMs: number, waitMs: number, pollMs: number, fastbootSettleMs: number }
@@ -535,8 +535,8 @@ export class BoardService {
   }
 
   /**
-   * Make a board's serial-mux input gates follow its lock: on with the lease's gate token while it is held, so only the
-   * holder (through boardd or `smtty --token`) can type, and off while it is free. Runs queue per board and read the
+   * Make a board's console input gates follow its lock: on with the lease's gate token while it is held, so only the
+   * holder (through boardd or with the gate token) can type, and off while it is free. Runs queue per board and read the
    * lock when they run, so the latest change wins. Failures are kept per port and shown, never ignored.
    */
   syncGates(board: string): Promise<void> {
@@ -642,23 +642,26 @@ export class BoardService {
     }) as LeaseClaims | null
   }
 
-  private scanModule(): ModuleInfo | null {
-    return this.modulesManager.get('tools-scan')
+  private scanModules(): ModuleInfo[] {
+    return this.modulesManager.list().filter(m => m.manifest.contracts.some(c => c.startsWith('lab.scan@')))
+  }
+
+  private activeScanModule(): ModuleInfo | null {
+    return this.scanModules().find(m => m.enabled) ?? null
   }
 
   scanModuleEnabled(): boolean {
-    const mod = this.scanModule()
-    return mod ? mod.enabled : !this.modulesManager.marketplace
+    const scanMods = this.scanModules()
+    if (scanMods.some(m => m.enabled)) return true
+    if (scanMods.length > 0) return false
+    return !this.modulesManager.marketplace
   }
 
   private assertScanModuleEnabled(): void {
-    const mod = this.scanModule()
-    if (mod && !mod.enabled) throw new BoardError('invalid', '一键扫描模块已禁用，请先在「模块」中启用')
-    if (!mod && this.modulesManager.marketplace) throw new BoardError('invalid', '未安装一键扫描模块，请先在「模块市场」安装')
-  }
-
-  private defaultFirmwareModule(): ModuleInfo | null {
-    return this.modulesManager.get('firmware-default')
+    const scanMods = this.scanModules()
+    if (scanMods.some(m => m.enabled)) return
+    if (scanMods.length > 0) throw new BoardError('invalid', '扫描模块已禁用，请先在「模块」中启用')
+    if (this.modulesManager.marketplace) throw new BoardError('invalid', '未安装扫描模块，请先在「模块市场」安装')
   }
 
   private bindPowerForSlot(target: string, slotNum: number | null) {
@@ -1037,9 +1040,15 @@ export class BoardService {
     const target = this.board(board)
     if (!input.files.length) throw new BoardError('invalid', '要按顺序给出启动文件，例如 fsbl u-boot-opensbi /path/Image.itb')
     let rawFiles = [...input.files]
-    // When only a single non-firmware file (e.g. kernel Image.itb) is given and firmware-default is enabled, auto-prepend default fsbl + u-boot-opensbi.
-    if (rawFiles.length === 1 && !FIRMWARE_NAME.test(rawFiles[0]!) && this.defaultFirmwareModule()?.enabled) {
-      if (this.modulesManager.resolveFile('firmware-default', 'fsbl') && this.modulesManager.resolveFile('firmware-default', 'u-boot-opensbi')) {
+    // When only a single non-firmware file (e.g. kernel Image.itb) is given, auto-prepend fsbl + u-boot-opensbi
+    // whenever enabled modules provide both unambiguously for the target's SoC.
+    if (rawFiles.length === 1 && !FIRMWARE_NAME.test(rawFiles[0]!)) {
+      const avail = this.firmware().filter(item => !target.soc || item.soc === target.soc)
+      const fsbls = avail.filter(item => item.purpose === 'fsbl')
+      const uboots = avail.filter(item => item.purpose === 'u-boot-opensbi')
+      const unambiguous = (items: Firmware[]) =>
+        items.length > 0 && (Boolean(target.soc) || new Set(items.map(i => i.soc)).size <= 1)
+      if (unambiguous(fsbls) && unambiguous(uboots)) {
         rawFiles = ['fsbl', 'u-boot-opensbi', rawFiles[0]!]
       }
     }
@@ -1937,12 +1946,12 @@ export class BoardService {
 
   /**
    * Start a scan. Requires explicit confirmation and every target lease up front; it runs in the background. The slot
-   * table is refreshed from Home Assistant first; if HA cannot be read, the stored slots are used.
+   * table is refreshed from enabled power modules first; if discovery cannot be read, the stored slots are used.
    */
   private effectiveScanTiming(): ScanTiming {
     const base: ScanTiming = { ...DEFAULT_TIMING, ...(this.options.scanTiming ?? {}) }
-    const mod = this.scanModule()
-    if (!mod || !mod.enabled) return base
+    const mod = this.activeScanModule()
+    if (!mod) return base
     const conf = this.modulesManager.getConfig(mod.manifest.id)
     const num = (v: unknown, fallback: number | undefined) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : fallback)
     return {
@@ -1980,7 +1989,7 @@ export class BoardService {
 
     const id = randomUUID()
     const tokens = transaction(this.db, () => {
-      // A scan stops every serial-mux daemon and switches boards around, so anyone holding any board, the scanner included, rules it out.
+      // A scan stops every console daemon and switches boards around, so anyone holding any board, the scanner included, rules it out.
       const held = this.db.prepare(`SELECT board, holder FROM leases WHERE status='held' ORDER BY started_at LIMIT 1`).get()
       if (held) throw new BoardError('locked', `${String(held.board)} 正被 ${String(held.holder)} 使用，扫描未开始`)
       this.db.prepare('INSERT INTO scans(id, holder, scope, status, started_at) VALUES(?,?,?,?,?)').run(id, holder, JSON.stringify(scope), 'running', this.iso())
@@ -2026,7 +2035,7 @@ export class BoardService {
     try {
       rows = await runScan({
         serialAdapters: () => hw.serialAdapters(),
-        stopMux: () => this.console.stopAll(),
+        stopConsoles: () => this.console.stopAll(),
         listen: async adapter => { const alias = await this.console.start(adapter, `port-${adapterPortName(adapter, hw.serialAdapters())}`); listeners.add(alias); return alias },
         watch: async (alias, onData) => {
           const session = await this.console.open(alias)
@@ -2181,7 +2190,7 @@ export class BoardService {
 
   /**
    * Apply or reject scan proposals. Applying names each identified serial port's daemon after its board
-   * (`<board>-<die>` on multi-chip boards), so serial-mux names follow what the scan proved. Names are worked out
+   * (`<board>-<die>` on multi-chip boards), so console alias names follow what the scan proved. Names are worked out
    * from the boards as they stand once every proposal in the batch is applied.
    */
   async resolveProposals(actor: string, ids: string[], decision: 'apply' | 'reject', given: Record<string, string> = {}) {
@@ -2228,7 +2237,7 @@ export class BoardService {
     if (failures.length) throw new BoardError('hardware', `建议已应用，但有串口没能启动：${failures.join('；')}`)
   }
 
-  /** Inventory changes only; serial-mux names are set afterwards for the boards as they end up. */
+  /** Inventory changes only; console alias names are set afterwards for the boards as they end up. */
   private applyProposal(proposal: Proposal, name: string) {
     const change = proposal.change
     const seen = this.iso()

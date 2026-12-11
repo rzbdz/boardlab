@@ -57,8 +57,6 @@ export const ACTION_LABELS: Record<string, string> = {
   'scan-cancel': '取消扫描',
   'proposal-apply': '登记建议',
   'proposal-reject': '忽略建议',
-  'ha-config': '配置 Home Assistant',
-  'ha-test': '验证 Home Assistant',
   'slots-confirm': '确认槽位',
   'slots-sync': '同步槽位',
   'slot-save': '保存自定义槽位',
@@ -185,10 +183,6 @@ export function formatActionDetail(action: Action): string {
 
   if (action.kind === 'slots-confirm' && /^\d+(?:,\s*\d+)*$/.test(raw)) {
     return `槽位 ${raw.split(',').map(s => s.trim()).join('、')}`
-  }
-
-  if (action.kind === 'ha-config') {
-    return '已更新连接设置'
   }
 
   const cleaned = shortenLinks(raw).replace(RAW_URL_RE, '').replace(/\(\s*\)/g, '').replace(/\s+/g, ' ').trim()

@@ -93,9 +93,9 @@ class TokenStore {
   }
 }
 
-/** While the lock is held only this token gets input past the board's serial-mux gate. */
+/** While the lock is held only this token gets input past the board's console input gate. */
 function gateHint(gateToken: string | null) {
-  if (gateToken) console.log(`直接用 smtty 输入时带上 --token ${gateToken}（或设 SERIAL_MUX_TOKEN）；不带的只能看输出`)
+  if (gateToken) console.log(`直接连接串口守护进程输入时带上令牌 ${gateToken}；不带令牌只能看输出`)
 }
 
 function leaseText(board: Board) {
@@ -111,7 +111,7 @@ function printState(state: State) {
     console.log(`${place} ${board.name}  ${board.product ?? '型号未知'}  ${leaseText(board)}`)
     for (const chip of board.chips) {
       if (board.remote) { console.log(`      ${chip.die}: 远端串口（${chip.online ? '在线' : '离线'}）  下载口 ${chip.downloadUsbPath ?? '-'}`); continue }
-      console.log(`      ${chip.die}: 串口 ${chip.serialPath ?? '-'}${chip.alias ? `（serial-mux ${chip.alias}${chip.online ? '' : '，未绑定设备'}）` : ''}  下载口 ${chip.downloadUsbPath ?? '-'}${chip.usbId ? ` (${chip.usbId})` : ''}`)
+      console.log(`      ${chip.die}: 串口 ${chip.serialPath ?? '-'}${chip.alias ? `（${chip.alias}${chip.online ? '' : '，未绑定设备'}）` : ''}  下载口 ${chip.downloadUsbPath ?? '-'}${chip.usbId ? ` (${chip.usbId})` : ''}`)
     }
   }
   const empty = state.slots.filter(slot => !state.boards.some(board => board.slot === slot.slot))
