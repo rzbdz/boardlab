@@ -7,12 +7,13 @@ Vitest suites (`*.spec.ts`), run with `pnpm test`. They run against fake hardwar
 | Path | Covers |
 | --- | --- |
 | `kernel.spec.ts` | Contracts, schema validation, registry, runs, router, and the architecture boundary of `src/kernel` and `src/contracts`. |
-| `boardd.spec.ts` | The service and HTTP API on the fake bench: boards, slots, locks and queue, consoles, boot, scan, labs, history. |
+| `boardd.spec.ts` | The service and HTTP API on the fake bench: boards, slots, locks and queue, consoles, boot, scan, migrations, history. |
 | `modules.spec.ts` | Module loading, exclusive groups, installs, sources, files and firmware. |
 | `remote-peer.spec.ts` | Two boardd instances sharing boards through the peer module. |
 | `mcp.spec.ts`, `mcp-safety.spec.ts` | The MCP server; see [`src/server/mcp/AGENTS.md`](../src/server/mcp/AGENTS.md). |
 | `updates.spec.ts` | Self-update on temporary git repositories. |
-| `fakes/bench.ts` | `Bench`: fake Home Assistant, serial ports, USB devices and fastboot wired per slot, with `press` and `emit` to drive them. |
+| `fakes/bench.ts` | `Bench`: fake `lab.power@1` providers, `ConsoleBackend`, serial ports, USB devices and fastboot wired per slot, with `press` and `emit` to drive them. |
+| `fakes/mux-framing.ts` | Length-prefixed JSON framing helper for fake serial daemon sockets in console module tests. |
 | `helpers/mcp-env.ts` | A full fake environment and `/mcp` request helpers. |
 | `helpers/hub.ts` | `HUB_DIR` (`BOARDS_TEST_HUB` or the sibling `boardlab-hub` checkout) and `hubModule()`, for tests that need the real module sources. |
 

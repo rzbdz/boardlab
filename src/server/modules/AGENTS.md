@@ -26,7 +26,8 @@ Extend the protocol generically: a new notification or field must make sense for
 
 ## Rules
 
-- **No module-specific code.** Core code must not branch on a module id. The few existing special cases are debt; do not add more. Express new needs as a manifest field, a capability or a contract that any module can declare.
+- **No module-specific code.** Core code must never branch on a module id (outside one-time historical database migrations in `src/server/db.ts`). Express behaviour through contracts (`lab.power@1`, `lab.firmware@1`, `lab.scan@1`), capabilities (`console-backend`, `external-boards`), or manifest UI declarations (`type: "password"`, `discover` actions, `files`).
+- **Control slots & secrets.** Slots belong to a `lab.power@1` module (`slots.module`) with a string `config` map (`reset*` keys enable reset; `fastboot*` keys enable download mode). Any `lab.power@1` module action returning a `slots` array automatically upserts that module's slots; modules without a `discover` action get the manual slot editor. Any manifest field with `type: "password"` is redacted as write-only (`secretsSet`).
 - **Exclusive groups.** Modules declaring the `console-backend` capability exclude each other, and so do modules with the same `exclusiveGroup`. Enabling one disables the others in its groups; everything else may run together.
 - **Installs.** A module comes from a registry (`registry`), a linked local directory (`local-link`, for development), a copied directory or package (`local-copy`), or the legacy modules directory (`legacy`, `BOARDS_MODULES_DIR`). A registry package is checked against its sha256 before it is unpacked; a failed check aborts the install.
 - **Sources.** The built-in official source cannot be edited or removed. When its default address changes, add the old address to the migration list so existing databases follow without user action. Source tokens are write-only.

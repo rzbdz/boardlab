@@ -27,7 +27,7 @@ BoardLab consists of four components:
   - [Serial Console Input Gate](#serial-console-input-gate)
   - [RAM Boot and Module Firmware](#ram-boot-and-module-firmware)
   - [One-Click Hardware Scan](#one-click-hardware-scan)
-  - [Custom Script Slots](#custom-script-slots)
+  - [Manual Control Slots](#manual-control-slots)
 - [Module System](#module-system)
 - [Remote Boards](#remote-boards)
 - [Configuration](#configuration)
@@ -40,11 +40,11 @@ BoardLab consists of four components:
 ## Features
 
 - **Unified leases and FIFO queue** — One lock per board shared across the Web UI, CLI, and MCP agents. When a board is busy, callers can join a first-come, first-served queue; releasing the lock hands it automatically to the next waiter.
-- **Gated serial consoles** — Live console output and scrollback history are readable by everyone at any time, while UART input is gated at the `serial-mux` layer exclusively to the active lease holder.
+- **Gated serial consoles** — Live console output and scrollback history are readable by everyone at any time, while UART input is gated by the active `console-backend` module exclusively to the active lease holder.
 - **RAM boot and fastboot workflows** — Reset boards, enter boot ROM / `fastboot` download mode, sequentially stage and boot multi-stage images (`FSBL`, `U-Boot/OpenSBI`, kernel FIT) directly in RAM with SHA-256 verification, or flash partitions.
 - **Non-destructive board discovery** — One-click slot scanning correlates UART adapters and USB download ports via isolated double-probing, identifies K3 board models in RAM, and presents changes as reviewable proposals.
-- **Out-of-process module ecosystem** — Power control (Home Assistant, custom shell scripts), serial console workbenches, default bootloaders, scanning tools, and peer sharing run as isolated JSON-RPC 2.0 modules installed from registries or linked locally.
-- **Peer federation and remote labs** — Share boards peer-to-peer across BoardLab instances, or connect boards in SpacemiT BMC clusters and Firefly aBMC racks under the exact same lease rules and commands as local USB hardware.
+- **Out-of-process module ecosystem** — Power control (`lab.power@1`), serial console backends (`console-backend`), default bootloaders (`lab.firmware@1`), scanning tools (`lab.scan@1`), and peer sharing (`external-boards`) all run as isolated JSON-RPC 2.0 modules installed from registries or linked locally, with zero vendor drivers baked into core.
+- **Peer-to-peer federation** — Share boards across multiple BoardLab instances under the exact same lease rules, console streams, and commands as local USB hardware.
 - **Native AI agent integration** — Built-in MCP server (`boards mcp` over `stdio` and `/mcp` over Streamable HTTP) with automatic lease token custody, automatic lock cleanup on session disconnect, dynamic module tools (`mod_*`), and strict non-human identity boundaries.
 - **Lock-safe self-update** — Built-in `stable` (release tags) and `preview` (`main`) update channels that refuse to restart `boardd` while any board is locked or a scan is running.
 
@@ -52,25 +52,23 @@ BoardLab consists of four components:
 
 ```text
   Web UI ─────────┐
-  boards CLI ─────┼──► boardd ──┬──► Modules (JSON-RPC) ──► Home Assistant (reset / download mode)
-  MCP Agents ─────┘   (SQLite,  │                           serial-mux (gated UART consoles)
-                       leases,  │                           custom scripts (smart plugs / GPIO)
-                       queue,   │                           remote-peer (federated BoardLab nodes)
-                       history) ├──► fastboot ────────────► local USB download ports
-                                └──► Remote Lab Drivers ──► external BMC APIs & SSH jump hosts
+  boards CLI ─────┼──► boardd ──┬──► Modules (JSON-RPC) ──► Power control (lab.power@1: Home Assistant, scripts, …)
+  MCP Agents ─────┘   (SQLite,  │                           Console backends (console-backend: gated UART daemons)
+                       leases,  │                           Firmware & scan probes (lab.firmware@1, lab.scan@1)
+                       queue,   │                           Peer federation (external-boards: remote-peer)
+                       history) └──► Local sysfs & fastboot ► USB/tty enumeration & USB download ports
 ```
 
-`boardd` is the single point of coordination. It touches local hardware exclusively through Home Assistant, `serial-mux` (or custom slot scripts), and `fastboot`, and reaches remote lab boards exclusively through their lab API and SSH jump host. Every state-changing operation passes through `boardd`, where it is authorized against the active board lease and recorded in the audit log.
+`boardd` is the vendor-neutral coordination kernel. On the local host it touches only `sysfs` USB/tty enumeration and `fastboot`; all power control, serial console daemons, boot/probe firmware, and remote peer sharing run in out-of-process modules. Every state-changing operation passes through `boardd`, where it is authorized against the active board lease and recorded in the audit log.
 
 ## Requirements
 
 - **Operating System**: Linux (uses `/dev/serial/by-path` and `sysfs` USB topology for deterministic port binding)
 - **Runtime**: Node.js `>= 24` and `pnpm` `11`
 - **Host Tools**: `fastboot` (Android Platform Tools) available on `PATH`
-- **Local Bench Hardware** *(optional when connecting only to remote peers or labs)*:
-  - A reset/download-mode controller exposed in Home Assistant, or per-slot control scripts (see [Custom Script Slots](#custom-script-slots))
-  - USB-to-UART adapters connected to target boards
-  - `serial-mux` (reused from `PATH` if present, or installed automatically into an isolated user-space virtual environment by the `console-serial-mux` module)
+- **Local Bench Hardware** *(optional when connecting only to remote peers)*:
+  - A power/reset controller driven by an installed `lab.power@1` module (such as Home Assistant or per-slot scripts; see [Manual Control Slots](#manual-control-slots))
+  - USB-to-UART adapters connected to target boards, managed by an installed `console-backend` module (such as `console-serial-mux`, which reuses `serial-mux` from `PATH` or provisions it in an isolated user-space virtualenv)
 
 ## Quick Start
 
@@ -93,14 +91,17 @@ boards serve
 Open `http://127.0.0.1:38127/` in a browser:
 
 1. Go to **Modules** (`模块`) and install or enable the modules for your bench—typically `console-serial-mux`, `control-home-assistant` (or `control-custom-slots`), `firmware-default`, and `tools-scan`.
-2. Click the installed **Home Assistant** module card under **Modules** to open its settings sheet, enter your Home Assistant URL and long-lived access token, and save. Authorized controller slots sync automatically.
+2. Click your installed power control module card under **Modules** to configure it (for example, enter your Home Assistant URL and token and run **Discover Slots**, or define script slots in `control-custom-slots`).
 3. Go to **Scan** (`扫描`) to probe your slots, review the discovered board proposals, and register them.
 
-You can also configure Home Assistant and run discovery from the CLI:
+You can also install modules, register manual slots, and run discovery from the CLI:
 
 ```sh
-echo "$HA_TOKEN" | boards ha set http://homeassistant.local:8123 --token-stdin
-boards scan
+boards module market --refresh
+boards module install console-serial-mux --source official
+boards module install control-custom-slots --source official
+boards slot set 1 --module control-custom-slots --reset-script ./reset.sh
+boards scan --yes
 boards proposals apply --all
 boards list
 ```
@@ -141,7 +142,7 @@ systemctl --user enable --now boardd.service
 
 `boardd` serves the Web UI at `http://127.0.0.1:38127/`:
 
-- **Boards** — Displays local slots, remote lab tabs, and empty slots in grouped lists. Clicking a board opens a right-hand detail sheet (`Overview`, `Console`, `Connections`) to acquire or queue for the lock, reset, enter download mode, upload images for RAM boot or `fastboot` flashing, and use the live gated serial console.
+- **Boards** — Displays local slots, federated peer tabs, and empty slots in grouped lists. Clicking a board opens a right-hand detail sheet (`Overview`, `Console`, `Connections`) to acquire or queue for the lock, reset, enter download mode, upload images for RAM boot or `fastboot` flashing, and use the live gated serial console.
 - **History** — Folds operations by board lease (from lock acquisition to release, summarizing resets, RAM boots, flashes, and serial inputs underneath) alongside standalone configuration, module, and scan events.
 - **Module Views** — Active modules can contribute dedicated sidebar views, including the multi-board **Console** workbench (`console-serial-mux`), **Scan** (`tools-scan`), and **Remote Peer** federation (`remote-peer`).
 - **Modules** — Manage installed modules, browse and sync multi-source registries, link local module directories, and configure per-module settings, custom script slots, or replaceable firmware files.
@@ -165,8 +166,7 @@ systemctl --user enable --now boardd.service
 | `boards firmware` / `boards stage <board>[.<die>] <name>` | List the firmware enabled modules provide; stage one image into RAM |
 | `boards boot <board>[.<die>] <firmware\|file>...` | Sequentially load boot images into RAM and execute without writing flash |
 | `boards flash <board>[.<die>] <partition> <file> [--reboot]` | Flash a partition via `fastboot` (works identically for local and remote boards) |
-| `boards ha set <url> [--token-stdin]` / `boards ha test` | Configure and verify Home Assistant connection and sync controller slots |
-| `boards slot set <n> --reset-script <file> [...]` | Create or update a custom script-controlled slot (`boards slot remove <n>` to delete) |
+| `boards slot set <n> --module <id> [...]` | Create or update a module-owned control slot (`boards slot remove <n>` to delete) |
 | `boards scan` / `boards proposals [apply\|reject]` | Probe slots to discover boards; review, apply, or reject proposed inventory changes |
 | `boards module <subcmd>` | `list`, `sources`, `market`, `install`, `link`, `import`, `reload`, or `uninstall` modules |
 | `boards updates [--check]` / `boards upgrade` | Check for BoardLab and module updates; upgrade `boardd` when all boards are unlocked |
@@ -205,7 +205,7 @@ ln -sf "$PWD/skills/boards" ~/.claude/skills/boards
 
 ### Slots, Boards, and Chips
 
-- **Slot** — One controllable power/reset channel, providing a reset action and optionally a download-mode (`fastboot`) action. Controller slots are discovered automatically from Home Assistant entities matching `switch.*board_<N>_reset` and `button.*board_<N>_fastboot_mode`; non-HA hardware uses [Custom Script Slots](#custom-script-slots).
+- **Slot** — One controllable power/reset channel owned by an enabled `lab.power@1` control module (`slot.module`), storing a string key-value configuration (`slot.config`). Keys starting with `reset` enable reset; keys starting with `fastboot` enable download mode. Modules with a `discover` action (such as `control-home-assistant`) populate their slots automatically; modules without `discover` use [Manual Control Slots](#manual-control-slots).
 - **Board** — Occupies a single slot and contains one or more chips (dies). Locks apply to the entire board because resetting a slot resets every chip on it.
 - **Chip (`die`)** — Each chip has its own UART and optionally its own USB download port path (e.g., `3-2.3`). Multi-chip boards address individual dies as `<board>.<die>` (such as `evb.die0`). Serial ports are bound by `/dev/serial/by-path/...` rather than `by-id` so adapters without unique USB serial numbers remain distinct. Espressif USB-UART ports belonging to reset controllers are automatically skipped during scans.
 
@@ -227,12 +227,12 @@ Boards enter the SQLite inventory (`chmod 600`) only through confirmed scan prop
 
 ### Serial Console Input Gate
 
-When a board is locked, `boardd` enables the `serial-mux` input gate on every UART belonging to that board:
+When a board is locked, `boardd` instructs the active `console-backend` module to enable the input gate on every UART belonging to that board:
 
 - Read-only console streaming and log inspection remain open to everyone.
 - Input sent through `boardd` (Web UI console, `boards send`, MCP `board_send`) injects the holder's gate token transparently.
-- Direct `smtty` sessions must pass `--token <token>` (or `SERIAL_MUX_TOKEN`, printed by `boards lock`); unauthenticated keystrokes are dropped with a lock holder notice.
-- When unlocked, the input gate is open. If the host runs an older `serial-mux` without `input-gate` support, locking still succeeds, but the board surfaces an explicit warning and logs it in history. `boardd` re-applies active gates automatically after daemon or `serial-mux` restarts.
+- Direct serial daemon clients must pass the gate token printed by `boards lock`; unauthenticated keystrokes are dropped with a lock holder notice.
+- When unlocked, the input gate is open. If the active console backend does not support input gates, locking still succeeds, but the board surfaces an explicit warning and logs it in history. `boardd` re-applies active gates automatically after daemon or console backend restarts.
 
 ### RAM Boot and Module Firmware
 
@@ -240,7 +240,7 @@ When a board is locked, `boardd` enables the `serial-mux` input gate on every UA
 
 1. Place the board into download mode first (`boards fastboot <board>`).
 2. For each image—typically `FSBL`, `U-Boot/OpenSBI`, and a kernel FIT (`Image.itb`)—`boardd` computes its SHA-256, runs `fastboot stage` followed by `fastboot continue`, and waits for the USB download port to re-enumerate before staging the next payload.
-3. Each argument can be an absolute file path or the name of a firmware image provided by an enabled module. When the `firmware-default` module is enabled, passing only a kernel image automatically prepends the default `fsbl` and `u-boot-opensbi` stages.
+3. Each argument can be an absolute file path or the name of a firmware image provided by an enabled module. When enabled firmware modules provide unambiguous `fsbl` and `u-boot-opensbi` images for the board's SoC, passing only a kernel image automatically prepends both stages.
 
 RAM boot never writes to non-volatile flash or alters persistent board environment.
 
@@ -257,27 +257,30 @@ Each image can be replaced from the module's page under **Modules** and restored
 
 Scanning automatically maps physical UARTs and USB download ports to controller slots:
 
-1. **Preconditions** — Requires explicit confirmation and refuses to start if *any* board holds a lock. Once started, `boardd` locks all slots in the scan range and spawns clean temporary `serial-mux` instances per physical USB serial path.
+1. **Preconditions** — Requires explicit confirmation, an enabled `lab.scan@1` module, and an enabled `console-backend` module, and refuses to start if *any* board holds a lock. Once started, `boardd` locks all slots in the scan range and spawns clean temporary console listeners per physical USB serial path.
 2. **Double-probe correlation** — For each slot, `boardd` triggers download mode twice. Because boot ROMs print their banner once per entry and stay silent afterward, already-probed boards do not pollute subsequent slots. Serial ports responding on both probes—and any newly enumerated USB download device—are assigned to that slot.
 3. **Model identification** — For K3 boot ROM devices (`361c:1001`), `boardd` stages `minor-board-info` into RAM and parses the board model from UART output. Reset-only custom slots are probed with two resets instead (waiting for console quiescence beforehand) and prompt for a board name when applied.
 4. **Proposals and recovery** — Every touched slot is reset back to normal boot at the end. Discovered changes (new board, replaced board, moved port) are saved with raw serial/USB evidence as proposals, taking effect only when confirmed. Scanning never flashes or modifies persistent storage.
 
-### Custom Script Slots
+### Manual Control Slots
 
-Boards not wired to a Home Assistant controller (for example, boards switched via smart plugs, PDU outlets, or local GPIO relays) can be registered as custom script slots in the `control-custom-slots` module sheet or via CLI:
+Any enabled `lab.power@1` module that does not use automatic `discover` (for example `control-custom-slots` for smart plugs, PDU outlets, or local GPIO scripts) exposes a manual slot editor in its module sheet under **Modules**, and can also be configured via CLI:
 
 ```sh
 boards slot set 10 \
+  --module control-custom-slots \
   --reset-script ./scripts/plug-cycle.sh \
   --fastboot-script ./scripts/enter-fastboot.sh \
   --label "bench-plug-1"
 
+# Arbitrary module config keys are also supported:
+boards slot set 11 --module my-power-mod --config resetOutlet=pdu-3 --config-file fastbootCmd=./fb.txt
+
 boards slot remove 10
 ```
 
-- Scripts execute on the `boardd` host as the `boardd` OS user (honoring `#!` shebangs, defaulting to `bash`) with `BOARDS_SLOT`, `BOARDS_ACTION` (`reset` or `fastboot`), and `BOARDS_BOARD` set in the environment.
-- Slots without `--fastboot-script` are reset-only and reject `fastboot` requests cleanly.
-- Processes exceeding 2 minutes are terminated along with their process group; non-zero exit codes fail the action and record trailing output in the audit log.
+- A slot's capabilities follow its `config` keys generically: any non-empty `reset*` key enables `reset`, and any non-empty `fastboot*` key enables `fastboot` (slots without a `fastboot*` key are reset-only).
+- When using `control-custom-slots`, scripts run as the `boardd` OS user (honoring `#!` shebangs, defaulting to `bash`) with `BOARDS_SLOT`, `BOARDS_ACTION` (`reset` or `fastboot`), and `BOARDS_BOARD` in the environment, and time out after 2 minutes.
 
 ## Module System
 
@@ -301,37 +304,19 @@ boards module link /path/to/my-module
 
 ## Remote Boards
 
-BoardLab supports two ways to work with boards hosted on other machines, using the exact same locking, console, boot, and flash commands as local boards:
-
-### Peer-to-Peer Federation (`remote-peer` module)
-
-Install and enable the `remote-peer` module to connect multiple BoardLab instances directly. A node can selectively export local boards to peers and mount remote peer boards into its own inventory, forwarding lease checks, console streams, and power/fastboot operations end to end.
-
-### External Lab Clusters
-
-`boardd` also includes built-in drivers for shared rack clusters managed by third-party controllers (configured via `/api/labs` and surfaced as dedicated tabs on the **Boards** page):
-
-| Cluster Type | Reset & Download Mode | Serial Console | RAM Boot & Fastboot |
-| --- | --- | --- | --- |
-| **SpacemiT BMC** | BMC HTTP API (Basic Auth) | BMC WebSocket stream | `fastboot` on cluster host over SSH |
-| **Firefly aBMC** | aBMC API over `ssh -W` tunnel | aBMC WebTTY over `ssh -W` | `fastboot` on aBMC host over SSH |
-
-- Remote lab boards are registered as `<lab>-<device>` and can be filtered by glob patterns (e.g., `sub0-*`) or pinned manually by device name or IP.
-- SSH connections use the `boardd` user's SSH keys and `~/.ssh/config` (`BatchMode`, multiplexed sockets). Boot payloads are cached on the jump host by SHA-256 (`~/.cache/troy-boards/files/`), verified before staging, and pruned after 3 days of inactivity.
-- **Note**: External BMC consoles do not enforce `boardd`'s local `serial-mux` input gate; lease enforcement applies to operations routed through BoardLab.
+Install and enable an `external-boards` module—such as the official `remote-peer` module—to federate multiple BoardLab instances peer-to-peer. A node can selectively export local slots with per-token permissions and mount remote peer boards into its own inventory, forwarding lease checks, FIFO queuing, live console streams, fastboot flashing, and RAM-boot operations end to end under the exact same CLI, Web UI, and MCP tools as local boards.
 
 ## Configuration
 
 | CLI Flag | Environment Variable | Default | Description |
 | --- | --- | --- | --- |
-| `--state-dir <dir>` | `BOARDS_STATE_DIR` | `~/.local/state/troy-boards` | Directory for SQLite database, Unix socket, SSH mux sockets, and installed modules |
+| `--state-dir <dir>` | `BOARDS_STATE_DIR` | `~/.local/state/troy-boards` | Directory for SQLite database, Unix socket, module data, and installed modules |
 | `--port <port>` | — | `38127` | HTTP port for Web UI, REST API, and `/mcp` |
 | `--host <addr,...>` | `BOARDS_HOSTS` | *(loopback only)* | Additional bind addresses besides `127.0.0.1` (e.g., a Tailscale IP) |
 | `--as <holder>` | `BOARDS_HOLDER` | `user:$USER` | Caller identity for CLI commands (`boards mcp` derives agent identity separately) |
 | — | `BOARDS_MCP_TOKEN` | — | Required Bearer token to expose `/mcp` on non-loopback `--host` interfaces |
 | — | `BOARDS_MODULES_DIR` | — | Local module tree (e.g., a `boardlab-hub` checkout) loaded directly and used as offline registry fallback |
 | — | `BOARDS_OFFICIAL_REGISTRY_URL` | *(official hub)* | Override URL for the built-in `official` module registry source |
-| — | `SERIAL_MUX_HOME` | `~/.serial-mux` | Runtime directory used when managing `serial-mux` sockets and state |
 
 ## Updating
 
@@ -352,9 +337,8 @@ Upgrading fetches the target revision, installs dependencies, rebuilds `dist/`, 
 - **Loopback by default** — The Web UI and HTTP API bind only to `127.0.0.1` unless `--host` / `BOARDS_HOSTS` is explicitly set. Every browser caller reaching `boardd` acts with the privileges of the OS user running `boardd` (including editing custom slot scripts), so extra bind addresses must be restricted to trusted private networks (such as a personal Tailnet). Requests with unrecognized `Host` headers and cross-site write requests are rejected.
 - **Authenticated remote MCP** — `/mcp` is enabled unconditionally on loopback and the local Unix socket, but returns `404` on non-loopback addresses unless `BOARDS_MCP_TOKEN` is configured and clients present `Authorization: Bearer <token>`.
 - **Local socket permissions** — The CLI communicates with `boardd` over a mode `0600` Unix domain socket inside the state directory (whose SQLite database is also mode `0600`).
-- **Write-only credentials** — Home Assistant tokens, module registry tokens, and remote lab passwords are write-only: they are never returned in API payloads, rendered in the UI, or written to logs or operation history.
-- **At-most-once hardware triggers** — Home Assistant service calls open fresh connections and retry only if TCP connection setup itself fails; once connected, requests are never resent, preventing accidental double-resets.
-- **Coordination vs. OS isolation** — Board leases and `serial-mux` input gates prevent concurrent interference among cooperating users and agents; they are not an OS privilege boundary against processes running under the same system account.
+- **Write-only credentials** — Module configuration fields declared as `type: "password"` (such as controller tokens) and module registry tokens are write-only: they are never returned in API payloads, rendered in the UI, or written to logs or operation history.
+- **Coordination vs. OS isolation** — Board leases and console input gates prevent concurrent interference among cooperating users and agents; they are not an OS privilege boundary against processes running under the same system account.
 
 ## Development
 
@@ -366,13 +350,15 @@ pnpm test               # Run Vitest suite against fake hardware harnesses
 pnpm run preview        # Launch Web UI on a fake bench (seeded boards, leases, scan & market)
 ```
 
-> **Hardware safety**: Automated tests and `pnpm run preview` always run against in-memory fake hardware (fake Home Assistant, `serial-mux`, USB sysfs, and `fastboot`). Never point tests at a live hardware lab.
+> **Hardware safety**: Automated tests and `pnpm run preview` always run against in-memory fake hardware (fake power modules, console backend, USB `sysfs`, and `fastboot`). Never point tests at a live hardware lab.
 
 ### Repository Layout
 
 | Path | Purpose |
 | --- | --- |
-| `src/server/` | `boardd` daemon: core service, SQLite store, HTTP/SSE API, MCP server (`mcp/`), module supervisor (`modules/`), remote lab drivers |
+| `src/contracts/` | Versioned capability contracts (`lab.*@1`) and input schema validator |
+| `src/kernel/` | Vendor-neutral target registry, run store, and contract router |
+| `src/server/` | `boardd` daemon: core service, SQLite store, HTTP/SSE API, local USB/fastboot hardware, MCP server (`mcp/`), module supervisor (`modules/`) |
 | `src/cli/` | `boards` command-line client |
 | `src/shared/` | Shared TypeScript types (`boardlab/types`) and client SDK (`boardlab/client`) |
 | `src/ui/` | React Web UI (`app/`, shared `components/`, domain `features/`, design-token `styles/`) |
