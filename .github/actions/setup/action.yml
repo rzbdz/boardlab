@@ -1,0 +1,14 @@
+name: Set up Node and pnpm
+description: Install Node 24 and the pnpm pinned in package.json, then install dependencies from the lockfile.
+
+runs:
+  using: composite
+  steps:
+    # pnpm/action-setup reads the version from packageManager in package.json.
+    - uses: pnpm/action-setup@v4
+    - uses: actions/setup-node@v4
+      with:
+        node-version: 24
+        cache: pnpm
+    - run: pnpm install --frozen-lockfile
+      shell: bash

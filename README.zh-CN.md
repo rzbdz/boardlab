@@ -391,7 +391,7 @@ pnpm run preview        # 使用模拟硬件与预置数据启动 Web 界面预�
 - 所有改动均在独立分支上开发，不在 `main` 分支直接提交。
 - 保持提交干净、原子且各自独立可工作，按功能模块组织；同一分支上引入代码的修复应在合并前折叠（squash/fixup）回对应提交。
 - 每个提交信息末尾须附上你本人的 DCO 签名行（`git commit -s`），不要添加 AI 署名行（如 `Co-Authored-By`）。
-- 提交前请完整运行 `pnpm run typecheck`、`pnpm run build` 与 `pnpm test` 并确保通过。
+- 提交前请完整运行 `pnpm run typecheck`、`pnpm run build` 与 `pnpm test` 并确保通过。GitHub Actions 会在每个拉取请求上运行同样的检查。
 - 操作真实开发板前必须先拿锁，用完及时放锁；未经实验室所有者允许，切勿在真实实验室上执行硬件扫描。
 
 ## 开源许可

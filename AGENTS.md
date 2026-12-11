@@ -88,6 +88,8 @@ These hold across the whole codebase; the directory guides say where each is enf
   pnpm test
   ```
 
+  GitHub Actions ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs the same steps on every pull request and push to `main`, as separate `typecheck`, `build` and `test` jobs; a pull request is ready only when they pass. Before changing the workflow, run it locally with [act](https://github.com/nektos/act): `act pull_request --artifact-server-path /tmp/act-artifacts`.
+
 - boardd runs from `dist/`, so a build changes what the next start runs. Restart a live boardd only when no board is locked and no scan is running.
 
 ## Branches and commits
