@@ -13,7 +13,7 @@ import { SerialMux, startAlias, stopAlias, stopAll } from './serial-mux.ts'
 import { BoardService } from './service.ts'
 import { createGitUpdateDriver } from './updates.ts'
 
-export async function startBoardd(options: { stateDir: string, port?: number, hosts?: string[], uiDir?: string | null, firmwareDir?: string, modulesDir?: string | null }) {
+export async function startBoardd(options: { stateDir: string, port?: number, hosts?: string[], uiDir?: string | null, modulesDir?: string | null }) {
   const db = openDatabase(join(options.stateDir, 'boards.sqlite'))
   const mux = new SerialMux()
   const socketPath = socketPathFor(options.stateDir)
@@ -21,7 +21,6 @@ export async function startBoardd(options: { stateDir: string, port?: number, ho
     db, ha: homeAssistant,
     mux: { open: (alias, token) => mux.open(alias, { token }), gate: (alias, gate) => mux.gate(alias, gate), online: alias => mux.daemons().some(daemon => daemon.alias === alias && !!daemon.device), stopAll: () => stopAll(mux), start: (adapter, alias) => startAlias(mux, adapter, alias), stop: alias => stopAlias(mux, alias) },
     hardware: { usb: () => listUsb(), serialAdapters: () => listSerialAdapters(), fastboot: fastbootTool, scripts: scriptRunner },
-    firmwareDir: options.firmwareDir,
     modulesDir: options.modulesDir === undefined ? (process.env.BOARDS_MODULES_DIR || null) : options.modulesDir,
     managedModulesDir: join(options.stateDir, 'modules'),
     stateDir: options.stateDir,

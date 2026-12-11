@@ -1,61 +1,98 @@
 # Repository Guidelines
 
-## What this is
+This file is the baseline for everyone who changes BoardLab, people and agents alike. Each source directory has its own `AGENTS.md` with the detailed rules for that layer; read the one closest to the files you change as well as this one. Where they differ, the closer file wins for its directory.
 
-boardlab is the development board lab: the boardd service, the `boards` CLI and its web page, and the Claude skill that teaches the CLI.
+## Overview
 
-- `src/server`: boardd. It reaches local hardware only through Home Assistant, serial-mux and fastboot, and boards in a remote lab only through that lab's own web API and its jump host.
-- `src/cli`: the `boards` CLI; `boards serve` runs boardd.
-- `src/shared`: the client library and the types the CLI, the web page and other programs share.
-- `src/ui`: the web page boardd serves.
-- `firmware/`: the firmware boardd loads, registered in `firmware.json` with each file's sha256.
-- `skills/boards`: the Claude skill for the `boards` CLI.
+BoardLab is a shared lab platform for physical development boards: the `boardd` daemon, the `boards` CLI, the web page boardd serves, a built-in MCP server, the client library (`boardlab/client`, `boardlab/types`) and the Claude skill in `skills/boards`.
 
-boardlab is standalone. It must not depend on any agent framework, chat host or backend that uses it; those reach boards only through the `boards` CLI, the skill, or the client library.
+BoardLab is standalone. Nothing in this repository may depend on an agent framework, chat host or orchestration backend. Other programs reach boards only through the MCP server (`boards mcp`, `/mcp`), the `boards` CLI, the skill or the client library.
+
+## Upstream first
+
+BoardLab is developed in one upstream repository, and every change is meant to land there. There are no downstream variants.
+
+- **Never create downstream-only changes.** No patches kept only on a deployed checkout, no long-lived private forks or branches, no edits to `dist/`, no hand-patched installed modules in a state directory, no "temporary" local hacks.
+- **Make every change upstreamable.** Work on a topic branch, keep the change generic, and ship it with its tests and documentation. Site-specific values (addresses, slot numbers, credentials, lab names) belong in settings, configuration or a module, never in code.
+- **Tell the user every time.** When you finish a change in this repository, end your report by telling the user that the change should be submitted upstream as a merge request (pull request), and offer to prepare the branch and the description. Do this for small changes too. If the user wants to keep a change only for themselves, explain that BoardLab does not carry downstream patches and propose the generic form that upstream can take.
+- **Say so before you start** when a request can only be met by a site-specific change. Propose the upstreamable alternative (a setting, a module, a module source) first.
+- **Modules go upstream too.** Changes to an official module belong in the `boardlab-hub` repository, or in the module's own repository for third-party modules; never patch an installed copy.
+- Do not push, open merge requests or contact maintainers yourself unless the user asks you to.
+
+## Layout
+
+Dependencies flow downward only. Details live in each directory's `AGENTS.md`.
+
+| Path | What it is |
+| --- | --- |
+| [`src/contracts/`](src/contracts/AGENTS.md) | Versioned capability contracts and their input schemas. No internal imports. |
+| [`src/kernel/`](src/kernel/AGENTS.md) | Target registry, run store and the router every provider call goes through. Imports only `src/contracts/`. |
+| [`src/shared/`](src/shared/AGENTS.md) | Client library and the types shared by the server, CLI, web page and other programs. |
+| [`src/server/`](src/server/AGENTS.md) | boardd: service, HTTP API, database, hardware and lab drivers, providers, scan, updates. |
+| [`src/server/modules/`](src/server/modules/AGENTS.md) | Out-of-process modules: manager, process protocol, bridges, marketplace, module firmware. |
+| [`src/server/mcp/`](src/server/mcp/AGENTS.md) | The MCP server: transports, sessions, identity and tool groups. |
+| [`src/cli/`](src/cli/AGENTS.md) | The `boards` CLI. |
+| [`src/ui/`](src/ui/AGENTS.md) | The React web page. |
+| [`tests/`](tests/AGENTS.md) | Vitest suites, the fake hardware bench and test helpers. |
+| `scripts/` | `build.mjs` (esbuild into `dist/`) and `preview.mjs` (the web page on fake hardware). |
+| `skills/boards/` | The Claude skill for the board workflow. Public text. |
+
+Firmware is not part of this repository. Boot firmware and the scan probe ship in modules (`firmware-default`, `tools-scan`) from `boardlab-hub`.
+
+## Code conventions
+
+- **Runtime**: Node.js 24 or later, ESM (`"type": "module"`), strict TypeScript. Relative imports carry their `.ts` / `.tsx` extension; Node built-ins use the `node:` prefix (including `node:sqlite`).
+- **No runtime dependencies**: `package.json` has only `devDependencies`, bundled by esbuild or used by tests. Adding a runtime dependency needs the maintainer's agreement.
+- **Size**: Do not grow the large legacy files (`src/server/service.ts`, `src/server/modules/manager.ts`) with new subsystems. Put a new capability in its own focused file and wire it in thinly. Per-directory size limits are in the directory guides.
+- **Languages**: Code, comments, commit messages and every `AGENTS.md` are in English. Text users see (web page, CLI output and help, server error messages) is Simplified Chinese with Chinese punctuation (`，`, `。`, `：`) and a space on each side of Latin words inside Chinese text.
+- **Comments** explain why, not what. Match the density and idiom of the surrounding code.
+
+## Security invariants
+
+These hold across the whole codebase; the directory guides say where each is enforced.
+
+- HTTP listens on `127.0.0.1` unless `--host` / `BOARDS_HOSTS` adds addresses. Unknown `Host` headers and cross-site writes are rejected.
+- `/mcp` is served on loopback and the Unix socket; on any other address only when `BOARDS_MCP_TOKEN` is set, with `Authorization: Bearer <token>` required.
+- An MCP session never acts as a person (`user:*`), so human-only actions such as taking a lock by force stay unreachable over MCP. Ending a session releases its leases and withdraws its queue entries.
+- The state database and the Unix socket are mode `0600`. Credentials (Home Assistant tokens, module source tokens, lab passwords) are write-only: never returned by the API, shown on the page, logged or recorded in history.
+- A Home Assistant call is retried only when the connection could not be opened; once connected it is never sent again.
 
 ## Reference implementations (`ref/`)
 
-`ref/` holds other implementations of a board lab, cloned for study only. It is excluded in `.git/info/exclude` and is not part of this project.
+`ref/` holds other board-lab implementations, cloned for study only. It is excluded through `.git/info/exclude` and is not part of this project.
 
-- Study them for **what a feature must achieve**: the objects it exposes, its states, its user-visible behaviour and the edge cases it handles. Design goals may be taken from them.
-- **Never take code, types, names, file layout, comments, configuration formats, user-facing strings or tests from `ref/`**, and never import, vendor or copy files from it. A rename or a translation of their code is still their code.
-- **Do not let the reference decide our architecture.** We choose our own contracts and structure first, then implement them. Convenience in a reference is not an argument for its structure.
-- `ref/` stays out of the build, the type check, the tests and the package. Nothing under `src/` may reference it.
+- You may study what a feature must achieve: the objects, states, user-visible behaviour and edge cases.
+- Never take code, types, names, file layout, comments, configuration formats, user-facing strings or tests from `ref/`, and never import, vendor or copy from it. A rename or translation is still their code.
+- Design our contracts and structure first. Convenience in a reference is not an argument for its structure.
+- `ref/` stays out of the build, type check, tests and packages. No tracked file references it.
 
-## Public Code and Internal Materials
+## Public repository and `internal/`
 
-- `internal/` holds local, private materials such as plans, development notes, acceptance reports, screenshots and raw serial logs.
-- **Never commit, publish, or include any part of `internal/` in release artifacts.** Keep the `/internal/` rule in `.gitignore`. Do not bypass it with `git add -f` or any other mechanism.
-- Preserve internal materials locally; do not delete them when organizing the repository. Their absence in a fresh clone must not prevent building or running the project.
-- `README.md` and the files under `skills/` are public. Do not copy internal plans or acceptance records into them, and keep out personal information, private addresses, credentials, Home Assistant tokens and local logs.
-- Do not commit state databases, CLI tokens, dependencies or build output. Before committing, inspect `git diff --cached --name-only` and the staged content.
+- `internal/` holds private local material: plans, notes, acceptance reports, screenshots, raw serial logs. Never commit, publish or package any of it; keep `/internal/` in `.gitignore` and never bypass it with `git add -f`. Keep it when tidying up; a fresh clone must build, run and pass the tests without it.
+- Every tracked file is public. Keep out personal information, private hostnames and URLs, internal lab identifiers, credentials, state databases, CLI tokens, dependencies, build output and raw logs.
+- Before committing, check `git diff --cached --name-only` and read the staged diff.
 
-## Branches and Merging
+## Hardware safety and validation
 
-- Develop every change on a dedicated branch, never directly on `main`.
-- Before merging into `main`, rewrite the branch into clean commits organized by functional module, each complete and working on its own. Fold fixes for code introduced on the same branch into the commit they belong to.
-- A `fix:` commit on `main` is only for a defect in code already on `main`.
+- People and agents share one set of board locks. Take the lock before resetting, entering download mode, booting, flashing or typing on a console of a real board, and release it afterwards.
+- A scan resets every slot it touches and restarts the serial daemons. Run one on a real lab only when its owner asks and no board is locked.
+- Automated tests use the fake bench only, never a real lab or the live state directory. See [`tests/AGENTS.md`](tests/AGENTS.md).
+- Check UI changes in `pnpm run preview`, which runs boardd on the fake bench in a temporary directory.
+- Run before every change is handed over:
 
-## Commits
+  ```sh
+  pnpm install
+  pnpm run typecheck
+  pnpm run build
+  pnpm test
+  ```
 
-- Use a concise subject and a short body describing the final change and its purpose. Do not include a development diary.
-- End every commit message with the repository owner's own `Signed-off-by` trailer only. Never add AI attribution trailers such as `Co-Authored-By`.
-- When amending, review the complete resulting diff and rewrite the message if the scope changed.
-- Every commit must carry an OpenPGP signature made with the configured signing key, including amended or rewritten commits. Verify with `git verify-commit`. If signing fails, report it instead of committing unsigned.
-- Keep this file in English.
+- boardd runs from `dist/`, so a build changes what the next start runs. Restart a live boardd only when no board is locked and no scan is running.
 
-## Hardware Safety
+## Branches and commits
 
-- People and Claude share one set of board locks. Take the lock before resetting, entering fastboot, booting or typing on a console, and release it afterwards. Tests must use fake hardware, never the real lab.
-- A scan resets every slot it touches; run one on the real lab only when the owner asks for it.
-
-## Validation
-
-```sh
-pnpm install
-pnpm run typecheck
-pnpm run build
-pnpm test
-```
-
-boardd runs from this checkout's `dist/`, so a build changes what the next boardd start runs. Restart the service only when no board is locked.
+- Develop every change on a dedicated topic branch, never on `main`.
+- Before merging, rewrite the branch into clean commits, one functional change each, each complete and passing on its own. Fold fixes for code introduced on the same branch into the commit they belong to. A `fix:` commit on `main` is only for a defect already on `main`.
+- A commit message has a concise subject and a body that describes the final change and its purpose, with no development diary. When amending or rebasing, rewrite the message to match the resulting diff.
+- End every commit message with the repository owner's `Signed-off-by` (`git commit -s`). Never add AI attribution such as `Co-Authored-By` or `Generated with`.
+- Agents commit without an OpenPGP signature (pass `--no-gpg-sign` if signing is configured); the maintainer signs when merging into `main`.

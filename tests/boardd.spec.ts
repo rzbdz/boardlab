@@ -9,7 +9,6 @@ import { BoardsClient } from '../src/shared/client.ts'
 import { parseArgs } from '../src/cli/main.ts'
 import { openDatabase } from '../src/server/db.ts'
 import { groupEntities, homeAssistant, type HaClient } from '../src/server/ha.ts'
-import { readFirmware } from '../src/server/firmware.ts'
 import { adapterPortName, diffUsb, listSerialAdapters, type SerialAdapter, type UsbDevice } from '../src/server/hardware.ts'
 import { serve } from '../src/server/http.ts'
 import { encodeMessage, FrameDecoder, SerialMux, startAlias, type MuxSession } from '../src/server/serial-mux.ts'
@@ -20,25 +19,46 @@ import { deviceFilter, jumpStage, type LabConfig, type LabDevice, type LabDriver
 import { Bench } from './fakes/bench.ts'
 
 let dir: string
-beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'boards-')) })
-afterEach(() => rmSync(dir, { recursive: true, force: true }))
+let services: BoardService[] = []
+beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'boards-')); services = [] })
+afterEach(() => {
+  for (const s of services) s.modulesManager.stopAll()
+  rmSync(dir, { recursive: true, force: true })
+})
 
-/** Ship a firmware file the way firmware/ does: the file plus its firmware.json entry. */
+function track(svc: BoardService): BoardService {
+  services.push(svc)
+  return svc
+}
+
+/** Register an enabled firmware module providing `purpose` for `soc` under `dir/modules`. */
 function shipFirmware(purpose: string, content: string, soc = 'k3') {
-  const firmwareDir = join(dir, 'firmware')
-  mkdirSync(firmwareDir, { recursive: true })
-  const manifest = join(firmwareDir, 'firmware.json')
-  const entries = existsSync(manifest) ? JSON.parse(readFileSync(manifest, 'utf8')) : []
-  writeFileSync(join(firmwareDir, `${purpose}.bin`), content)
-  entries.push({ soc, purpose, file: `${purpose}.bin`, sha256: createHash('sha256').update(content).digest('hex') })
-  writeFileSync(manifest, JSON.stringify(entries))
-  return join(firmwareDir, `${purpose}.bin`)
+  const modId = `test-fw-${soc}-${purpose}`
+  const modDir = join(dir, 'modules', modId)
+  mkdirSync(modDir, { recursive: true })
+  const file = join(modDir, `${purpose}.bin`)
+  writeFileSync(file, content)
+  // Firmware modules only serve files; their process may exit at once without affecting resolution.
+  writeFileSync(join(modDir, 'manifest.json'), JSON.stringify({
+    id: modId,
+    name: `测试固件 (${purpose})`,
+    category: 'firmware',
+    version: '0.1.0',
+    entry: `${process.execPath} -e 0`,
+    contracts: ['lab.firmware@1'],
+    ui: {
+      title: '测试固件',
+      files: [{ key: purpose, soc, label: purpose, defaultPath: `${purpose}.bin` }],
+    },
+  }))
+  for (const s of services) s.modulesManager.scanAndLoad()
+  return file
 }
 
 /** HA access is entered on the web page and slots come from discovery; tests seed both directly. */
 function service(bench = new Bench([]), now?: () => number, sleep?: (ms: number) => Promise<void>) {
   const db = openDatabase(join(dir, 'boards.sqlite'))
-  const svc = new BoardService({ ...bench.options(db, { firmwareDir: join(dir, 'firmware') }), now, sleep })
+  const svc = track(new BoardService({ ...bench.options(db, { modulesDir: join(dir, 'modules') }), now, sleep }))
   db.prepare(`INSERT INTO settings(key, value) VALUES('ha.url', 'http://ha.test:8123'), ('ha.token', 'secret-token-value')`).run()
   svc.confirmSlots('user:troy', [0, 1].map(slot => ({ slot, resetEntity: `switch.ctrl_001_board_${slot}_reset`, fastbootEntity: `button.ctrl_001_board_${slot}_fastboot_mode` })))
   svc.addBoard('user:troy', { name: 'com260', slot: 1, product: 'k3_com260', chips: [{ serialPath: '/dev/ttyUSB1', alias: 'com260', downloadUsbPath: '3-2.3' }] })
@@ -385,7 +405,7 @@ describe('script slots', () => {
   it('serializes concurrent console bindings from restores and proposal applies', async () => {
     const bench = new Bench([{ slot: 4, serial: ['/dev/serial/by-path/a', '/dev/serial/by-path/b'], usb: [] }])
     const db = openDatabase(join(dir, 'boards.sqlite'))
-    const base = bench.options(db, { firmwareDir: join(dir, 'firmware') })
+    const base = bench.options(db)
     const inFlight = new Map<string, number>()
     const maxInFlight = new Map<string, number>()
     const svc = new BoardService({
@@ -453,7 +473,7 @@ describe('console and firmware', () => {
     await expect(svc.send('com260', { holder: 'user:troy' }, { text: 'x' })).rejects.toThrow(/请先拿/)
   })
 
-  it('only stages its own firmware whose content still matches firmware.json', async () => {
+  it('lists and stages firmware provided by enabled modules and rejects disabled or missing firmware', async () => {
     const bench = new Bench([])
     const svc = service(bench)
     const file = shipFirmware('minor-board-info', 'image-v1')
@@ -461,15 +481,17 @@ describe('console and firmware', () => {
     await svc.lock('com260', 'user:troy', '读型号')
     await svc.stage('com260', { holder: 'user:troy' }, { firmware: 'minor-board-info' })
     expect(bench.staged.get('3-2.3')).toBe(file)
-    await expect(svc.stage('com260', { holder: 'user:troy' }, { firmware: 'fsbl' })).rejects.toThrow(/没有自带 k3 的固件 fsbl/)
-    writeFileSync(file, 'tampered')
-    await expect(svc.stage('com260', { holder: 'user:troy' }, { firmware: 'minor-board-info' })).rejects.toThrow(/sha256 与 firmware.json 不符/)
-  })
+    await expect(svc.stage('com260', { holder: 'user:troy' }, { firmware: 'fsbl' })).rejects.toThrow(/没有已启用模块提供 k3 的固件 fsbl/)
+    svc.toggleModule('user:troy', 'test-fw-k3-minor-board-info', false)
+    expect(svc.firmware()).toEqual([])
+    await expect(svc.stage('com260', { holder: 'user:troy' }, { firmware: 'minor-board-info' })).rejects.toThrow(/没有已启用模块提供 k3 的固件 minor-board-info/)
 
-  it('ships firmware whose files match the sha256 in firmware.json', () => {
-    const shipped = readFirmware(join(import.meta.dirname, '../firmware'))
-    expect(shipped.map(item => `${item.soc}/${item.purpose}`).sort()).toEqual(['k3/fsbl', 'k3/minor-board-info', 'k3/u-boot-opensbi'])
-    for (const item of shipped) expect(createHash('sha256').update(readFileSync(item.path)).digest('hex')).toBe(item.sha256)
+    // Ambiguity across SoCs rejects when the board's SoC is unknown.
+    svc.addBoard('user:troy', { name: 'mystery', slot: 0, chips: [{ serialPath: '/dev/ttyUSB0', alias: 'mystery', downloadUsbPath: '3-2.4' }] })
+    shipFirmware('fsbl', 'k3-fsbl', 'k3')
+    shipFirmware('fsbl', 'k1-fsbl', 'k1')
+    await svc.lock('mystery', 'user:troy', '测试多 SoC 冲突')
+    await expect(svc.stage('mystery', { holder: 'user:troy' }, { firmware: 'fsbl' })).rejects.toThrow(/有多个 SoC 的固件叫 fsbl/)
   })
 
   it('boots from RAM by staging each file in order once the download port is back', async () => {
@@ -477,8 +499,8 @@ describe('console and firmware', () => {
     bench.usbPresent.push({ path: '3-2.3', usbId: '361c:1001', serial: '????????????', product: null })
     const order: string[] = []
     const run = bench.options().hardware.fastboot.run
-    const svc = new BoardService({ ...bench.options(openDatabase(join(dir, 'boot.sqlite')), { firmwareDir: join(dir, 'firmware') }), sleep: async () => {}, bootTiming: { firstMs: 0, laterMs: 0, waitMs: 2, pollMs: 1, fastbootSettleMs: 0 },
-      hardware: { ...bench.options().hardware, fastboot: { run: async args => { if (args[2] === 'stage') order.push(args[3]!); return run(args) } } } })
+    const svc = track(new BoardService({ ...bench.options(openDatabase(join(dir, 'boot.sqlite')), { modulesDir: join(dir, 'modules') }), sleep: async () => {}, bootTiming: { firstMs: 0, laterMs: 0, waitMs: 2, pollMs: 1, fastbootSettleMs: 0 },
+      hardware: { ...bench.options().hardware, fastboot: { run: async args => { if (args[2] === 'stage') order.push(args[3]!); return run(args) } } } }))
     svc.addBoard('user:troy', { name: 'com260', slot: 1, chips: [{ serialPath: '/dev/ttyUSB1', alias: 'com260', downloadUsbPath: '3-2.3' }] })
     const files = ['FSBL.bin', 'u-boot-opensbi.itb', 'Image.itb'].map(name => { const file = join(dir, name); writeFileSync(file, name); return file })
     const fsbl = shipFirmware('fsbl', 'shipped FSBL')
@@ -491,11 +513,11 @@ describe('console and firmware', () => {
     expect(output).toContain('1. ' + files[0])
     expect(svc.detail('com260').actions.filter(action => action.kind === 'boot').map(action => action.ok)).toEqual([true, true, true])
 
-    // A bare name is boardd's own firmware, checked against firmware.json like any stage.
+    // A bare name resolves to module-provided firmware.
     order.length = 0
     await svc.boot('com260', claude, { files: ['fsbl', files[2]!] })
     expect(order).toEqual([fsbl, files[2]])
-    await expect(svc.boot('com260', claude, { files: ['u-boot-opensbi', files[2]!] })).rejects.toThrow(/没有自带固件 u-boot-opensbi/)
+    await expect(svc.boot('com260', claude, { files: ['u-boot-opensbi', files[2]!] })).rejects.toThrow(/没有已启用模块提供固件 u-boot-opensbi/)
 
     // A stage that never brings the port back stops the boot before the next file.
     order.length = 0
@@ -544,7 +566,7 @@ class FakeLab implements LabDriver {
 
 function labService(lab = new FakeLab()) {
   const bench = new Bench([])
-  const svc = new BoardService({ ...bench.options(openDatabase(join(dir, 'lab.sqlite')), { firmwareDir: join(dir, 'firmware') }), labs: { lab1: lab }, sleep: async () => {}, bootTiming: { firstMs: 0, laterMs: 0, waitMs: 2, pollMs: 1, fastbootSettleMs: 0 } })
+  const svc = track(new BoardService({ ...bench.options(openDatabase(join(dir, 'lab.sqlite')), { modulesDir: join(dir, 'modules') }), labs: { lab1: lab }, sleep: async () => {}, bootTiming: { firstMs: 0, laterMs: 0, waitMs: 2, pollMs: 1, fastbootSettleMs: 0 } }))
   svc.addBoard('user:troy', { name: 'com260', slot: 1, chips: [{ serialPath: '/dev/ttyUSB1', alias: 'com260', downloadUsbPath: '3-2.3' }] })
   return { svc, lab, bench }
 }

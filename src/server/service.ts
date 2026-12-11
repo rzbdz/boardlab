@@ -11,7 +11,6 @@ import type {
   Proposal, ProposalKind, Scan, ScanRow, SendResult, Slot, State, TargetDetail, TargetSummary, UpdateChannel, UpdatesSummary, UpgradeResult, Waiter,
 } from '../shared/types.ts'
 import { transaction } from './db.ts'
-import { readFirmware } from './firmware.ts'
 import type { HaClient, HaConfig } from './ha.ts'
 import { adapterPortName, stageAndContinue, type FastbootRunner, type ScriptRunner, type SerialAdapter, type UsbDevice } from './hardware.ts'
 import { Kernel, KernelError, Registry, Router, RunStore, type LeaseClaims } from '../kernel/index.ts'
@@ -22,6 +21,7 @@ import { formatToml, type TomlTable } from './toml.ts'
 import { DEFAULT_TIMING, runScan, ScanCancelled, type ScanTiming } from './scan.ts'
 import type { MuxSession } from './serial-mux.ts'
 import type { DynamicToolAdapter, McpToolDefinition } from './mcp/types.ts'
+import { listModuleFirmware, resolveModuleFirmware } from './modules/firmware.ts'
 import { ModuleManager } from './modules/manager.ts'
 import { ExternalBridgeError } from './modules/external-bridge.ts'
 import { defaultRepoRoot, readBuildInfo, readSourceInfo, reconcileBoardlabUpdate, type CurrentBuildInfo, type SourceBuildInfo, type UpdateCheckResult, type UpdateDriver } from './updates.ts'
@@ -64,8 +64,6 @@ export interface ServiceOptions {
   sleep?: (ms: number) => Promise<void>
   scanTiming?: ScanTiming
   bootTiming?: BootTiming
-  /** firmware/: firmware.json and the files it lists. */
-  firmwareDir?: string
   /** Managed directory for installed modules, registry caches, and staging. */
   managedModulesDir?: string | null
   /** boardd state directory, passed to modules for isolated module data. */
@@ -85,7 +83,7 @@ export interface ServiceOptions {
  * starts, and the board resets about 2 s later; `fastbootSettleMs` waits that out.
  */
 export interface BootTiming { firstMs: number, laterMs: number, waitMs: number, pollMs: number, fastbootSettleMs: number }
-/** What `boards boot` and `boards stage` take as one of boardd's own firmware files rather than a path. */
+/** What `boards boot` and `boards stage` take as a named module firmware rather than a file path. */
 const FIRMWARE_NAME = /^[a-z0-9][a-z0-9-]*$/
 const BOOT_TIMING: BootTiming = { firstMs: 8_000, laterMs: 3_000, waitMs: 20_000, pollMs: 500, fastbootSettleMs: 6_000 }
 /** A kernel FIT is tens of MB. */
@@ -385,7 +383,7 @@ export class BoardService {
   }
 
   firmware(): Firmware[] {
-    return readFirmware(this.options.firmwareDir)
+    return listModuleFirmware(this.modulesManager)
   }
 
   private record(actor: string, board: string | null, kind: string, detail: string | null, ok: boolean, message: string | null = null) {
@@ -983,7 +981,7 @@ export class BoardService {
         const fw = this.verifiedFirmware(path, target.soc)
         return { path: fw.path, sha256: fw.sha256, name: basename(fw.path) }
       }
-      if (!isAbsolute(path)) throw new BoardError('invalid', `镜像文件要用绝对路径或 boardd 自带固件的名字：${path}`)
+      if (!isAbsolute(path)) throw new BoardError('invalid', `镜像文件要用绝对路径或已启用模块提供的固件名：${path}`)
       let data: Buffer
       try { data = readFileSync(path) } catch { throw new BoardError('invalid', `读不到镜像文件：${path}`) }
       if (!data.length) throw new BoardError('invalid', `镜像文件是空的：${path}`)
@@ -1169,10 +1167,10 @@ export class BoardService {
         rawFiles = ['fsbl', 'u-boot-opensbi', rawFiles[0]!]
       }
     }
-    // A bare name is one of boardd's own firmware files; anything else is a file on this machine.
+    // A bare name resolves to firmware provided by an enabled module; anything else is a file on this machine.
     const files = rawFiles.map(path => {
       if (FIRMWARE_NAME.test(path)) { const firmware = this.verifiedFirmware(path, target.soc); return { path: firmware.path, sha256: firmware.sha256, name: basename(firmware.path) } }
-      if (!isAbsolute(path)) throw new BoardError('invalid', `启动文件要用绝对路径或 boardd 自带固件的名字：${path}`)
+      if (!isAbsolute(path)) throw new BoardError('invalid', `启动文件要用绝对路径或已启用模块提供的固件名：${path}`)
       let data: Buffer
       try { data = readFileSync(path) } catch { throw new BoardError('invalid', `读不到启动文件：${path}`) }
       if (!data.length) throw new BoardError('invalid', `启动文件是空的：${path}`)
@@ -1235,29 +1233,11 @@ export class BoardService {
       : { kind: 'local' }
   }
 
-  /** A firmware file by purpose, preferring enabled firmware/scan modules before falling back to firmware.json. */
+  /** Resolve a firmware file by purpose from enabled firmware and scan modules. */
   private verifiedFirmware(purpose: string, soc: string | null): Firmware {
-    if ((purpose === 'fsbl' || purpose === 'u-boot-opensbi') && (!soc || soc === 'k3')) {
-      const fromMod = this.modulesManager.resolveFile('firmware-default', purpose)
-      if (fromMod) {
-        return { soc: soc ?? 'k3', purpose, path: fromMod.path, sha256: fromMod.sha256, note: fromMod.isCustom ? '来自默认引导固件模块（自定义上传）' : '来自默认引导固件模块' }
-      }
-    }
-    if (purpose === 'minor-board-info' && (!soc || soc === 'k3')) {
-      const fromScan = this.modulesManager.resolveFile('tools-scan', 'minor-board-info')
-      if (fromScan) {
-        return { soc: soc ?? 'k3', purpose, path: fromScan.path, sha256: fromScan.sha256, note: fromScan.isCustom ? '来自一键扫描模块（自定义上传）' : '来自一键扫描模块' }
-      }
-    }
-    const matches = this.firmware().filter(item => item.purpose === purpose && (!soc || item.soc === soc))
-    if (!matches.length) throw new BoardError('not-found', `boardd 没有自带${soc ? ` ${soc} 的` : ''}固件 ${purpose}（见仓库的 firmware/firmware.json）`)
-    if (matches.length > 1) throw new BoardError('invalid', `有多个 SoC 的固件叫 ${purpose}，这块板的 SoC 未知`)
-    const image = matches[0]!
-    let actual: string
-    try { actual = createHash('sha256').update(readFileSync(image.path)).digest('hex') }
-    catch { throw new BoardError('invalid', `固件文件不可读：${image.path}`) }
-    if (actual !== image.sha256) throw new BoardError('invalid', `固件 ${image.path} 的 sha256 与 firmware.json 不符，拒绝加载`)
-    return image
+    return resolveModuleFirmware(this.modulesManager, purpose, soc, (code, message) => {
+      throw new BoardError(code, message)
+    })
   }
 
   // ---------- Home Assistant ----------
@@ -2439,10 +2419,7 @@ export class BoardService {
       cancelled: () => this.scanAbort?.cancelled ?? false,
     }
     let minorPath: string | null = null
-    const scanModFile = this.modulesManager.resolveFile('tools-scan', 'minor-board-info')
-    if (scanModFile) {
-      minorPath = scanModFile.path
-    } else if (this.firmware().some(item => item.soc === 'k3' && item.purpose === 'minor-board-info')) {
+    if (this.firmware().some(item => item.soc === 'k3' && item.purpose === 'minor-board-info')) {
       try { minorPath = this.verifiedFirmware('minor-board-info', 'k3').path }
       catch (error) { report.step(null, 'prepare', (error as Error).message) }
     }

@@ -59,6 +59,7 @@ export interface ModuleUiConsoleView {
 
 export interface ModuleUiFile {
   key: string
+  soc?: string
   label: string
   description?: string
   defaultPath: string

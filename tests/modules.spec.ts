@@ -826,23 +826,31 @@ createInterface({ input: process.stdin }).on('line', (l) => {
       const haConf = await client.moduleConfig('control-home-assistant')
       expect(haConf.config.url).toBe('http://ha.local:8123')
 
-      // 2. Module file upload & restore-default on tools-scan
+      // 2. Module file upload & restore-default on tools-scan, and firmware catalog listing from enabled modules
+      const fwBefore = (await client.state()).firmware
+      expect(fwBefore.map(f => `${f.soc}/${f.purpose}`).sort()).toEqual(['k3/fsbl', 'k3/minor-board-info', 'k3/u-boot-opensbi'])
+      expect(fwBefore.find(f => f.purpose === 'minor-board-info')?.note).toContain('一键扫描')
+      expect(fwBefore.find(f => f.purpose === 'fsbl')?.note).toContain('默认引导固件')
       const scanModBefore = await client.module('tools-scan')
       expect(scanModBefore.files?.[0]?.isCustom).toBe(false)
       const uploaded = await client.uploadModuleFile('tools-scan', 'minor-board-info', 'custom-minor.bin', Buffer.from('CUSTOM-MINOR-FW').toString('base64'))
       expect(uploaded.isCustom).toBe(true)
       expect(uploaded.filename).toBe('custom-minor.bin')
       expect(uploaded.size).toBe(15)
+      expect((await client.state()).firmware.find(f => f.purpose === 'minor-board-info')?.note).toContain('自定义上传')
       const restored = await client.restoreModuleFile('tools-scan', 'minor-board-info')
       expect(restored.isCustom).toBe(false)
       expect(restored.size).toBe(16)
 
-      // 3. Disabling tools-scan blocks startScan
+      // 3. Disabling tools-scan blocks startScan and hides minor-board-info from firmware catalog
       await client.toggleModule('tools-scan', false)
+      expect((await client.state()).firmware.some(f => f.purpose === 'minor-board-info')).toBe(false)
       await expect(svc.startScan('user:troy', { confirmed: true })).rejects.toThrow(/一键扫描模块已禁用/)
       await client.toggleModule('tools-scan', true)
+      expect((await client.state()).firmware.some(f => f.purpose === 'minor-board-info')).toBe(true)
 
-      // 4. firmware-default auto-prepends default fsbl + u-boot-opensbi on single-file boot
+      // 4. firmware-default auto-prepends default fsbl + u-boot-opensbi on single-file boot,
+      //    bare names resolve from enabled modules, and disabled/unknown names fail with not-found
       svc.confirmSlots('user:troy', [{ slot: 1, resetEntity: 'switch.r1', fastbootEntity: 'button.f1' }])
       svc.addBoard('user:troy', { name: 'k3-test', slot: 1, chips: [{ die: 'die0', downloadUsbPath: '1-1', usbId: '361c:1001' }] })
       const lock = await svc.lock('k3-test', 'user:troy', 'boot test')
@@ -853,6 +861,25 @@ createInterface({ input: process.stdin }).on('line', (l) => {
       expect(stagedFiles[0]).toMatch(/FSBL\.bin$/)
       expect(stagedFiles[1]).toMatch(/u-boot-opensbi\.itb$/)
       expect(stagedFiles[2]).toBe(kernelPath)
+
+      // Bare names resolve to module files
+      stagedFiles.length = 0
+      await svc.boot('k3-test', { holder: 'user:troy', token: lock.token }, { files: ['fsbl', 'u-boot-opensbi', kernelPath] })
+      expect(stagedFiles).toHaveLength(3)
+      expect(stagedFiles[0]).toMatch(/FSBL\.bin$/)
+      expect(stagedFiles[1]).toMatch(/u-boot-opensbi\.itb$/)
+      expect(stagedFiles[2]).toBe(kernelPath)
+
+      // Unknown firmware name gives not-found error with module hint
+      await expect(svc.stage('k3-test', { holder: 'user:troy', token: lock.token }, { firmware: 'unknown-fw' }))
+        .rejects.toMatchObject({ code: 'not-found', message: expect.stringMatching(/firmware-default/) })
+
+      // Disabling firmware-default hides its firmware and rejects bare-name resolution
+      await client.toggleModule('firmware-default', false)
+      expect((await client.state()).firmware.map(f => f.purpose)).toEqual(['minor-board-info'])
+      await expect(svc.boot('k3-test', { holder: 'user:troy', token: lock.token }, { files: ['fsbl', 'u-boot-opensbi', kernelPath] }))
+        .rejects.toMatchObject({ code: 'not-found', message: expect.stringMatching(/firmware-default/) })
+      await client.toggleModule('firmware-default', true)
     } finally {
       await server.close()
       svc.modulesManager.stopAll()

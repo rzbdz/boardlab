@@ -156,7 +156,7 @@ export interface Action {
   message: string | null
 }
 
-/** A firmware file boardd ships in firmware/, listed in its firmware.json. */
+/** A firmware file provided by an enabled module (e.g. firmware-default or tools-scan). */
 export interface Firmware { soc: string, purpose: string, path: string, sha256: string, note: string | null }
 
 export type ScanStatus = 'running' | 'done' | 'failed' | 'cancelled'
@@ -326,6 +326,7 @@ export interface ModuleUiConsoleView {
 
 export interface ModuleUiFile {
   key: string
+  soc?: string
   label: string
   description?: string
   defaultPath: string

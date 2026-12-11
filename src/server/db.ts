@@ -75,7 +75,7 @@ export function openDatabase(file: string): DatabaseSync {
       insecure_tls INTEGER NOT NULL DEFAULT 0,
       last_sync_at TEXT, last_error TEXT, created_at TEXT NOT NULL
     );
-    -- Firmware used to be registered here; it now ships in firmware/.
+    -- Legacy images table removed; firmware is now supplied by out-of-process modules.
     DROP TABLE IF EXISTS images;
   `)
   const addColumn = (table: string, column: string, declaration: string) => {

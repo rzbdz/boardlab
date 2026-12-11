@@ -25,7 +25,7 @@ BoardLab consists of four components:
   - [Slots, Boards, and Chips](#slots-boards-and-chips)
   - [Leases, Queue, and Preemption](#leases-queue-and-preemption)
   - [Serial Console Input Gate](#serial-console-input-gate)
-  - [RAM Boot and Built-in Firmware](#ram-boot-and-built-in-firmware)
+  - [RAM Boot and Module Firmware](#ram-boot-and-module-firmware)
   - [One-Click Hardware Scan](#one-click-hardware-scan)
   - [Custom Script Slots](#custom-script-slots)
 - [Module System](#module-system)
@@ -162,7 +162,7 @@ systemctl --user enable --now boardd.service
 | `boards console <board>[.<die>]` | Stream live serial output (read-only; `Ctrl-C` to exit) |
 | `boards send <board>[.<die>] <text> [--wait <regex>]` | Send input to the serial console and optionally wait for matching output |
 | `boards log <board>[.<die>] [--lines N]` | Print recent serial console backlog |
-| `boards firmware` / `boards stage <board>[.<die>] <name>` | List built-in firmware; stage a single built-in firmware image into RAM |
+| `boards firmware` / `boards stage <board>[.<die>] <name>` | List the firmware enabled modules provide; stage one image into RAM |
 | `boards boot <board>[.<die>] <firmware\|file>...` | Sequentially load boot images into RAM and execute without writing flash |
 | `boards flash <board>[.<die>] <partition> <file> [--reboot]` | Flash a partition via `fastboot` (works identically for local and remote boards) |
 | `boards ha set <url> [--token-stdin]` / `boards ha test` | Configure and verify Home Assistant connection and sync controller slots |
@@ -187,7 +187,7 @@ boards mcp config
 - **`stdio` transport**: `boards mcp` (one lightweight bridge process per agent session, talking to `boardd` over the local Unix socket).
 - **Streamable HTTP transport**: `http://127.0.0.1:38127/mcp`.
 
-Key agent behaviors and safety guarantees (see [docs/mcp-architecture.md](docs/mcp-architecture.md)):
+Key agent behaviors and safety guarantees (see [src/server/mcp/AGENTS.md](src/server/mcp/AGENTS.md)):
 
 - **Dynamic tools and resources** — Exposes built-in `board_*` and `boardlab_*` tools, dynamic `mod_*` tools registered by enabled modules, and read-only resources (`boardlab://state`, `boardlab://updates`, `boardlab://firmware`, `boardlab://boards/{name}/log`).
 - **Non-human identity enforcement** — MCP sessions always act under an agent holder prefix (`claude:<session>`, `dsh:...`, `workspace:...`, `agent:...`, or `mcp:...`) and are rejected if configured as `user:*`. Human-only operations such as `steal` are inaccessible over MCP.
@@ -234,22 +234,24 @@ When a board is locked, `boardd` enables the `serial-mux` input gate on every UA
 - Direct `smtty` sessions must pass `--token <token>` (or `SERIAL_MUX_TOKEN`, printed by `boards lock`); unauthenticated keystrokes are dropped with a lock holder notice.
 - When unlocked, the input gate is open. If the host runs an older `serial-mux` without `input-gate` support, locking still succeeds, but the board surfaces an explicit warning and logs it in history. `boardd` re-applies active gates automatically after daemon or `serial-mux` restarts.
 
-### RAM Boot and Built-in Firmware
+### RAM Boot and Module Firmware
 
 `boards boot <board>[.<die>] <file>...` loads a sequence of boot payloads into RAM through the chip's USB download port:
 
 1. Place the board into download mode first (`boards fastboot <board>`).
 2. For each image—typically `FSBL`, `U-Boot/OpenSBI`, and a kernel FIT (`Image.itb`)—`boardd` computes its SHA-256, runs `fastboot stage` followed by `fastboot continue`, and waits for the USB download port to re-enumerate before staging the next payload.
-3. Each argument can be an absolute file path or the name of a built-in firmware image. When the `firmware-default` module is enabled, passing only a kernel image automatically prepends the default `fsbl` and `u-boot-opensbi` stages.
+3. Each argument can be an absolute file path or the name of a firmware image provided by an enabled module. When the `firmware-default` module is enabled, passing only a kernel image automatically prepends the default `fsbl` and `u-boot-opensbi` stages.
 
 RAM boot never writes to non-volatile flash or alters persistent board environment.
 
-Built-in firmware lives in [`firmware/`](firmware/README.md) and is indexed in [`firmware/firmware.json`](firmware/firmware.json) with mandatory SHA-256 checksums verified before every load:
+The repository ships no firmware. Named images come from enabled modules, which declare them as module files; a disabled module's images are neither listed nor used:
 
-| Firmware Name | Purpose |
-| --- | --- |
-| `minor-board-info` | Probe payload loaded into RAM during one-click scans to read K3 board model metadata |
-| `fsbl`, `u-boot-opensbi` | First- and second-stage bootloaders for RAM-booting custom kernels |
+| Firmware Name | Module | Purpose |
+| --- | --- | --- |
+| `minor-board-info` | `tools-scan` | Probe payload loaded into RAM during one-click scans to read K3 board model metadata |
+| `fsbl`, `u-boot-opensbi` | `firmware-default` | First- and second-stage bootloaders for RAM-booting custom kernels |
+
+Each image can be replaced from the module's page under **Modules** and restored to the module's default.
 
 ### One-Click Hardware Scan
 
@@ -374,10 +376,10 @@ pnpm run preview        # Launch Web UI on a fake bench (seeded boards, leases, 
 | `src/cli/` | `boards` command-line client |
 | `src/shared/` | Shared TypeScript types (`boardlab/types`) and client SDK (`boardlab/client`) |
 | `src/ui/` | React Web UI (`app/`, shared `components/`, domain `features/`, design-token `styles/`) |
-| `firmware/` | Built-in probe and bootloader binaries registered with SHA-256 checksums in `firmware.json` |
 | `skills/boards/` | Claude Code skill teaching MCP and CLI board workflows |
-| `docs/` | Architecture references ([Web UI Architecture](docs/ui-architecture.md), [MCP Server Architecture](docs/mcp-architecture.md)) |
 | `tests/` | Unit and integration test suites using simulated hardware |
+
+Each source directory has its own `AGENTS.md` with the rules for that layer, under the baseline in the root [AGENTS.md](AGENTS.md).
 
 `boardd` executes directly from `dist/`, so running `pnpm run build` updates what the next `boardd` start runs. Restart a live `boardd` instance only when no boards are locked.
 
@@ -385,6 +387,7 @@ pnpm run preview        # Launch Web UI on a fake bench (seeded boards, leases, 
 
 Please read [AGENTS.md](AGENTS.md) before contributing—its repository guidelines apply equally to human contributors and AI agents.
 
+- Contribute every change upstream as a merge request. BoardLab does not carry downstream patches: no local-only changes to a deployed checkout, its `dist/` or installed modules.
 - Develop every change on a dedicated topic branch rather than directly on `main`.
 - Keep commits atomic, self-contained, and organized by functional module; fold fixups into the commit they belong to before merging.
 - Sign off every commit under the Developer Certificate of Origin (`git commit -s`), without AI attribution trailers.
