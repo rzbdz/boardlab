@@ -21,7 +21,16 @@ Vitest suites (`*.spec.ts`), run with `pnpm test`. They run against fake hardwar
 - **Never real hardware**: no real device nodes, no real Home Assistant, no real lab, no live state directory (`~/.local/state/troy-boards`), no running boardd. Inject the bench through `BoardService` options.
 - **Isolated**: each test makes its own temporary state directory and removes it. Do not depend on the order of tests, on files outside the repository except through `helpers/hub.ts`, or on the host's `PATH`; give spawned modules the `PATH` they need. Tests that need the hub checkout skip with `skipIf` when it is missing.
 - **No fixed sleeps**: wait for a condition with a bounded poll (`waitFor`) and fake the clock where the code takes one (`now`, `sleep`, timings in options). A test that passes only because a sleep was long enough is a broken test.
-- **Network**: only the test that syncs the official module source from the real GitLab touches the network. Keep it that way; every other source test uses a temporary hub.
+- **Network**: the only network test (syncing the official module source from the real GitLab) is opt-in with `BOARDS_TEST_NETWORK=1`, which CI does not set. Run it by hand when changing the module marketplace or the official source; every other source test stays offline.
 - **Timeouts**: give tests that start processes an explicit timeout instead of raising the global default.
+- **Coverage with every change**: a new feature comes with tests for what it does and how it fails (invalid input, missing module, lock held, and so on). A change to existing behaviour updates the tests that cover it in the same commit.
 - **Regression tests**: a bug fix comes with a test that fails without the fix. Show that it failed when you report the fix.
+- **No bypasses**: a test passes because the code is right, never because the test was bent. Do not:
+  - skip, disable or delete a failing test (`skip`, `todo`, `skipIf` outside the hub and network rules above, commenting it out), or commit `.only`;
+  - weaken an assertion until it passes (dropping checks, loosening an exact match, asserting on a mock instead of the result), or rewrite the expected value to match wrong output;
+  - mock or stub the code under test, or fake the layer the test is meant to exercise;
+  - add test-only branches to production code (checks for `NODE_ENV`, `VITEST` or similar) or special-case test inputs;
+  - catch and swallow the error a test should surface, or raise timeouts and retries to hide a race.
+
+  If a test is wrong, fix it and say why in the commit message. If a test cannot pass for a reason outside the change, stop and report it instead of working around it.
 - **Flaky is failing**: a test that fails intermittently is fixed at its cause, not retried or skipped.

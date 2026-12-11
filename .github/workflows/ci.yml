@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  typecheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+      - run: pnpm run typecheck
+
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+      - run: pnpm run build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+          retention-days: 7
+
+  # The tests start the built dist/cli.js, so they run on the build job's output.
+  test:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
+      # Module integration tests need the boardlab-hub sources and skip
+      # without them. Set the repository variable BOARDLAB_HUB_REPOSITORY
+      # (owner/name) to run them.
+      - if: vars.BOARDLAB_HUB_REPOSITORY != ''
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ vars.BOARDLAB_HUB_REPOSITORY }}
+          path: .hub
+      - run: pnpm test
+        env:
+          BOARDS_TEST_HUB: ${{ vars.BOARDLAB_HUB_REPOSITORY != '' && format('{0}/.hub', github.workspace) || '' }}

@@ -78,6 +78,7 @@ These hold across the whole codebase; the directory guides say where each is enf
 - A scan resets every slot it touches and restarts the serial daemons. Run one on a real lab only when its owner asks and no board is locked.
 - Automated tests use the fake bench only, never a real lab or the live state directory. See [`tests/AGENTS.md`](tests/AGENTS.md).
 - Check UI changes in `pnpm run preview`, which runs boardd on the fake bench in a temporary directory.
+- **Every change ships with its tests.** A new feature adds tests for its behaviour, including its error paths; a bug fix adds a regression test that fails without the fix; a change to existing behaviour updates the tests that cover it. The whole suite must pass, not only the new tests. A test is made to pass by fixing the code, never by weakening or bypassing the test; see the rules in [`tests/AGENTS.md`](tests/AGENTS.md).
 - Run before every change is handed over:
 
   ```sh
@@ -86,6 +87,8 @@ These hold across the whole codebase; the directory guides say where each is enf
   pnpm run build
   pnpm test
   ```
+
+  GitHub Actions ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs the same steps on every pull request and push to `main`, as separate `typecheck`, `build` and `test` jobs; a pull request is ready only when they pass. Before changing the workflow, run it locally with [act](https://github.com/nektos/act): `act pull_request --artifact-server-path /tmp/act-artifacts`.
 
 - boardd runs from `dist/`, so a build changes what the next start runs. Restart a live boardd only when no board is locked and no scan is running.
 

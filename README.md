@@ -391,7 +391,7 @@ Please read [AGENTS.md](AGENTS.md) before contributing—its repository guidelin
 - Develop every change on a dedicated topic branch rather than directly on `main`.
 - Keep commits atomic, self-contained, and organized by functional module; fold fixups into the commit they belong to before merging.
 - Sign off every commit under the Developer Certificate of Origin (`git commit -s`), without AI attribution trailers.
-- Ensure `pnpm run typecheck`, `pnpm run build`, and `pnpm test` pass before submitting changes.
+- Ensure `pnpm run typecheck`, `pnpm run build`, and `pnpm test` pass before submitting changes. GitHub Actions runs the same checks on every pull request.
 - Always acquire a board lock before operating on real hardware, and never trigger a hardware scan on a shared lab without the lab owner's permission.
 
 ## License
