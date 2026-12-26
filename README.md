@@ -32,6 +32,7 @@ BoardLab consists of four components:
 - [Remote Boards](#remote-boards)
 - [Configuration](#configuration)
 - [Updating](#updating)
+  - [Migration and operations](#migration-and-operations)
 - [Security Model](#security-model)
 - [Development](#development)
 - [Contributing](#contributing)
@@ -346,6 +347,8 @@ boards upgrade --channel preview
 ```
 
 Upgrading fetches the target revision, installs dependencies, rebuilds `dist/`, and restarts `boardd` (when supervised by `systemd`). To protect active debugging sessions, `boardd` refuses to upgrade or restart while any board is locked or a scan is in progress. Available module updates are reported alongside core updates.
+
+See [Migration and operations](docs/migration.md) for release handover, rollback, registry onboarding, and compatibility guidance.
 
 ## Security Model
 
