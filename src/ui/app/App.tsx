@@ -26,9 +26,11 @@ import { ConfirmDialog } from './ConfirmDialog.tsx'
 import { ShellContext, type ConfirmOptions, type FeatureDescriptor, type SectionId } from './context.ts'
 import { IdentityDialog } from './IdentityDialog.tsx'
 import { ModuleTabPage } from './ModuleTabPage.tsx'
+import { RefreshError } from './RefreshError.tsx'
 import { Sidebar, type SidebarItem } from './Sidebar.tsx'
 import { useTheme } from './theme.ts'
 import { TopBar } from './TopBar.tsx'
+import { refreshErrorMessage } from './refreshError.ts'
 
 const FEATURES: FeatureDescriptor[] = [boardsFeature, scanFeature, modulesFeature, historyFeature, settingsFeature, debugFeature]
 
@@ -72,6 +74,7 @@ export function App() {
   const [modules, setModules] = useState<ModuleInfo[]>([])
   const [route, setRoute] = useState(parseHash)
   const [connected, setConnected] = useState(true)
+  const [loadError, setLoadError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [refreshKey, setRefreshKey] = useState(0)
   const [toasts, setToasts] = useState<ToastItem[]>([])
@@ -98,8 +101,12 @@ export function App() {
       setState(next)
       setModules(mods.modules)
       setConnected(true)
-    } catch {
+      setLoadError(null)
+    } catch (error) {
       setConnected(false)
+      const message = refreshErrorMessage(error)
+      setLoadError(message)
+      toast(message, true)
     }
     setRefreshKey(key => key + 1)
   }, [])
@@ -266,7 +273,7 @@ export function App() {
 
         <main className={`main ${activeModuleTab?.layout === 'full' ? 'main-full' : ''}`.trim()}>
           {!state ? (
-            <Panel><EmptyState description="加载中…" /></Panel>
+            <Panel>{loadError ? <RefreshError message={loadError} onRetry={() => void refresh()} /> : <EmptyState description="加载中…" />}</Panel>
           ) : (
             <ShellContext.Provider
               value={{
