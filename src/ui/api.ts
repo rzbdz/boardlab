@@ -9,16 +9,36 @@ export function appPath(path: string): string {
   const url = new URL(path.replace(/^\/+/, ''), document.baseURI)
   return `${url.pathname}${url.search}${url.hash}`
 }
+/** Names boardd accepts in X-Boards-User; the same rule the server applies before it builds `user:<name>`. */
+export const NAME_PATTERN = /^[A-Za-z0-9_.@-]{1,40}$/
+
+/** A stored name is sent in an HTTP header, which fetch rejects unless it is ISO-8859-1, and boardd ignores anything outside NAME_PATTERN. */
+export function validIdentity(name: string | null | undefined): string {
+  if (!name || !NAME_PATTERN.test(name)) return ''
+  // The pattern is ASCII-only, so a matching name is always safe to put in a header.
+  for (let i = 0; i < name.length; i++) if (name.charCodeAt(i) > 0xff) return ''
+  return name
+}
+
 /** The name this browser acts under; empty means boardd's local user. */
 export const identity = {
-  get: () => localStorage.getItem(USER_KEY) ?? '',
-  set: (name: string) => name ? localStorage.setItem(USER_KEY, name) : localStorage.removeItem(USER_KEY),
+  get: () => validIdentity(localStorage.getItem(USER_KEY)),
+  set: (name: string) => {
+    const clean = validIdentity(name.trim())
+    if (clean) localStorage.setItem(USER_KEY, clean)
+    else localStorage.removeItem(USER_KEY)
+  },
+}
+
+/** The X-Boards-User header for the current identity, or no header when the browser has no usable name. */
+export function identityHeaders(): Record<string, string> {
+  const user = identity.get()
+  return user ? { 'X-Boards-User': user } : {}
 }
 
 async function call<T>(method: 'GET' | 'POST', path: string, body?: unknown): Promise<T> {
-  const user = identity.get()
   const response = await fetch(appPath(path), {
-    method, headers: { ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...(user ? { 'X-Boards-User': user } : {}) },
+    method, headers: { ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...identityHeaders() },
     body: body === undefined ? undefined : JSON.stringify(body),
   })
   const text = await response.text()
@@ -45,11 +65,10 @@ export const api = {
   fastbootStatus: (board: string, die?: string) => call<FastbootStatus>('GET', `/api/fastboot/status?board=${encodeURIComponent(board)}${die ? `&die=${encodeURIComponent(die)}` : ''}`),
   fastbootCommand: (board: string, action: 'erase' | 'reboot' | 'getvar', input: { die?: string, arg?: string } = {}) => call<{ output: string }>('POST', '/api/fastboot/command', { board, action, ...input }),
   flashUpload: async (board: string, partition: string, file: File, options: { die?: string, reboot?: boolean } = {}): Promise<{ output: string }> => {
-    const user = identity.get()
     const q = new URLSearchParams({ board, partition, filename: file.name, ...(options.die ? { die: options.die } : {}), ...(options.reboot ? { reboot: '1' } : {}) })
     const response = await fetch(appPath(`/api/flash/upload?${q.toString()}`), {
       method: 'POST',
-      headers: { 'Content-Type': 'application/octet-stream', ...(user ? { 'X-Boards-User': user } : {}) },
+      headers: { 'Content-Type': 'application/octet-stream', ...identityHeaders() },
       body: file,
     })
     const text = await response.text()
@@ -61,11 +80,10 @@ export const api = {
     return JSON.parse(text) as { output: string }
   },
   bootUpload: async (board: string, file: File, options: { die?: string } = {}): Promise<{ output: string }> => {
-    const user = identity.get()
     const q = new URLSearchParams({ board, filename: file.name, ...(options.die ? { die: options.die } : {}) })
     const response = await fetch(appPath(`/api/boot/upload?${q.toString()}`), {
       method: 'POST',
-      headers: { 'Content-Type': 'application/octet-stream', ...(user ? { 'X-Boards-User': user } : {}) },
+      headers: { 'Content-Type': 'application/octet-stream', ...identityHeaders() },
       body: file,
     })
     const text = await response.text()
