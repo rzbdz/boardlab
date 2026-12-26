@@ -369,6 +369,7 @@ async function handleBinaryUpload(
 export async function serve(service: BoardService, options: ServeOptions): Promise<{ http: Server[], unix: Server, mcp: BoardMcpServer, close(): Promise<void> }> {
   const basePath = normalizeBasePath(options.basePath)
   const api = createApi(service, basePath)
+  const unixApi = basePath ? createApi(service) : api
   const mcp = new BoardMcpServer(service, service.mcpToolAdapter(), {
     ...options.mcpOptions,
     mcpToken: options.mcpToken ?? options.mcpOptions?.mcpToken,
@@ -473,7 +474,7 @@ export async function serve(service: BoardService, options: ServeOptions): Promi
     if (pathname === '/mcp') {
       return void mcp.handleHttp(request, response, { holder, owner: osUser, local: true, listener: 'unix' }).catch(err => send(response, 500, { error: (err as Error).message }))
     }
-    void api(request, response, { holder, local: true })
+    void unixApi(request, response, { holder, local: true })
   })
 
   const http: Server[] = []
