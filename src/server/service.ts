@@ -188,7 +188,10 @@ export class BoardService {
   }
 
   private iso(offset = 0) { return new Date(this.now() + offset).toISOString() }
-  private emit(event: BoardEvent) { this.events.emit('event', event) }
+  private emit(event: BoardEvent) {
+    this.events.emit('event', event)
+    this.modulesManager?.publishEvent(event)
+  }
   private changed(board: string | null) { this.emit({ type: 'changed', board }) }
 
   // ---------- reads ----------
