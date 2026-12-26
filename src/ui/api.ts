@@ -4,6 +4,11 @@ import type { BoardDetail, FastbootStatus, HaDiscovery, HaSettings, HistoryRespo
 export class ApiError extends Error { constructor(readonly status: number, message: string) { super(message) } }
 
 const USER_KEY = 'boards.user'
+export function appPath(path: string): string {
+  if (typeof document === 'undefined') return path
+  const url = new URL(path.replace(/^\/+/, ''), document.baseURI)
+  return `${url.pathname}${url.search}${url.hash}`
+}
 /** The name this browser acts under; empty means boardd's local user. */
 export const identity = {
   get: () => localStorage.getItem(USER_KEY) ?? '',
@@ -12,7 +17,7 @@ export const identity = {
 
 async function call<T>(method: 'GET' | 'POST', path: string, body?: unknown): Promise<T> {
   const user = identity.get()
-  const response = await fetch(path, {
+  const response = await fetch(appPath(path), {
     method, headers: { ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...(user ? { 'X-Boards-User': user } : {}) },
     body: body === undefined ? undefined : JSON.stringify(body),
   })
@@ -42,7 +47,7 @@ export const api = {
   flashUpload: async (board: string, partition: string, file: File, options: { die?: string, reboot?: boolean } = {}): Promise<{ output: string }> => {
     const user = identity.get()
     const q = new URLSearchParams({ board, partition, filename: file.name, ...(options.die ? { die: options.die } : {}), ...(options.reboot ? { reboot: '1' } : {}) })
-    const response = await fetch(`/api/flash/upload?${q.toString()}`, {
+    const response = await fetch(appPath(`/api/flash/upload?${q.toString()}`), {
       method: 'POST',
       headers: { 'Content-Type': 'application/octet-stream', ...(user ? { 'X-Boards-User': user } : {}) },
       body: file,
@@ -58,7 +63,7 @@ export const api = {
   bootUpload: async (board: string, file: File, options: { die?: string } = {}): Promise<{ output: string }> => {
     const user = identity.get()
     const q = new URLSearchParams({ board, filename: file.name, ...(options.die ? { die: options.die } : {}) })
-    const response = await fetch(`/api/boot/upload?${q.toString()}`, {
+    const response = await fetch(appPath(`/api/boot/upload?${q.toString()}`), {
       method: 'POST',
       headers: { 'Content-Type': 'application/octet-stream', ...(user ? { 'X-Boards-User': user } : {}) },
       body: file,
