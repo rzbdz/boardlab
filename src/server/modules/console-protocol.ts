@@ -1,0 +1,59 @@
+/** Versioned manager IPC messages for the generic console-backend capability. */
+
+export const CONSOLE_BACKEND_PROTOCOL = 'boardlab.console-backend/1'
+export const CONSOLE_BACKEND_PROTOCOL_HEADER = 'x-boardlab-console-backend'
+
+export interface ConsoleBackendHello {
+  alias: string
+  device: string | null
+  baud: number
+  transport: string
+}
+
+export interface ConsoleBackendOnlineEvent {
+  aliases: string[]
+}
+
+export type ConsoleBackendSessionEvent =
+  | { type: 'hello', value: ConsoleBackendHello }
+  | { type: 'history', value: string[] }
+  | { type: 'output', value: Buffer }
+  | { type: 'closed', value: string }
+
+function record(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' ? value as Record<string, unknown> : null
+}
+
+export function parseOnlineEvent(value: unknown): ConsoleBackendOnlineEvent | null {
+  const input = record(value)
+  if (!input || !Array.isArray(input.aliases)) return null
+  if (!input.aliases.every(alias => typeof alias === 'string' && alias.length > 0)) return null
+  return { aliases: [...new Set(input.aliases)] }
+}
+
+export function parseSessionEvent(type: string, value: unknown, fallbackAlias: string, transport: string): ConsoleBackendSessionEvent | null {
+  if (type === 'hello') {
+    const input = record(value)
+    if (!input) return null
+    const baud = typeof input.baud === 'number' && Number.isFinite(input.baud) && input.baud > 0 ? input.baud : 115200
+    return {
+      type,
+      value: {
+        alias: typeof input.alias === 'string' && input.alias ? input.alias : fallbackAlias,
+        device: typeof input.device === 'string' ? input.device : null,
+        baud,
+        transport: typeof input.transport === 'string' && input.transport ? input.transport : transport,
+      },
+    }
+  }
+  if (type === 'history') {
+    return { type, value: Array.isArray(value) ? value.filter((line): line is string => typeof line === 'string') : [] }
+  }
+  if (type === 'output') {
+    const input = record(value)
+    if (typeof input?.dataBase64 !== 'string') return null
+    try { return { type, value: Buffer.from(input.dataBase64, 'base64') } } catch { return null }
+  }
+  if (type === 'closed') return { type, value: typeof value === 'string' ? value : 'closed' }
+  return null
+}
