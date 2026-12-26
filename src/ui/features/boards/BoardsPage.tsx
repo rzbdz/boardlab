@@ -66,6 +66,21 @@ export function BoardsPage() {
 
   const shownBoards = activeView === 'remote' ? remoteBoards : localBoards
 
+  const boardGroups = useMemo(() => {
+    const groups = new Map<string, Board[]>()
+    for (const board of shownBoards) {
+      const label = board.remote
+        ? board.remote.peerLabel
+        : board.lab
+          ? `实验室 ${board.lab.id}`
+          : '本机工作台'
+      const list = groups.get(label) ?? []
+      list.push(board)
+      groups.set(label, list)
+    }
+    return [...groups.entries()]
+  }, [shownBoards])
+
   const freeCount = state.boards.filter(b => !b.lease).length
   const mineCount = state.boards.filter(b => b.lease?.holder === you).length
   const summary = `${freeCount} 块空闲${mineCount ? `，你正在用 ${mineCount} 块` : ''}`
@@ -125,16 +140,21 @@ export function BoardsPage() {
 
       {activeView !== 'empty' ? (
         shownBoards.length > 0 ? (
-          <Panel>
-            <GroupedList>
-              {shownBoards.map(board => {
+          <div className="board-groups">
+            {boardGroups.map(([group, boards]) => <section key={group} className="board-group">
+              <div className="board-group-heading">
+                <span>{group}</span>
+                <span className="board-group-count">{boards.length}</span>
+              </div>
+              <div className="board-card-grid">
+              {boards.map(board => {
                 const meta = getBoardRowMeta(board, state.slots, you)
                 const nextWaiter = board.waiters[0]
                 const nextLabel = nextWaiter ? holderOn(board, nextWaiter.holder, you).label : null
                 return (
                   <Row
                     key={board.name}
-                    className="board-row"
+                    className="board-row board-card"
                     data-board={board.name}
                     onActivate={() => setSheet({ boardName: board.name, tab: hasConsole && meta.mine && meta.canConsole ? 'console' : 'overview' })}
                   >
@@ -200,8 +220,9 @@ export function BoardsPage() {
                   </Row>
                 )
               })}
-            </GroupedList>
-          </Panel>
+              </div>
+            </section>)}
+          </div>
         ) : (
           <Panel>
             <EmptyState
