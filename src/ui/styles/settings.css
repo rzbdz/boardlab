@@ -1,7 +1,16 @@
 /* Settings Feature: module auto-sync configuration panel. */
 
 .settings-page {
-  max-width: 720px;
+  max-width: 880px;
+}
+
+.settings-page > .panel {
+  box-shadow: var(--panel-shadow);
+  transition: border-color .14s ease, transform .14s ease;
+}
+
+.settings-page > .panel:hover {
+  border-color: var(--border-strong);
 }
 
 .settings-card-head {
@@ -28,7 +37,7 @@
 
 .settings-card-title {
   margin: 0;
-  font-size: var(--text-md);
+  font-size: 18px;
   font-weight: 600;
   color: var(--fg);
   line-height: 1.35;
