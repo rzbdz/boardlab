@@ -288,6 +288,57 @@
   word-break: break-all;
 }
 
+.console-line {
+  display: grid;
+  grid-template-columns: minmax(42px, auto) minmax(62px, auto) minmax(0, 1fr);
+  gap: var(--space-2);
+  min-height: 1.6em;
+}
+
+.console-rail {
+  color: var(--term-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.console-timestamp {
+  color: var(--term-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.console-text {
+  min-width: 0;
+}
+
+.console-highlight-warning,
+.console-highlight-error {
+  font-weight: 600;
+}
+
+.console-highlight-warning,
+.console-level-warning .console-text {
+  color: var(--warning);
+}
+
+.console-highlight-error,
+.console-level-error .console-text {
+  color: var(--danger);
+}
+
+.console-replay-btn {
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  cursor: pointer;
+  font-size: var(--text-xs);
+}
+
+.console-replay-btn:disabled {
+  color: var(--term-muted);
+  cursor: not-allowed;
+}
+
 .console-input-row {
   display: flex;
   align-items: center;

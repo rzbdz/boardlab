@@ -1,6 +1,7 @@
 /** Serial Console component: SSE stream, die switcher, follow-scroll, lock-gated input. */
 import { useEffect, useRef, useState } from 'react'
 import { StatusDot } from './Primitives.tsx'
+import { asConsoleEvent, consoleLines, formatConsoleTimestamp, highlightConsoleText, type ConsoleEvent } from './consoleFormat.ts'
 
 export interface ConsoleDie {
   die: string
@@ -24,8 +25,11 @@ export function Console({
   const [selectedDie, setSelectedDie] = useState<string | undefined>(onlineDies[0]?.die)
   const [text, setText] = useState('')
   const [status, setStatus] = useState<'connecting' | 'live' | 'closed' | 'retry'>('connecting')
-  const outputRef = useRef<HTMLPreElement>(null)
+  const outputRef = useRef<HTMLDivElement>(null)
   const sendingRef = useRef(Promise.resolve())
+  const [lines, setLines] = useState<ConsoleEvent[]>([])
+  const [history, setHistory] = useState<ConsoleEvent[]>([])
+  const [replayMode, setReplayMode] = useState(false)
 
   const activeDie = onlineDies.some(d => d.die === selectedDie) ? selectedDie : onlineDies[0]?.die
 
@@ -34,15 +38,18 @@ export function Console({
       setStatus('closed')
       return
     }
-    const pre = outputRef.current
-    if (!pre) return
-    pre.textContent = ''
+    if (!outputRef.current) return
+    setLines([])
+    setHistory([])
+    setReplayMode(false)
     setStatus('connecting')
 
-    const append = (chunk: string) => {
-      const stick = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 12
-      pre.textContent = (pre.textContent + chunk).slice(-200_000)
-      if (stick) pre.scrollTop = pre.scrollHeight
+    const append = (value: unknown, historical = false) => {
+      const event = asConsoleEvent(value)
+      const timestamped = event.timestamp ? event : { ...event, timestamp: new Date().toISOString() }
+      const next = consoleLines(timestamped)
+      if (historical) setHistory(current => [...current, ...next].slice(-500))
+      setLines(current => [...current, ...next].slice(-1000))
     }
 
     const query = activeDie
@@ -51,12 +58,12 @@ export function Console({
     const source = new EventSource(query)
 
     source.addEventListener('history', event => {
-      const lines = JSON.parse((event as MessageEvent).data) as string[]
-      append(lines.length ? `${lines.join('\n')}\n` : '')
+      const entries = JSON.parse((event as MessageEvent).data) as unknown[]
+      entries.forEach(entry => append(entry, true))
       setStatus('live')
     })
     source.addEventListener('output', event => {
-      append(JSON.parse((event as MessageEvent).data) as string)
+      append(JSON.parse((event as MessageEvent).data))
     })
     source.addEventListener('closed', () => setStatus('closed'))
     source.onerror = () => setStatus('retry')
@@ -79,6 +86,13 @@ export function Console({
   const statusText = !onlineDies.length
     ? '没有在线串口'
     : { connecting: '连接中…', live: '实时串口', closed: '串口已关闭', retry: '连接中断，重试中…' }[status]
+
+  const visibleLines = replayMode ? history : lines
+
+  useEffect(() => {
+    const output = outputRef.current
+    if (output && !replayMode) output.scrollTop = output.scrollHeight
+  }, [lines, replayMode])
 
   return (
     <div className="console-box">
@@ -103,10 +117,23 @@ export function Console({
             </div>
           )}
           <span>{canSend ? '可输入' : '只读'}</span>
+          <button type="button" className="console-replay-btn" onClick={() => setReplayMode(value => !value)} disabled={!history.length}>
+            {replayMode ? '返回实时' : '重放历史'}
+          </button>
         </div>
       </div>
 
-      <pre ref={outputRef} className="console-output" data-testid="console-output" />
+      <div ref={outputRef} className="console-output" data-testid="console-output" aria-live="polite">
+        {visibleLines.map((line, index) => (
+          <div className={`console-line console-level-${line.level ?? 'info'}`} key={`${index}:${line.timestamp ?? ''}:${line.text}`}>
+            <span className="console-rail" aria-hidden="true">{line.phase || '·'}</span>
+            {line.timestamp && <time className="console-timestamp">{formatConsoleTimestamp(line.timestamp)}</time>}
+            <span className="console-text">{highlightConsoleText(line.text).map((token, tokenIndex) => (
+              <span className={`console-highlight-${token.emphasis}`} key={`${tokenIndex}:${token.text}`}>{token.text}</span>
+            ))}</span>
+          </div>
+        ))}
+      </div>
 
       <form
         className="console-input-row"

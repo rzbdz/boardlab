@@ -1,6 +1,8 @@
 /** Barrel exports for shared feature-agnostic components. */
 export { Button, IconButton, type ButtonProps, type ButtonVariant, type IconButtonProps } from './Button.tsx'
 export { Console, type ConsoleDie } from './Console.tsx'
+export { asConsoleEvent, consoleLines, formatConsoleTimestamp, highlightConsoleText } from './consoleFormat.ts'
+export type { ConsoleEvent, ConsoleLevel, ConsoleToken } from './consoleFormat.ts'
 export { Dialog } from './Dialog.tsx'
 export { Field, SearchField } from './Field.tsx'
 export {
