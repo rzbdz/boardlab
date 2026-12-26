@@ -29,7 +29,7 @@
   color-scheme: light;
 
   /* Surfaces & Canvas */
-  --canvas: #F3F5F8;
+  --canvas: #EEF1F5;
   --surface: #FFFFFF;
   --surface-subtle: #F7F9FC;
   --surface-hover: #F5F7FA;
@@ -111,9 +111,9 @@
   --space-16: 64px;
 
   /* Layout */
-  --sidebar-w: 240px;
-  --topbar-h: 52px;
-  --content-max: 960px;
+  --sidebar-w: 224px;
+  --topbar-h: 56px;
+  --content-max: 1240px;
 
   /* Typography */
   --sans: "Inter", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif;
@@ -123,7 +123,7 @@
 [data-theme="dark"] {
   color-scheme: dark;
 
-  --canvas: #0E1116;
+  --canvas: #0D1015;
   --surface: #161B23;
   --surface-subtle: #1C222D;
   --surface-hover: #1E2530;
