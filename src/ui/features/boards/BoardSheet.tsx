@@ -18,8 +18,9 @@ import { buildBoardMenu } from './boardMenu.ts'
 import type { BoardPrompt } from './BoardPromptDialog.tsx'
 import { BOARD_MODE_LABEL, boardControlLabel, getBoardRowMeta, holderOn } from './boardState.ts'
 import { ModuleConsoleFrame } from './ModuleConsoleFrame.tsx'
+import { BoardLogs } from './BoardLogs.tsx'
 
-export type BoardSheetTab = 'overview' | 'conn' | 'console' | `console:${string}`
+export type BoardSheetTab = 'overview' | 'conn' | 'logs' | 'console' | `console:${string}`
 
 export function BoardSheet({
   board,
@@ -134,6 +135,7 @@ export function BoardSheet({
       tabs={[
         { key: 'overview', label: '概览' },
         ...consoleTabs.map(item => ({ key: item.key, label: item.label })),
+        { key: 'logs', label: '日志' },
         { key: 'conn', label: '连接' },
       ]}
       activeTab={effectiveTab}
@@ -201,6 +203,7 @@ export function BoardSheet({
       )}
 
       {effectiveTab === 'conn' && <KvList items={connItems} />}
+      {effectiveTab === 'logs' && <BoardLogs board={board} />}
     </Sheet>
   )
 }
