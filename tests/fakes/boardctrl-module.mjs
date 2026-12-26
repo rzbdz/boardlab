@@ -26,18 +26,39 @@ const server = createServer(async (request, response) => {
     response.write('event: changed\ndata: {}\n\n')
     return
   }
+  if (request.url === '/console/events' && request.method === 'GET') {
+    response.writeHead(200, { 'Content-Type': 'text/event-stream', Connection: 'keep-alive' })
+    response.write('event: online\ndata: {"aliases":["fake-backend-s1"]}\n\n')
+    return
+  }
   if (request.url?.startsWith('/boards/console') && request.method === 'GET') {
     response.writeHead(200, { 'Content-Type': 'text/event-stream', Connection: 'keep-alive' })
     response.write('event: history\ndata: ["fake boot"]\n\n')
     return
   }
+  if (request.method === 'GET' && request.url?.startsWith('/boards/log?')) {
+    return json(response, { lines: ['fake boot'] })
+  }
+  if (request.method === 'GET' && request.url?.startsWith('/boards/fastboot/status?')) {
+    const url = new URL(request.url, 'http://module')
+    return json(response, { board: url.searchParams.get('board'), die: url.searchParams.get('die') ?? 'die0', present: true, usbPath: '2-1.4', usbId: null, serial: null, product: 'fake-k1' })
+  }
+  if (request.url?.startsWith('/console/stream') && request.method === 'GET') {
+    const alias = new URL(request.url, 'http://module').searchParams.get('alias') ?? 'fake-backend-s1'
+    response.writeHead(200, { 'Content-Type': 'text/event-stream', Connection: 'keep-alive' })
+    response.write('event: hello\ndata: ' + JSON.stringify({ alias, baud: 115200, transport: 'fake-boardctrl' }) + '\n\n')
+    response.write('event: history\ndata: ["fake boot"]\n\n')
+    return
+  }
   if (request.method !== 'POST') return json(response, { error: 'not found' }, 404)
   const body = await read(request)
+  if (request.url === '/console/start') return json(response, { alias: body.alias })
+  if (request.url === '/console/stop' || request.url === '/console/gate') return json(response, { ok: true })
+  if (request.url === '/console/stop-all') return json(response, { stopped: ['fake-backend-s1'] })
+  if (request.url === '/console/send') return json(response, { ok: true })
   if (request.url === '/boards/lock') return json(response, { lease: { id: 'fake-lease', board: body.board, holder: body.holder, purpose: body.purpose, startedAt: new Date().toISOString(), status: 'held' }, token: 'fake-token', gateToken: 'fake-gate', queued: null })
   if (request.url === '/boards/unlock' || request.url === '/boards/reset' || request.url === '/boards/fastboot') return json(response, { ok: true })
   if (request.url === '/boards/send') return json(response, { output: 'fake output', matched: false })
-  if (request.url === '/boards/log') return json(response, { lines: ['fake boot'] })
-  if (request.url === '/boards/fastboot/status') return json(response, { board: body.board, die: body.die ?? 'die0', present: true, usbPath: '2-1.4', usbId: null, serial: null, product: 'fake-k1' })
   return json(response, { output: 'fake output' })
 })
 server.listen(socket, () => {
