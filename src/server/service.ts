@@ -89,7 +89,7 @@ const BOOT_TIMING: BootTiming = { firstMs: 8_000, laterMs: 3_000, waitMs: 20_000
 /** A kernel FIT is tens of MB. */
 const BOOT_STAGE_TIMEOUT_MS = 120_000
 
-const HOLDER = /^(user|claude|dsh|workspace|mcp|agent):[^\s]{1,120}$/
+const HOLDER = /^(user|claude|codex|dsh|workspace|mcp|agent):[^\s]{1,120}$/
 const BOARD_NAME = /^[A-Za-z0-9_.-]{1,64}$/
 const SCRIPT_LIMIT = 64 * 1024
 const ANSI = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07]*(\x07|\x1b\\)|\x1b[@-Z\\-_]/g
