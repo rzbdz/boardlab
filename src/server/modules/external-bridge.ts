@@ -73,7 +73,7 @@ export class ExternalBoardBridge {
       try {
         const res = await this.callJson<{ boards?: Board[] }>('GET', '/boards', undefined, { timeoutMs: 8000 })
         if (this.stopped) return
-        const list = Array.isArray(res?.boards) ? res.boards : []
+        const list = parseExternalBoards(res)?.map(board => board) ?? []
         const normalized: Board[] = list.map(board => ({
           ...board,
           source: 'remote',
@@ -98,7 +98,7 @@ export class ExternalBoardBridge {
       this.sseReq.destroy()
       this.sseReq = null
     }
-    const req = httpRequest({ socketPath: this.socketPath, method: 'GET', path: '/events' }, response => {
+      const req = httpRequest({ socketPath: this.socketPath, method: 'GET', path: '/events', headers: { [EXTERNAL_BOARDS_PROTOCOL_HEADER]: EXTERNAL_BOARDS_PROTOCOL } }, response => {
       if (this.stopped) {
         response.destroy()
         return
@@ -175,6 +175,7 @@ export class ExternalBoardBridge {
         path,
         signal: options.signal,
         headers: {
+          [EXTERNAL_BOARDS_PROTOCOL_HEADER]: EXTERNAL_BOARDS_PROTOCOL,
           ...(options.holder ? { 'x-boards-holder': options.holder } : {}),
           ...(payload ? { 'Content-Type': 'application/json', 'Content-Length': String(Buffer.byteLength(payload)) } : {}),
         },
@@ -348,7 +349,7 @@ export class ExternalBoardBridge {
         for (const fn of closeListeners) fn(reason)
       }
 
-      const req = httpRequest({ socketPath: this.socketPath, method: 'GET', path: `/boards/console?${q.toString()}` }, response => {
+      const req = httpRequest({ socketPath: this.socketPath, method: 'GET', path: `/boards/console?${q.toString()}`, headers: { [EXTERNAL_BOARDS_PROTOCOL_HEADER]: EXTERNAL_BOARDS_PROTOCOL } }, response => {
         const status = response.statusCode ?? 500
         if (status >= 400) {
           const chunks: Buffer[] = []
@@ -445,6 +446,7 @@ export class ExternalBoardBridge {
   proxyHttp(request: IncomingMessage, response: ServerResponse, targetPath: string, holder: string): void {
     const headers: Record<string, string | string[] | undefined> = {
       ...request.headers,
+      [EXTERNAL_BOARDS_PROTOCOL_HEADER]: EXTERNAL_BOARDS_PROTOCOL,
       'x-boards-holder': holder,
     }
     delete headers.host
