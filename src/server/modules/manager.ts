@@ -10,6 +10,9 @@ import {
 import { basename, dirname, extname, join, resolve } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import type { Registry } from '../../kernel/registry.ts'
+import { contractFor } from '../../contracts/index.ts'
+import { validate } from '../../contracts/schema.ts'
+import { compatible } from '../../contracts/version.ts'
 import type {
   Board,
   BoardEvent,
@@ -22,6 +25,7 @@ import { ConsoleBackendBridge } from './console-bridge.ts'
 import { ExternalBoardBridge } from './external-bridge.ts'
 import { ModuleMarketplace, validateManifest } from './marketplace.ts'
 import { ProcessProvider } from './process-provider.ts'
+import { ModuleStateStore, MODULE_STATE_CONTRACT } from './state-store.ts'
 import type { ModuleInfo, ModuleManifest, ModuleMcpTool, ModuleUiAction } from './types.ts'
 
 /** Exclusive resource groups a module belongs to. At most one enabled module may hold each group. */
@@ -91,6 +95,7 @@ export class ModuleManager {
   private readonly onConsoleBackendReady?: (moduleId: string) => void
   private readonly installedDir: string | null
   readonly marketplace: ModuleMarketplace | null
+  readonly state: ModuleStateStore
 
   constructor(
     private readonly modulesRoot: string,
@@ -104,6 +109,7 @@ export class ModuleManager {
     this.onExternalEvent = options.onExternalEvent
     this.onConsoleBackendReady = options.onConsoleBackendReady
     this.installedDir = this.managedRoot ? join(this.managedRoot, 'installed') : null
+    this.state = new ModuleStateStore(db)
     if (this.managedRoot && this.installedDir) {
       mkdirSync(this.installedDir, { recursive: true })
       this.marketplace = new ModuleMarketplace(db, this.managedRoot, modulesRoot || null)
@@ -143,7 +149,26 @@ export class ModuleManager {
     env.BOARDS_MODULE_CONFIG = JSON.stringify(this.getConfig(manifest.id))
     return new ProcessProvider(manifest, dir, env, {
       onNotification: (method, params) => this.handleModuleNotification(manifest.id, method, params),
+      onRequest: (method, params) => this.handleModuleRequest(manifest.id, method, params),
     })
+  }
+
+  private handleModuleRequest(id: string, method: string, params: Record<string, unknown>): unknown {
+    const rec = this.modules.get(id)
+    if (!rec || !this.enabledSet.has(id) || !rec.manifest.contracts.some(contract => compatible(MODULE_STATE_CONTRACT, contract))) {
+      throw new Error(`module ${id} is not authorized to use ${MODULE_STATE_CONTRACT}`)
+    }
+    const [contract, action] = method.split('/')
+    if (contract !== MODULE_STATE_CONTRACT || !['get', 'put', 'delete'].includes(action ?? '')) throw new Error(`unsupported module request: ${method}`)
+    const input = params.input && typeof params.input === 'object' ? params.input as Record<string, unknown> : {}
+    const errors = validate(contractFor(MODULE_STATE_CONTRACT).methods[action!]!.input!, input)
+    if (errors.length) throw new Error(errors.map(error => `${error.path} ${error.message}`).join('，'))
+    if (action === 'get') return this.state.get(id, String(input.key))
+    if (action === 'put') {
+      this.state.put(id, String(input.key ?? ''), input.value, input.secret === true)
+      return { ok: true }
+    }
+    return { deleted: this.state.delete(id, String(input.key ?? '')) }
   }
 
   private handleModuleNotification(id: string, method: string, params: Record<string, unknown>): void {
@@ -931,6 +956,7 @@ export class ModuleManager {
     }
     this.modules.delete(id)
     this.enabledSet.delete(id)
+    this.state.deleteModule(id)
     const dest = join(this.installedDir!, id)
     if (existsSync(dest) || (() => { try { lstatSync(dest); return true } catch { return false } })()) {
       // rmSync on a symlink removes only the symlink, preserving the developer's source directory.

@@ -54,6 +54,9 @@ describe('contract versions', () => {
   })
 
   it('describes which methods may change hardware and which need a lease', () => {
+    expect(contractFor('module.state@1').methods.get).toMatchObject({ mutating: false })
+    expect(contractFor('module.state@1').methods.put).toMatchObject({ mutating: false })
+    expect(contractFor('module.state@1').methods.delete).toMatchObject({ mutating: false })
     expect(contractFor('lab.power@1').methods.reset).toMatchObject({ mutating: true })
     expect(contractFor('lab.power@1').methods['enter-download']).toMatchObject({ mutating: true })
     expect(contractFor('lab.download@1').methods.stage).toMatchObject({ mutating: true })

@@ -17,17 +17,19 @@ export class ProcessProvider implements Provider {
   private pending = new Map<string | number, { resolve: (res: unknown) => void, reject: (err: Error) => void, timer: NodeJS.Timeout }>()
   private stopped = false
   private readonly onNotification?: (method: string, params: Record<string, unknown>) => void
+  private readonly onRequest?: (method: string, params: Record<string, unknown>) => Promise<unknown> | unknown
 
   constructor(
     readonly manifest: ModuleManifest,
     private readonly dir: string,
     private readonly env: Record<string, string> = {},
-    options: { onNotification?: (method: string, params: Record<string, unknown>) => void } = {},
+    options: { onNotification?: (method: string, params: Record<string, unknown>) => void, onRequest?: (method: string, params: Record<string, unknown>) => Promise<unknown> | unknown } = {},
   ) {
     this.id = manifest.id
     this.title = manifest.name
     this.contracts = [...manifest.contracts]
     this.onNotification = options.onNotification
+    this.onRequest = options.onRequest
   }
 
   get running(): boolean {
@@ -60,7 +62,9 @@ export class ProcessProvider implements Provider {
       if (!trimmed) return
       try {
         const msg = JSON.parse(trimmed) as JsonRpcResponse & { method?: string, params?: Record<string, unknown> }
-        if (msg.jsonrpc === '2.0' && msg.id !== undefined) {
+        if (msg.jsonrpc === '2.0' && msg.id !== undefined && typeof msg.method === 'string') {
+          void this.handleRequest(child, msg.id, msg.method, msg.params ?? {})
+        } else if (msg.jsonrpc === '2.0' && msg.id !== undefined) {
           const handler = this.pending.get(msg.id)
           if (handler) {
             clearTimeout(handler.timer)
@@ -102,6 +106,16 @@ export class ProcessProvider implements Provider {
       }
       this.pending.clear()
     })
+  }
+
+  private async handleRequest(child: ChildProcess, id: string | number, method: string, params: Record<string, unknown>): Promise<void> {
+    try {
+      if (!this.onRequest) throw new Error(`module request is not supported: ${method}`)
+      const result = await this.onRequest(method, params)
+      child.stdin?.write(JSON.stringify({ jsonrpc: '2.0', id, result }) + '\n')
+    } catch (error) {
+      child.stdin?.write(JSON.stringify({ jsonrpc: '2.0', id, error: { code: -32000, message: error instanceof Error ? error.message : String(error) } }) + '\n')
+    }
   }
 
   stop(): void {
