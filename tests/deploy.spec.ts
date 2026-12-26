@@ -20,4 +20,15 @@ describe('mainline systemd deployment template', () => {
       expect(unit).toContain('UMask=0077')
     } finally { rmSync(root, { recursive: true, force: true }) }
   })
+
+  it('renders explicit deployment base path and origin together', () => {
+    const root = mkdtempSync(join(tmpdir(), 'boardlab-deploy-'))
+    try {
+      const output = join(root, 'boardlab-mainline.service')
+      execFileSync(process.execPath, ['scripts/render-boardlab-service.mjs', '--output', output, '--origin', 'http://sw1.dc.com', '--base-path', '/boardlab-mainline'], { cwd: process.cwd() })
+      const unit = readFileSync(output, 'utf8')
+      expect(unit).toContain('--origin http://sw1.dc.com')
+      expect(unit).toContain('--base-path /boardlab-mainline')
+    } finally { rmSync(root, { recursive: true, force: true }) }
+  })
 })

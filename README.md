@@ -135,6 +135,8 @@ systemctl --user enable --now boardd.service
 
 </details>
 
+For an isolated mainline deployment, render `scripts/boardlab-mainline.service.in` with `node scripts/render-boardlab-service.mjs`. Pass `--origin` explicitly for the deployment environment: the default `http://127.0.0.1:38128` is only suitable for a local reverse proxy; sw1 uses `http://sw1.dc.com`. Set `--base-path` to the externally served path, such as `/boardlab-mainline`.
+
 ## Usage
 
 ### Web Interface
