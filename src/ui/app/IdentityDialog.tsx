@@ -1,9 +1,7 @@
 /** Identity dialog ("换个名字") stored in localStorage 'boards.user'. */
 import { useState } from 'react'
-import { identity } from '../api.ts'
+import { identity, NAME_PATTERN } from '../api.ts'
 import { Button, Dialog, Field } from '../components/index.ts'
-
-const VALID_NAME = /^[A-Za-z0-9_.@-]{1,40}$/
 
 export function IdentityDialog({
   onClose,
@@ -14,7 +12,7 @@ export function IdentityDialog({
 }) {
   const [text, setText] = useState(() => identity.get())
   const value = text.trim()
-  const valid = value === '' || VALID_NAME.test(value)
+  const valid = value === '' || NAME_PATTERN.test(value)
 
   const submit = () => {
     if (!valid) return
