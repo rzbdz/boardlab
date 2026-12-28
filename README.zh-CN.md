@@ -299,6 +299,22 @@ boards module install console-serial-mux --source official
 boards module link /path/to/my-module
 ```
 
+### 添加部署方模块源
+
+自定义模块源保存在实例的状态数据库中，和内置 `official` 源并存。部署时通过 HTTP API 添加或更新源，不需要改 BoardLab 默认配置，也不需要重启服务。将下面的地址替换为部署方提供 `registry.json` 的 HTTPS URL；若要可重复部署，可在请求中指定固定 `id`，再次执行会更新同一源。
+
+```sh
+curl -fsS -X POST 'http://127.0.0.1:38127/api/modules/sources' \
+  -H 'Content-Type: application/json' \
+  --data '{"id":"deployment-hub","name":"Deployment module hub","url":"https://modules.example.org/registry.json","enabled":true}'
+curl -fsS -X POST 'http://127.0.0.1:38127/api/modules/sources/sync' \
+  -H 'Content-Type: application/json' --data '{"id":"deployment-hub"}'
+curl -fsS 'http://127.0.0.1:38127/api/modules/sources'
+curl -fsS 'http://127.0.0.1:38127/api/modules/market?refresh=1'
+```
+
+反向代理或非默认监听地址下，应将示例 URL 换成该实例可访问的 API 地址，并保留实际部署要求的 base path。添加源只写入实例状态，不会覆盖或改写内置 `official` 源；模块包安装时会按 registry 中的 SHA-256 校验归档。
+
 ## 远程开发板
 
 BoardLab 支持两种跨机开发板接入方式，拿锁、串口、内存启动与刷写命令均与本机开发板完全一致：
