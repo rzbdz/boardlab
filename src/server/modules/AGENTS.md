@@ -20,7 +20,7 @@ Most hardware integrations are modules: separate processes boardd starts, talks 
 - Requests to the module: `<contract>/<method>` for kernel contract calls, `action/<id>` for UI actions, `mcp/call` for the module's MCP tools.
 - Notifications to the module: `$/configChanged` when its settings change.
 - Notifications from the module: `$/ipcReady` (its IPC socket, for console backends and external boards), `$/uiActions` (actions to show), `$/mcpTools` (tools to expose).
-- A module that crashes is started again on the next call. A module never receives lease tokens; boardd checks leases before it calls a module.
+- A module that crashes is started again on the next call. A failed write fails only that request, notifications are best effort, and nothing is resent. A module never receives lease tokens; boardd checks leases before it calls a module.
 
 Extend the protocol generically: a new notification or field must make sense for any module, be declared in `types.ts`, and be ignored safely by older modules.
 

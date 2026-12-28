@@ -6,6 +6,7 @@ import { openDatabase } from '../src/server/db.ts'
 import { Registry } from '../src/kernel/registry.ts'
 import { ProcessProvider } from '../src/server/modules/process-provider.ts'
 import { ModuleManager } from '../src/server/modules/manager.ts'
+import { KernelError } from '../src/kernel/errors.ts'
 import type { ModuleManifest } from '../src/server/modules/types.ts'
 import { HUB_DIR, hubModule } from './helpers/hub.ts'
 
@@ -25,6 +26,54 @@ afterEach(() => {
 })
 
 describe('ProcessProvider', () => {
+  const manifestFor = (id: string, entry: string, contracts: string[] = ['lab.power@1']): ModuleManifest => ({
+    id,
+    name: id,
+    category: 'power',
+    version: '0.1.0',
+    entry,
+    contracts,
+  })
+
+  const callFor = (provider: ProcessProvider): Promise<unknown> => provider.call({
+    target: 'board1',
+    contract: 'lab.power@1',
+    method: 'reset',
+    input: {},
+    caller: { holder: 'user:troy' },
+    config: {},
+    lease: null,
+    signal: new AbortController().signal,
+  })
+
+  const expectWriteFailure = async (promise: Promise<unknown>, id: string): Promise<void> => {
+    const error = await promise.then(() => null, reason => reason)
+    expect(error).toBeInstanceOf(KernelError)
+    expect(error).toMatchObject({ code: 'failed' })
+    expect(error?.message).toMatch(new RegExp(`^向模块 ${id} 发送请求失败：`))
+  }
+
+  const closedStdinProvider = (id: string): { provider: ProcessProvider, announced: Promise<void> } => {
+    const modDir = join(tempDir, `${id}-module`)
+    mkdirSync(modDir, { recursive: true })
+    writeFileSync(join(modDir, 'index.mjs'), `
+import { closeSync } from 'node:fs';
+closeSync(0);
+process.stdout.write(JSON.stringify({ jsonrpc: '2.0', method: '$/stdinClosed', params: {} }) + '\\n');
+setInterval(() => {}, 1000);
+`)
+
+    let announcedResolve!: () => void
+    const announced = new Promise<void>(resolve => { announcedResolve = resolve })
+    const provider = new ProcessProvider(
+      manifestFor(id, `${process.execPath} index.mjs`),
+      modDir,
+      {},
+      { onNotification: method => { if (method === '$/stdinClosed') announcedResolve() } },
+    )
+    return { provider, announced }
+  }
+
   it('spawns child process, handles JSON-RPC 2.0 calls, and handles SIGTERM cleanly', async () => {
     const modDir = join(tempDir, 'dummy-module')
     mkdirSync(modDir, { recursive: true })
@@ -122,6 +171,119 @@ rl.on('line', () => {
       provider.stop()
     }
   })
+
+  it('swallows closed-stdin errors while dropping best-effort notifications', async () => {
+    const { provider, announced } = closedStdinProvider('closed-stdin')
+    const uncaught: unknown[] = []
+    const onUncaught = (error: unknown) => { uncaught.push(error) }
+    process.on('uncaughtException', onUncaught)
+    try {
+      provider.start()
+      await announced
+      provider.notify('$/configChanged', { value: 1 })
+      provider.notify('$/configChanged', { value: 2 })
+      provider.notify('$/configChanged', { value: 3 })
+      await expectWriteFailure(provider.customAction('after-close'), 'closed-stdin')
+      expect(uncaught).toEqual([])
+    } finally {
+      process.off('uncaughtException', onUncaught)
+      provider.stop()
+    }
+  }, 15000)
+
+  it('fails every request write promptly after a module closes stdin', async () => {
+    const { provider, announced } = closedStdinProvider('failed-writes')
+    try {
+      provider.start()
+      await announced
+      await expectWriteFailure(callFor(provider), 'failed-writes')
+      await expectWriteFailure(provider.customAction('ping'), 'failed-writes')
+      await expectWriteFailure(provider.callMcpTool('ping', {
+        arguments: {},
+        caller: { holder: 'user:troy' },
+        config: {},
+        lease: null,
+      }), 'failed-writes')
+    } finally {
+      provider.stop()
+    }
+  }, 15000)
+
+  it('keeps an earlier request pending when a later write fails', async () => {
+    const modDir = join(tempDir, 'pending-request-module')
+    mkdirSync(modDir, { recursive: true })
+    const triggerFile = join(modDir, 'answer.trigger')
+    writeFileSync(join(modDir, 'index.mjs'), `
+import { closeSync, existsSync } from 'node:fs';
+import { createInterface } from 'node:readline';
+const trigger = process.env.TRIGGER_FILE;
+createInterface({ input: process.stdin }).on('line', line => {
+  const msg = JSON.parse(line);
+  if (msg.id === undefined) return;
+  process.stdin.destroy();
+  closeSync(0);
+  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', method: '$/stdinClosed', params: {} }) + '\\n');
+  const timer = setInterval(() => {
+    if (!existsSync(trigger)) return;
+    clearInterval(timer);
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { answer: 'A' } }) + '\\n');
+  }, 5);
+});
+`)
+
+    let announcedResolve!: () => void
+    const announced = new Promise<void>(resolve => { announcedResolve = resolve })
+    const provider = new ProcessProvider(
+      manifestFor('pending-request', `${process.execPath} index.mjs`),
+      modDir,
+      { TRIGGER_FILE: triggerFile },
+      { onNotification: method => { if (method === '$/stdinClosed') announcedResolve() } },
+    )
+    try {
+      provider.start()
+      const requestA = callFor(provider)
+      await announced
+      await expectWriteFailure(provider.customAction('after-close'), 'pending-request')
+      writeFileSync(triggerFile, 'answer')
+      await expect(requestA).resolves.toEqual({ answer: 'A' })
+    } finally {
+      provider.stop()
+    }
+  }, 15000)
+
+  it('restarts a gone child on the next call', async () => {
+    const modDir = join(tempDir, 'restart-module')
+    mkdirSync(modDir, { recursive: true })
+    const markerFile = join(modDir, 'started.marker')
+    writeFileSync(join(modDir, 'index.mjs'), `
+import { existsSync, writeFileSync } from 'node:fs';
+import { createInterface } from 'node:readline';
+const marker = process.env.MARKER_FILE;
+const first = !existsSync(marker);
+if (first) writeFileSync(marker, 'started');
+createInterface({ input: process.stdin }).on('line', line => {
+  const msg = JSON.parse(line);
+  if (first) process.exit(1);
+  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { restarted: true } }) + '\\n');
+});
+`)
+
+    const provider = new ProcessProvider(
+      manifestFor('restart-module', `${process.execPath} index.mjs`),
+      modDir,
+      { MARKER_FILE: markerFile },
+    )
+    try {
+      provider.start()
+      const firstPid = provider.pid
+      await expect(callFor(provider)).rejects.toThrow(/模块进程已退出/)
+      const result = await callFor(provider)
+      expect(result).toEqual({ restarted: true })
+      expect(provider.pid).not.toBe(firstPid)
+    } finally {
+      provider.stop()
+    }
+  }, 15000)
 })
 
 describe('ModuleManager', () => {
