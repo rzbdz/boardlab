@@ -1,10 +1,10 @@
-/** Right inset Sheet for a board: 概览 / 控制台（按控制台模块显隐） / 连接. */
-import { useEffect } from 'react'
+/** Right inset Sheet for a board: 概览 / 控制台 / 日志 / 连接. */
 import type { Board } from '../../../shared/types.ts'
 import { api } from '../../api.ts'
 import { useShell } from '../../app/context.ts'
 import {
   Button,
+  Console,
   KvList,
   beforeChinese,
   inChinese,
@@ -13,14 +13,12 @@ import {
   shortLink,
   type KvItem,
 } from '../../components/index.ts'
-import { findActiveConsoleModules } from '../modules/moduleHelpers.tsx'
+import { boardConsoleTabs, resolveBoardConsole, type BoardSheetTab } from './boardConsole.ts'
 import { buildBoardMenu } from './boardMenu.ts'
 import type { BoardPrompt } from './BoardPromptDialog.tsx'
 import { BOARD_MODE_LABEL, boardControlLabel, getBoardRowMeta, holderOn } from './boardState.ts'
 import { ModuleConsoleFrame } from './ModuleConsoleFrame.tsx'
 import { BoardLogs } from './BoardLogs.tsx'
-
-export type BoardSheetTab = 'overview' | 'conn' | 'logs' | 'console' | `console:${string}`
 
 export function BoardSheet({
   board,
@@ -36,28 +34,10 @@ export function BoardSheet({
   onPrompt: (prompt: BoardPrompt) => void
 }) {
   const { state, modules, you, busy, run, toast, confirm, refresh } = useShell()
-  const consoleModules = findActiveConsoleModules(modules)
-  const consoleTabs = consoleModules.map(mod => ({
-    key: `console:${mod.manifest.id}` as BoardSheetTab,
-    label: mod.manifest.ui?.consoleView?.label || (consoleModules.length > 1 ? mod.manifest.name : '控制台'),
-    mod,
-  }))
-  const resolvedConsole = tab === 'console'
-    ? consoleTabs[0] ?? null
-    : tab.startsWith('console:')
-      ? consoleTabs.find(item => item.key === tab) ?? null
-      : null
-  const effectiveTab: BoardSheetTab = (tab === 'console' || tab.startsWith('console:'))
-    ? (resolvedConsole ? resolvedConsole.key : 'overview')
-    : tab
-
-  useEffect(() => {
-    if ((tab === 'console' || tab.startsWith('console:')) && !resolvedConsole) {
-      onTabChange('overview')
-    }
-  }, [tab, resolvedConsole, onTabChange])
-
   const meta = getBoardRowMeta(board, state.slots, you)
+  const consoleTabs = boardConsoleTabs(modules, meta.canConsole)
+  const resolvedConsole = resolveBoardConsole(consoleTabs, tab)
+  const effectiveTab = resolvedConsole?.key ?? (tab === 'logs' || tab === 'conn' ? tab : 'overview')
   const nextWaiter = board.waiters[0]
   const nextLabel = nextWaiter ? holderOn(board, nextWaiter.holder, you).label : null
 
@@ -69,7 +49,6 @@ export function BoardSheet({
     run,
     confirm,
     onPrompt,
-    hasConsole: consoleTabs.length > 0,
     excludePrimary: true,
   })
 
@@ -140,7 +119,7 @@ export function BoardSheet({
       ]}
       activeTab={effectiveTab}
       onTabChange={onTabChange}
-      consoleMode={Boolean(resolvedConsole)}
+      consoleMode={Boolean(resolvedConsole) || effectiveTab === 'logs'}
       onClose={onClose}
     >
       {effectiveTab === 'overview' && (
@@ -189,11 +168,11 @@ export function BoardSheet({
         </div>
       )}
 
-      {resolvedConsole?.mod.manifest.ui?.consoleView?.entry && (
+      {resolvedConsole?.view && (
         <ModuleConsoleFrame
-          key={resolvedConsole.mod.manifest.id}
-          moduleId={resolvedConsole.mod.manifest.id}
-          entry={resolvedConsole.mod.manifest.ui.consoleView.entry}
+          key={resolvedConsole.view.moduleId}
+          moduleId={resolvedConsole.view.moduleId}
+          entry={resolvedConsole.view.entry}
           label={resolvedConsole.label}
           board={board}
           canSend={meta.mine && meta.canControl}
@@ -202,8 +181,19 @@ export function BoardSheet({
         />
       )}
 
+      {resolvedConsole && !resolvedConsole.view && (
+        <Console
+          key={board.name}
+          boardName={board.name}
+          dies={board.chips}
+          canSend={meta.mine && meta.canControl}
+          onSend={(die, text) => api.send(board.name, die, text)}
+          onError={message => toast(message, true)}
+        />
+      )}
+
       {effectiveTab === 'conn' && <KvList items={connItems} />}
-      {effectiveTab === 'logs' && <BoardLogs board={board} />}
+      {effectiveTab === 'logs' && <BoardLogs key={board.name} board={board} />}
     </Sheet>
   )
 }

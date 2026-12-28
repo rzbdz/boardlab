@@ -209,12 +209,13 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-3);
-  min-height: 320px;
+  flex: 1;
+  min-height: 0;
 }
 
 .board-log-lines {
   flex: 1;
-  max-height: 55vh;
+  min-height: 0;
   margin: 0;
   overflow: auto;
   padding: var(--space-3);
@@ -229,13 +230,16 @@
 }
 
 .board-log-line {
-  display: block;
+  display: grid;
+  grid-template-columns: 4ch minmax(0, 1fr);
+  gap: var(--space-3);
+}
+
+.board-log-text {
+  overflow-wrap: anywhere;
 }
 
 .board-log-number {
-  display: inline-block;
-  width: 4ch;
-  margin-right: var(--space-3);
   color: var(--term-muted);
   user-select: none;
   text-align: right;
@@ -243,7 +247,11 @@
 
 .board-log-empty {
   display: grid;
-  min-height: 240px;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  text-align: center;
   place-items: center;
   color: var(--fg-3);
 }

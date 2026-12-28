@@ -1,29 +1,47 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { Board } from '../../../shared/types.ts'
 import { api } from '../../api.ts'
 import { SearchField } from '../../components/index.ts'
 
+type LogResult = { lines: string[] } | { error: string }
+
 export function BoardLogs({ board }: { board: Board }) {
-  const [lines, setLines] = useState<string[]>([])
+  const boardName = board.name
+  const die = board.chips[0]?.die
   const [query, setQuery] = useState('')
-  const [loading, setLoading] = useState(true)
+  const [result, setResult] = useState<LogResult | null>(null)
 
   useEffect(() => {
-    setLoading(true)
-    void api.log(board.name, board.chips[0]?.die).then(result => setLines(result.lines)).finally(() => setLoading(false))
-  }, [board.name, board.chips])
+    let current = true
+    setResult(null)
+    void api.log(boardName, die).then(
+      value => { if (current) setResult(value) },
+      (error: Error) => { if (current) setResult({ error: error.message }) },
+    )
+    return () => { current = false }
+  }, [boardName, die])
 
-  const filtered = useMemo(() => {
-    const text = query.trim().toLowerCase()
-    return text ? lines.filter(line => line.toLowerCase().includes(text)) : lines
-  }, [lines, query])
+  const text = query.trim().toLowerCase()
+  const lines = result && 'lines' in result ? result.lines : []
+  const filtered = lines.map((line, index) => ({ line, number: index + 1 }))
+    .filter(({ line }) => line.toLowerCase().includes(text))
 
   return (
     <div className="board-log-workbench">
       <SearchField value={query} onChange={setQuery} placeholder="搜索日志关键词" label="搜索日志" />
-      {loading ? <div className="board-log-empty">加载中…</div> : filtered.length === 0 ? <div className="board-log-empty">没有匹配的日志。</div> : (
-        <pre className="board-log-lines">{filtered.map((line, index) => <span className="board-log-line" key={`${index}-${line}`}><span className="board-log-number">{index + 1}</span>{line}</span>)}</pre>
-      )}
+      {!result ? <div className="board-log-empty" role="status">加载中…</div>
+        : 'error' in result ? <div className="board-log-empty" role="alert">无法读取日志：{result.error}</div>
+          : filtered.length === 0 ? <div className="board-log-empty" role="status">{lines.length ? '没有匹配的日志。' : '没有日志。'}</div>
+            : (
+              <pre className="board-log-lines" tabIndex={0} aria-label="串口日志">
+                {filtered.map(({ line, number }) => (
+                  <span className="board-log-line" key={number}>
+                    <span className="board-log-number" aria-hidden="true">{number}</span>
+                    <span className="board-log-text">{line}</span>
+                  </span>
+                ))}
+              </pre>
+            )}
     </div>
   )
 }

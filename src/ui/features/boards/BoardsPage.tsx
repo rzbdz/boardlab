@@ -17,7 +17,7 @@ import {
   StatusDot,
   type SegmentedOption,
 } from '../../components/index.ts'
-import { findActiveConsoleModules } from '../modules/moduleHelpers.tsx'
+import { boardConsoleTabs, type BoardSheetTab } from './boardConsole.ts'
 import { buildBoardMenu } from './boardMenu.ts'
 import { BoardPromptDialog, type BoardPrompt } from './BoardPromptDialog.tsx'
 import { BoardSheet, type BoardSheetTab } from './BoardSheet.tsx'
@@ -25,9 +25,7 @@ import { getBoardRowMeta, groupBoards, holderOn } from './boardState.ts'
 
 export function BoardsPage() {
   const { state, modules, you, busy, subRoute, run, confirm, navigate } = useShell()
-  const consoleModules = findActiveConsoleModules(modules)
-  const hasConsole = consoleModules.length > 0
-  const consoleLabel = consoleModules[0]?.manifest.ui?.consoleView?.label || '控制台'
+  const consoleLabel = boardConsoleTabs(modules, true)[0]?.label
   const [sheet, setSheet] = useState<{ boardName: string, tab: BoardSheetTab } | null>(null)
   const [prompt, setPrompt] = useState<BoardPrompt | null>(null)
 
@@ -85,7 +83,6 @@ export function BoardsPage() {
     confirm,
     onPrompt: setPrompt,
     onOpenSheet: tab => setSheet({ boardName: board.name, tab }),
-    hasConsole,
   })
 
   if (!state.slots.length && !state.boards.length) {
@@ -146,7 +143,7 @@ export function BoardsPage() {
                     key={board.name}
                     className="board-card"
                     data-board={board.name}
-                    onActivate={() => setSheet({ boardName: board.name, tab: hasConsole && meta.mine && meta.canConsole ? 'console' : 'overview' })}
+                    onActivate={() => setSheet({ boardName: board.name, tab: meta.mine && meta.canConsole ? 'console' : 'overview' })}
                   >
                     <SlotGlyph label={meta.glyphText} tone={meta.tone} />
                     <div className="board-main">
@@ -161,10 +158,8 @@ export function BoardsPage() {
                     />
                     <div className="board-actions" onClick={event => event.stopPropagation()}>
                       {meta.mine ? (
-                        hasConsole ? (
+                        meta.canConsole ? (
                           <Button
-                            disabled={!meta.canConsole}
-                            title={meta.canConsole ? undefined : (board.remote && !board.remote.permissions.consoleRead ? '该 Token 未授予串口权限' : '没有在线的串口')}
                             onClick={() => setSheet({ boardName: board.name, tab: 'console' })}
                           >
                             {consoleLabel}
