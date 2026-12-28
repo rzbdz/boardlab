@@ -29,12 +29,11 @@
   color-scheme: light;
 
   /* Surfaces & Canvas */
-  --canvas: #EEF1F5;
+  --canvas: #F3F5F8;
   --surface: #FFFFFF;
   --surface-subtle: #F7F9FC;
   --surface-hover: #F5F7FA;
   --surface-active: #EDF2FF;
-  --sidebar-bg: #FFFFFF;
   --topbar-bg: rgba(255, 255, 255, 0.88);
   --hairline: #E6E9EF;
   --hairline-soft: #EDF0F5;
@@ -111,10 +110,11 @@
   --space-16: 64px;
 
   /* Layout */
-  --sidebar-w: 224px;
-  --topbar-h: 56px;
-  --content-max: 1240px;
-  --card-min-w: 300px;
+  --header-h: 60px;
+  --header-compact-h: 100px;
+  --nav-control-h: 36px;
+  --brand-mark-size: 28px;
+  --content-max: 960px;
 
   /* Typography */
   --sans: "Inter", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif;
@@ -124,12 +124,11 @@
 [data-theme="dark"] {
   color-scheme: dark;
 
-  --canvas: #0D1015;
+  --canvas: #0E1116;
   --surface: #161B23;
   --surface-subtle: #1C222D;
   --surface-hover: #1E2530;
   --surface-active: rgba(76, 141, 255, 0.14);
-  --sidebar-bg: #12161E;
   --topbar-bg: rgba(18, 22, 30, 0.86);
   --hairline: #232A36;
   --hairline-soft: #1E2430;
