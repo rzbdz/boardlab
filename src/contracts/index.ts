@@ -31,6 +31,15 @@ const targetInput: Schema = {
 }
 
 export const CONTRACTS: Record<string, ContractSpec> = {
+  'module.state@1': {
+    version: '1.0',
+    about: '模块自己的持久状态',
+    methods: {
+      get: { about: '读取模块状态', mutating: false, input: { type: 'object', properties: { key: { type: 'string', minLength: 1 } }, required: ['key'], additionalProperties: false } },
+      put: { about: '保存模块状态', mutating: false, input: { type: 'object', properties: { key: { type: 'string', minLength: 1 }, value: {}, secret: { type: 'boolean' } }, required: ['key', 'value'], additionalProperties: false } },
+      delete: { about: '删除模块状态', mutating: false, input: { type: 'object', properties: { key: { type: 'string', minLength: 1 } }, required: ['key'], additionalProperties: false } },
+    },
+  },
   'lab.target@1': {
     version: '1.0',
     about: '目标与别名',
