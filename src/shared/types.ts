@@ -2,7 +2,7 @@
 
 export type LeaseStatus = 'held' | 'released' | 'stolen'
 export type BoardMode = 'unknown' | 'normal' | 'resetting' | 'fastboot'
-export type BoardSource = 'import' | 'scan' | 'manual' | 'lab' | 'remote'
+export type BoardSource = 'import' | 'scan' | 'manual' | 'remote'
 
 export interface Lease {
   id: string
@@ -26,9 +26,9 @@ export interface Chip {
   downloadUsbPath: string | null
   usbId: string | null
   lastSeenAt: string | null
-  /** serial-mux has a daemon for the alias with a device bound; consoles and input need it. */
+  /** Console backend has a daemon for the alias with a device bound; consoles and input need it. */
   online: boolean
-  /** Why this port's serial-mux input gate does not follow the board's lock, when it does not. */
+  /** Why this port's console input gate does not follow the board's lock, when it does not. */
   gateError: string | null
 }
 
@@ -46,8 +46,6 @@ export interface Board {
   lease: Lease | null
   waiters: Waiter[]
   lastSeenAt: string | null
-  /** Set for a board in a remote lab: which lab, and the lab's own name for it. */
-  lab: BoardLab | null
   /** Set for a board mounted from an external module (e.g. peer-to-peer remote board). */
   remote?: BoardRemote | null
 }
@@ -82,67 +80,21 @@ export interface FastbootStatus {
   product: string | null
 }
 
-export interface BoardLab {
-  id: string
-  device: string
-  /** The lab sees the board's own system running, as of its last listing. */
-  online: boolean
-  ip: string | null
-}
-
 /**
- * A control slot. `ha` slots are buttons on the Home Assistant controller and follow it on their own; `script` slots run
- * shell scripts entered on the page, for anything else that can power-cycle a board (a smart plug, say).
+ * A control slot owned by a control module (`lab.power@1`).
+ * Capability rule: `canReset` is true when `config` has a non-empty trimmed string value under any key starting with
+ * `reset`; `canFastboot` is true when `config` has a non-empty trimmed string value under any key starting with
+ * `fastboot`.
  */
 export interface Slot {
   slot: number
-  kind: 'ha' | 'script'
+  module: string
   label: string | null
-  resetEntity: string | null
-  fastbootEntity: string | null
-  resetScript: string | null
-  /** Empty for a slot that can only reset its board. */
-  fastbootScript: string | null
+  config: Record<string, string>
   device: string | null
   confirmedAt: string | null
   canReset: boolean
   canFastboot: boolean
-}
-
-export interface HaSettings {
-  url: string | null
-  hasToken: boolean
-  verifiedAt: string | null
-  verifyOk: boolean | null
-  verifyMessage: string | null
-}
-
-/**
- * A remote lab boardd can use. Its boards are listed from the lab once it is enabled; the password, like the HA token,
- * is write-only.
- */
-export interface LabSettings {
-  id: string
-  kind: string
-  enabled: boolean
-  url: string | null
-  username: string | null
-  hasPassword: boolean
-  /** The jump host as set, and the one used when it is not. */
-  jump: string | null
-  defaultJump: string | null
-  /** Which of the lab's boards to list: names or `*` patterns; empty lists them all. */
-  devices: string | null
-  /** Use only the boards added by hand, instead of the range. */
-  manual: boolean
-  /** The lab's names for the boards added by hand. */
-  picked: string[]
-  verifiedAt: string | null
-  verifyOk: boolean | null
-  verifyMessage: string | null
-  syncedAt: string | null
-  syncOk: boolean | null
-  syncMessage: string | null
 }
 
 export interface Action {
@@ -156,7 +108,7 @@ export interface Action {
   message: string | null
 }
 
-/** A firmware file provided by an enabled module (e.g. firmware-default or tools-scan). */
+/** A firmware file provided by an enabled module (e.g. a firmware or scan module). */
 export interface Firmware { soc: string, purpose: string, path: string, sha256: string, note: string | null }
 
 export type ScanStatus = 'running' | 'done' | 'failed' | 'cancelled'
@@ -190,9 +142,6 @@ export interface Proposal {
   change: Record<string, unknown>
   status: 'pending' | 'applied' | 'rejected'
 }
-
-export interface HaCandidate { slot: number, resetEntity: string | null, fastbootEntity: string | null, device: string | null }
-export interface HaDiscovery { devices: Array<{ id: string, name: string }>, slots: HaCandidate[], unassigned: string[] }
 
 export type UpdateChannel = 'stable' | 'preview'
 
@@ -269,8 +218,6 @@ export interface ModuleSyncSettings {
 export interface State {
   boards: Board[]
   slots: Slot[]
-  ha: HaSettings
-  labs: LabSettings[]
   moduleSync: ModuleSyncSettings
   updates: UpdatesSummary
   /** Only true in the offline preview server (`pnpm run preview`) to expose the Debug sidebar tab. */
@@ -424,6 +371,7 @@ export interface ModuleInfo {
 export interface ModuleConfigState {
   id: string
   config: Record<string, unknown>
+  secretsSet?: string[]
 }
 
 export interface ModuleSource {
@@ -496,7 +444,7 @@ export interface LocalModulePreview {
   alreadyInstalled: boolean
 }
 
-/** `gateToken` lets the holder type through serial-mux directly (`smtty --token`); boardd uses it for its own input. */
+/** `gateToken` lets the holder send input through the console backend directly; boardd uses it for its own input. */
 export interface LockResult { lease: Lease | null, token: string | null, gateToken: string | null, queued: { position: number } | null }
 export interface SendResult { output: string, matched: boolean }
 

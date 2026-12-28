@@ -51,6 +51,9 @@ export class ProcessProvider implements Provider {
       stdio: ['pipe', 'pipe', 'pipe'],
     })
 
+    // Each write reports its own failure, so consume stream errors here.
+    child.stdin?.on('error', () => {})
+
     this.process = child
 
     const readline = createInterface({ input: child.stdout! })
@@ -165,13 +168,7 @@ export class ProcessProvider implements Provider {
       }
 
       this.pending.set(id, { resolve, reject, timer })
-      try {
-        this.process!.stdin!.write(JSON.stringify(request) + '\n')
-      } catch (err) {
-        clearTimeout(timer)
-        this.pending.delete(id)
-        reject(err)
-      }
+      this.writeRequest(id, request)
     })
   }
 
@@ -193,13 +190,7 @@ export class ProcessProvider implements Provider {
         reject(new KernelError('failed', `模块动作 ${action} 超时`))
       }, 30_000)
       this.pending.set(id, { resolve, reject, timer })
-      try {
-        this.process!.stdin!.write(JSON.stringify(request) + '\n')
-      } catch (err) {
-        clearTimeout(timer)
-        this.pending.delete(id)
-        reject(err)
-      }
+      this.writeRequest(id, request)
     })
   }
 
@@ -229,13 +220,7 @@ export class ProcessProvider implements Provider {
         reject(new KernelError('failed', `模块 MCP 工具 ${name} 调用超时`))
       }, 30_000)
       this.pending.set(id, { resolve, reject, timer })
-      try {
-        this.process!.stdin!.write(JSON.stringify(request) + '\n')
-      } catch (err) {
-        clearTimeout(timer)
-        this.pending.delete(id)
-        reject(err)
-      }
+      this.writeRequest(id, request)
     })
   }
 
@@ -245,8 +230,31 @@ export class ProcessProvider implements Provider {
 
   private sendNotification(method: string, params: Record<string, unknown>): void {
     if (!this.running) return
+    this.write({ jsonrpc: '2.0', method, params })
+  }
+
+  private writeRequest(id: number, request: JsonRpcRequest): void {
+    this.write(request, err => {
+      const pending = this.pending.get(id)
+      if (!pending) return
+      clearTimeout(pending.timer)
+      this.pending.delete(id)
+      pending.reject(new KernelError('failed', `向模块 ${this.id} 发送请求失败：${err.message}`))
+    })
+  }
+
+  private write(message: JsonRpcRequest | { jsonrpc: '2.0', method: string, params?: Record<string, unknown> }, onFailure?: (error: Error) => void): void {
+    const stdin = this.process?.stdin
+    if (!stdin) {
+      onFailure?.(new Error('模块进程未运行'))
+      return
+    }
     try {
-      this.process!.stdin!.write(JSON.stringify({ jsonrpc: '2.0', method, params }) + '\n')
-    } catch {}
+      stdin.write(JSON.stringify(message) + '\n', error => {
+        if (error) onFailure?.(error)
+      })
+    } catch (error) {
+      onFailure?.(error instanceof Error ? error : new Error(String(error)))
+    }
   }
 }

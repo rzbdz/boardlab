@@ -12,7 +12,7 @@ import { BoardsClient } from '../src/shared/client.ts'
 import { openDatabase } from '../src/server/db.ts'
 import { serve } from '../src/server/http.ts'
 import { BoardService } from '../src/server/service.ts'
-import type { MuxSession } from '../src/server/serial-mux.ts'
+import type { ConsoleBackend, ConsoleSession } from '../src/server/console.ts'
 import { HUB_DIR, hubModule } from './helpers/hub.ts'
 
 const REMOTE_PEER_MODULE_DIR = hubModule('remote/peer')
@@ -62,8 +62,8 @@ function createFakeMux() {
       histories.set(alias, hist)
       for (const fn of outputs.get(alias) ?? []) fn(Buffer.from(text, 'utf8'))
     },
-    mux: {
-      async open(alias: string, token?: string | null): Promise<MuxSession> {
+    console: {
+      async open(alias: string, token?: string | null): Promise<ConsoleSession> {
         let listeners = outputs.get(alias)
         if (!listeners) { listeners = new Set(); outputs.set(alias, listeners) }
         const closeListeners = new Set<(reason: string) => void>()
@@ -96,7 +96,7 @@ function createFakeMux() {
       stopAll: async () => [],
       start: async (_adapter: any, alias: string) => alias,
       stop: async () => {},
-    },
+    } satisfies ConsoleBackend,
   }
 }
 
@@ -139,12 +139,23 @@ async function startNode(name: string, options: {
     managedModulesDir: options.withRemotePeer === false ? null : join(dir, 'modules'),
     modulesDir: null,
     bootTiming: { firstMs: 10, laterMs: 10, waitMs: 500, pollMs: 20, fastbootSettleMs: 10 },
-    ha: {
-      verify: async () => 'ok',
-      call: async () => {},
-      discover: async () => ({ devices: [], slots: [], unassigned: [] }),
-    },
-    mux: fakeMux.mux,
+    ...(options.withRemotePeer === false
+      ? {
+          providers: [{
+            id: 'control-custom-slots',
+            title: 'Fake Custom Slots',
+            contracts: ['lab.power@1'],
+            call: async call => {
+              const cfg = (call.config ?? {}) as Record<string, unknown>
+              const slotObj = (cfg.slot ?? {}) as Record<string, unknown>
+              const action = call.method === 'enter-download' ? 'fastboot' : 'reset'
+              writeFileSync(scriptLogFile, `${slotObj.slot ?? ''}|${action}|${cfg.board ?? ''}\n`, { flag: 'a' })
+              return { message: `ok:${action}` }
+            },
+          }],
+        }
+      : {}),
+    console: () => fakeMux.console,
     hardware: {
       usb: () => usbDevices,
       serialAdapters: () => [],
@@ -153,12 +164,6 @@ async function startNode(name: string, options: {
           fastbootCalls.push(args)
           if (args.includes('getvar')) return `product: K3-EVB\nFinished.`
           return `OKAY [${args.join(' ')}]`
-        },
-      },
-      scripts: {
-        async run(_script, env) {
-          writeFileSync(scriptLogFile, `${env.BOARDS_SLOT ?? ''}|${env.BOARDS_ACTION ?? ''}|${env.BOARDS_BOARD ?? ''}\n`, { flag: 'a' })
-          return { code: 0, output: `ok:${env.BOARDS_ACTION}`, timedOut: false }
         },
       },
     },
@@ -172,11 +177,14 @@ async function startNode(name: string, options: {
   // Seed local script slots & physical boards
   for (const b of options.boards ?? []) {
     const scriptBody = `#!/bin/sh\necho "$BOARDS_SLOT|$BOARDS_ACTION|$BOARDS_BOARD" >> "${scriptLogFile}"\necho "ok:$BOARDS_ACTION"\n`
-    service.saveScriptSlot('user:setup', {
+    service.saveSlot('user:setup', {
       slot: b.slot,
+      module: 'control-custom-slots',
       label: `slot-${b.slot}`,
-      resetScript: scriptBody,
-      fastbootScript: scriptBody,
+      config: {
+        resetScript: scriptBody,
+        fastbootScript: scriptBody,
+      },
     })
     service.addBoard('user:setup', {
       name: b.name,

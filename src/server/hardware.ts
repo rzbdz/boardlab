@@ -1,7 +1,6 @@
 /** Local USB, tty and fastboot facts read from sysfs and the fastboot tool. */
-import { execFile, spawn } from 'node:child_process'
-import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { execFile } from 'node:child_process'
+import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 
 /** `devnum` changes on every enumeration, so a device that dropped and came back is told apart from one that stayed. */
@@ -94,45 +93,6 @@ export const fastbootTool: FastbootRunner = {
         if (error) reject(new Error(`fastboot ${args.join(' ')} 失败：${output || error.message}`))
         else resolve(output)
       })
-    })
-  },
-}
-
-export interface ScriptResult { code: number | null, output: string, timedOut: boolean }
-export interface ScriptRunner { run(script: string, env: Record<string, string>, timeoutMs: number): Promise<ScriptResult> }
-
-const SCRIPT_OUTPUT_LIMIT = 16_000
-
-/**
- * Run a slot script as boardd's user: with the interpreter its `#!` line names, otherwise bash. It runs in its own process
- * group so a timeout stops everything it started; output keeps its last 16 kB.
- */
-export const scriptRunner: ScriptRunner = {
-  run(script, env, timeoutMs) {
-    const dir = mkdtempSync(join(tmpdir(), 'boards-script-'))
-    const file = join(dir, 'run')
-    writeFileSync(file, script.endsWith('\n') ? script : `${script}\n`, { mode: 0o700 })
-    chmodSync(file, 0o700)
-    const child = script.startsWith('#!')
-      ? spawn(file, [], { env: { ...process.env, ...env }, detached: true, stdio: ['ignore', 'pipe', 'pipe'] })
-      : spawn('bash', [file], { env: { ...process.env, ...env }, detached: true, stdio: ['ignore', 'pipe', 'pipe'] })
-    let output = ''
-    const collect = (chunk: Buffer) => { output = (output + chunk.toString('utf8')).slice(-SCRIPT_OUTPUT_LIMIT) }
-    child.stdout!.on('data', collect)
-    child.stderr!.on('data', collect)
-    return new Promise(resolve => {
-      let timedOut = false
-      const timer = setTimeout(() => { timedOut = true; try { process.kill(-child.pid!, 'SIGKILL') } catch {} }, timeoutMs)
-      let finished = false
-      const done = (code: number | null) => {
-        if (finished) return
-        finished = true
-        clearTimeout(timer)
-        rmSync(dir, { recursive: true, force: true })
-        resolve({ code, output: output.trim(), timedOut })
-      }
-      child.on('error', error => { output += error.message; done(null) })
-      child.on('close', code => done(code))
     })
   },
 }

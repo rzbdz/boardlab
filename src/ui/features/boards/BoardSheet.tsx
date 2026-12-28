@@ -73,9 +73,7 @@ export function BoardSheet({
 
   const subtitle = board.remote
     ? `${board.product ?? '型号未知'}，远端 ${board.remote.peerLabel}${board.remote.remoteSlot !== null ? `，槽位 ${board.remote.remoteSlot}` : ''}`
-    : board.lab
-      ? `${board.product ?? '型号未知'}，实验室 ${board.lab.id}`
-      : `${board.product ?? '型号未知'}，槽位 ${board.slot ?? '—'}`
+    : `${board.product ?? '型号未知'}，槽位 ${board.slot ?? '—'}`
 
   const holder = board.lease ? displayHolder(board.lease.holder, you) : null
   const overviewItems: KvItem[] = [
@@ -88,12 +86,11 @@ export function BoardSheet({
     },
     ...(board.lease ? [{ label: '用途', value: board.lease.purpose || '未填写' }] : []),
     { label: '模式', value: BOARD_MODE_LABEL[board.mode] },
-    ...(board.lab?.online ? [{ label: '系统', value: board.lab.ip ? `在线，${board.lab.ip}` : '在线' }] : []),
     ...(meta.problem ? [{ label: '异常', value: meta.problem, problem: true }] : []),
   ]
 
   const connItems: KvItem[] = [
-    { label: '控制方式', value: boardControlLabel(board, meta.slot) },
+    { label: '控制方式', value: boardControlLabel(board, meta.slot, modules) },
   ]
   if (!board.chips.length) {
     connItems.push({ label: '串口', value: '没有登记串口', problem: true })
@@ -103,7 +100,7 @@ export function BoardSheet({
       const serialText = board.remote
         ? (chip.online ? '远端串口' : '离线')
         : chip.serialPath
-          ? (board.lab ? `BMC ${chip.serialPath}` : shortLink(chip.serialPath))
+          ? shortLink(chip.serialPath)
           : '—'
       const serialIssue = !chip.online
         ? '（没连上）'
@@ -118,7 +115,7 @@ export function BoardSheet({
         title: chip.gateError ?? chip.serialPath ?? undefined,
       })
       const dlText = chip.downloadUsbPath
-        ? `${board.remote ? '远端 ' : board.lab ? '跳板机 ' : ''}${chip.downloadUsbPath}${chip.usbId ? ` (${chip.usbId})` : ''}`
+        ? `${board.remote ? '远端 ' : ''}${chip.downloadUsbPath}${chip.usbId ? ` (${chip.usbId})` : ''}`
         : '—'
       connItems.push({
         label: `${prefix}下载口`,

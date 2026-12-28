@@ -414,7 +414,6 @@ rl.on('line', line => {
       ...bench.options(db),
       modulesDir: null,
       managedModulesDir: join(root, 'modules'),
-      labs: {},
     })
     db.prepare(`UPDATE module_sources SET enabled=0, url=? WHERE id='official'`).run(pathToFileURL(emptyReg).href)
     service.addBoard('user:troy', {

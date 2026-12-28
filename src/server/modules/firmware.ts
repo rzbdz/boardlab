@@ -16,9 +16,10 @@ function isFirmwareSourceModule(mod: ModuleInfo): boolean {
 export function listModuleFirmware(modules: ModuleManager): Firmware[] {
   const out: Firmware[] = []
   const ordered = [...modules.list()].sort((a, b) => {
-    // Prefer official firmware-default and tools-scan ahead of third-party packs when keys match.
-    const rank = (id: string) => (id === 'firmware-default' || id === 'tools-scan' ? 0 : 1)
-    return rank(a.manifest.id) - rank(b.manifest.id) || a.manifest.id.localeCompare(b.manifest.id)
+    const rank = (m: ModuleInfo) => (
+      m.manifest.category === 'firmware' || m.manifest.contracts.some(c => c.startsWith('lab.firmware@')) ? 0 : 1
+    )
+    return rank(a) - rank(b) || a.manifest.id.localeCompare(b.manifest.id)
   })
   for (const mod of ordered) {
     if (!isFirmwareSourceModule(mod)) continue
@@ -49,7 +50,7 @@ export function resolveModuleFirmware(
     item => item.purpose === purpose && (!soc || item.soc === soc),
   )
   if (!matches.length) {
-    onError('not-found', `没有已启用模块提供${soc ? ` ${soc} 的` : ''}固件 ${purpose}（请安装并启用固件或扫描模块，例如 firmware-default、tools-scan）`)
+    onError('not-found', `没有已启用模块提供${soc ? ` ${soc} 的` : ''}固件 ${purpose}（请在「模块」中安装并启用相应的固件或扫描模块）`)
   }
   const distinctSocs = new Set(matches.map(item => item.soc))
   if (!soc && distinctSocs.size > 1) {

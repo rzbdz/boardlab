@@ -115,7 +115,7 @@ export function ScanPage() {
                     : 'free'
                 const metaParts: string[] = []
                 if (board?.product) metaParts.push(board.product)
-                if (!board && slot.kind === 'script' && slot.label) metaParts.push(slot.label)
+                if (!board && slot.label) metaParts.push(slot.label)
                 if (!slot.canFastboot) metaParts.push('只能复位')
                 if (locked) {
                   const holder = displayHolder(board!.lease!.holder, you).label
@@ -176,7 +176,7 @@ export function ScanPage() {
                       title: '开始扫描',
                       action: '开始扫描',
                       toastLabel: '已开始扫描',
-                      body: `将锁住槽位 ${activeSelected.join('、')}，停掉所有 serial-mux 守护进程，逐个切换到 fastboot、加载诊断镜像，结束后复位；只能复位的槽位会被复位两次。扫描期间别人不能使用这些板子。`,
+                      body: `将锁住槽位 ${activeSelected.join('、')}，停掉所有串口守护进程，逐个切换到 fastboot、加载诊断镜像，结束后复位；只能复位的槽位会被复位两次。扫描期间别人不能使用这些板子。`,
                       run: () => api.scan(activeSelected),
                     })}
                   >

@@ -1,5 +1,5 @@
 /** Pure helpers for board status, slot capabilities, problems, and display strings. */
-import type { Board, Slot } from '../../../shared/types.ts'
+import type { Board, ModuleInfo, Slot } from '../../../shared/types.ts'
 import { displayHolder, type SlotTone } from '../../components/index.ts'
 
 export const BOARD_MODE_LABEL: Record<Board['mode'], string> = {
@@ -47,8 +47,8 @@ export function getBoardRowMeta(board: Board, slots: Slot[], you: string): Board
   const hasOnlineSerial = board.chips.some(c => c.online) && (!remote || remote.connected)
   const hasDownloadPort = board.chips.some(c => Boolean(c.downloadUsbPath))
   const canControl = !remote || (remote.connected && remote.permissions.control)
-  const canReset = remote ? (remote.connected && remote.permissions.control && remote.canReset) : board.lab ? true : !!slot?.canReset
-  const canFastboot = remote ? (remote.connected && remote.permissions.control && remote.canFastboot) : board.lab ? true : !!slot?.canFastboot
+  const canReset = remote ? (remote.connected && remote.permissions.control && remote.canReset) : !!slot?.canReset
+  const canFastboot = remote ? (remote.connected && remote.permissions.control && remote.canFastboot) : !!slot?.canFastboot
   const canConsole = hasOnlineSerial && (!remote || remote.permissions.consoleRead)
   const canSteal = !remote || (remote.connected && remote.permissions.control && remote.permissions.steal)
   const canFlash = hasDownloadPort && (!remote || (remote.connected && remote.permissions.flash))
@@ -83,9 +83,7 @@ export function getBoardRowMeta(board: Board, slots: Slot[], you: string): Board
   const productText = board.product ?? '型号未知'
   const locationText = remote
     ? `远端 ${remote.peerLabel}${remote.remoteSlot !== null ? `，槽位 ${remote.remoteSlot}` : ''}`
-    : board.lab
-      ? `实验室 ${board.lab.id}，${board.lab.device}`
-      : `槽位 ${board.slot ?? '—'}${slot?.label ? `（${slot.label}）` : ''}`
+    : `槽位 ${board.slot ?? '—'}${slot?.label ? `（${slot.label}）` : ''}`
 
   let secondaryLine: string
   if (board.lease && !problem) {
@@ -101,7 +99,7 @@ export function getBoardRowMeta(board: Board, slots: Slot[], you: string): Board
     ? (remote.remoteSlot !== null ? String(remote.remoteSlot) : remote.peerLabel.slice(0, 2).toUpperCase())
     : board.slot !== null
       ? String(board.slot)
-      : board.lab?.device.slice(0, 2).toUpperCase() ?? '—'
+      : '—'
 
   return {
     tone,
@@ -124,11 +122,10 @@ export function getBoardRowMeta(board: Board, slots: Slot[], you: string): Board
   }
 }
 
-export function boardControlLabel(board: Board, slot: Slot | undefined): string {
+export function boardControlLabel(board: Board, slot: Slot | undefined, modules?: ModuleInfo[]): string {
   if (board.remote) return `远端节点 ${board.remote.peerLabel}${board.remote.remoteSlot !== null ? `（槽位 ${board.remote.remoteSlot}）` : ''}`
-  if (board.lab) return `远程实验室 ${board.lab.id}`
   if (!slot) return '未绑定控制槽位'
-  if (slot.kind === 'ha') return slot.canFastboot ? 'Home Assistant 控制器' : 'Home Assistant（只能复位）'
-  const name = slot.label || '自定义脚本'
+  const modName = modules?.find(m => m.manifest.id === slot.module)?.manifest.name ?? slot.module
+  const name = slot.label || modName
   return slot.canFastboot ? name : `${name}（只能复位）`
 }

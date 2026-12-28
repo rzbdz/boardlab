@@ -99,16 +99,13 @@ export function createApi(service: BoardService): (request: IncomingMessage, res
     'POST /api/scan': ({ body, caller }) => service.startScan(caller.holder, { slots: body.slots, boards: body.boards, confirmed: body.confirmed === true }),
     'POST /api/scan/cancel': ({ body, caller }) => { service.cancelScan(caller.holder, required(body.id, 'id')); return { ok: true } },
     'POST /api/proposals': async ({ body, caller }) => { await service.resolveProposals(caller.holder, body.ids ?? [], body.decision === 'apply' ? 'apply' : 'reject', body.names && typeof body.names === 'object' ? body.names : {}); return { ok: true } },
-    'POST /api/slots/script': ({ body, caller }) => service.saveScriptSlot(caller.holder, { slot: Number(body.slot), label: typeof body.label === 'string' ? body.label : null, resetScript: String(body.resetScript ?? ''), fastbootScript: typeof body.fastbootScript === 'string' ? body.fastbootScript : null }),
-    'POST /api/slots/script/remove': ({ body, caller }) => { service.removeScriptSlot(caller.holder, Number(body.slot)); return { ok: true } },
-    'POST /api/ha': ({ body, caller }) => service.configureHa(caller.holder, { url: required(body.url, 'url'), token: body.token }),
-    'POST /api/ha/test': ({ caller }) => service.testHa(caller.holder),
-    'POST /api/labs': ({ body, caller }) => service.configureLab(caller.holder, required(body.id, 'id'), {
-      enabled: body.enabled === true, url: optional(body.url), username: optional(body.username), password: optional(body.password), jump: optional(body.jump), devices: optional(body.devices), manual: body.manual === true,
+    'POST /api/slots': ({ body, caller }) => service.saveSlot(caller.holder, {
+      slot: Number(body.slot),
+      module: required(body.module, 'module'),
+      label: typeof body.label === 'string' ? body.label : null,
+      config: body.config && typeof body.config === 'object' ? body.config : {},
     }),
-    'POST /api/labs/test': ({ body, caller }) => service.testLab(caller.holder, required(body.id, 'id')),
-    'POST /api/labs/boards': ({ body, caller }) => service.addLabBoard(caller.holder, required(body.id, 'id'), required(body.board, 'board')),
-    'POST /api/labs/boards/remove': ({ body, caller }) => service.removeLabBoard(caller.holder, required(body.id, 'id'), required(body.device, 'device')),
+    'POST /api/slots/remove': ({ body, caller }) => { service.removeSlot(caller.holder, Number(body.slot)); return { ok: true } },
     'POST /api/boards/add': ({ body, caller }) => { service.addBoard(caller.holder, body); return { ok: true } },
     'POST /api/boards/remove': ({ body, caller }) => { service.removeBoard(caller.holder, required(body.name, 'name')); return { ok: true } },
     'POST /api/board': ({ body, caller }) => { service.updateBoard(caller.holder, required(body.name, 'name'), { notes: body.notes, slot: body.slot }); return { ok: true } },
@@ -210,10 +207,6 @@ export function createApi(service: BoardService): (request: IncomingMessage, res
 function required(value: unknown, name: string): string {
   if (typeof value !== 'string' || !value) throw new BoardError('invalid', `缺少参数 ${name}`)
   return value
-}
-
-function optional(value: unknown): string | null {
-  return typeof value === 'string' ? value : null
 }
 
 function send(response: ServerResponse, status: number, body: unknown): void {

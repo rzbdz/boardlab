@@ -108,7 +108,6 @@ export async function setupEnv(hasUpdateOrOptions: boolean | SetupEnvOptions = t
     ...bench.options(db),
     modulesDir: null,
     ...(options.withManagedModules ? { managedModulesDir: join(root, 'modules') } : {}),
-    labs: {},
     bootTiming: { firstMs: 0, laterMs: 0, waitMs: 5, pollMs: 1, fastbootSettleMs: 0 },
     scanTiming: { windowMs: 10, quietMs: 5, settleMaxMs: 40, minorMs: 10, rounds: 1 },
     updateDriver: makeUpdateDriver(hasUpdate),
@@ -121,11 +120,14 @@ export async function setupEnv(hasUpdateOrOptions: boolean | SetupEnvOptions = t
   }
 
   if (!options.withManagedModules) {
-    service.saveScriptSlot('user:troy', {
+    service.saveSlot('user:troy', {
       slot: 1,
+      module: 'fake-script',
       label: 'Slot 1',
-      resetScript: '#!/bin/sh\necho reset',
-      fastbootScript: '#!/bin/sh\necho fastboot',
+      config: {
+        resetScript: '#!/bin/sh\necho reset',
+        fastbootScript: '#!/bin/sh\necho fastboot',
+      },
     })
   }
   service.addBoard('user:troy', {
@@ -143,11 +145,14 @@ export async function setupEnv(hasUpdateOrOptions: boolean | SetupEnvOptions = t
 
   for (const b of extraBoards) {
     if (!options.withManagedModules) {
-      service.saveScriptSlot('user:troy', {
+      service.saveSlot('user:troy', {
         slot: b.slot,
+        module: 'fake-script',
         label: `Slot ${b.slot}`,
-        resetScript: '#!/bin/sh\necho reset',
-        fastbootScript: '#!/bin/sh\necho fastboot',
+        config: {
+          resetScript: '#!/bin/sh\necho reset',
+          fastbootScript: '#!/bin/sh\necho fastboot',
+        },
       })
     }
     service.addBoard('user:troy', {

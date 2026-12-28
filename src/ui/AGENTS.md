@@ -31,10 +31,10 @@ Anything two features use lives in `components/` and is exported from `component
 
 ## Features
 
-- `boards`: tabs for local slots, one per remote lab, and empty slots (only when there are any); the grouped board list; the board sheet with 概览 (holder, purpose, queue, actions), one tab per enabled module with a `consoleView`, and 连接 (ports per die); prompts for 拿锁, 排队, 抢锁 and flashing.
+- `boards`: tabs for local slots, peer-shared remote nodes, and empty slots (only when there are any); the grouped board list; the board sheet with 概览 (holder, purpose, queue, actions), one tab per enabled module with a `consoleView`, and 连接 (ports per die); prompts for 拿锁, 排队, 抢锁 and flashing.
 - `history`: one entry per use of a board (a lease from take to release, with the actions under it), plus entries for configuration, scans and modules; grouped by day, newest first; two lines until expanded; one search field and a 筛选 menu.
 - `scan`: slot selection, 开始扫描 / 取消扫描 with the reason it is blocked, live steps and result, proposals with 忽略 / 登记, raw evidence behind a disclosure.
-- `modules`: 已安装 / 模块市场 / 来源; module sheet with the settings form generated from the manifest, files (replace, restore), actions, custom script slots, details and uninstall; local install dialog.
+- `modules`: 已安装 / 模块市场 / 来源; module sheet with the settings form generated from the manifest (redacting `password` fields via `secretsSet`), files (replace, restore), actions, manual slot editor for `lab.power@1` modules without `discover`, details and uninstall; local install dialog.
 - `settings`: BoardLab version and update channel, running and source build, update and deploy; module sync schedule.
 - `debug`: preview-only tools for driving the fake bench. It must never appear outside `pnpm run preview`.
 
@@ -64,4 +64,4 @@ No `.ts` / `.tsx` file over 400 lines; `styles/*.css` files over 500 lines are s
 
 ## Checking a change
 
-`pnpm run preview` builds the page and starts boardd's HTTP server on a port of your choice, with a temporary state directory and the fake bench from the tests (fake Home Assistant, serial-mux, USB and fastboot), seeded with boards, leases, history, a scan with a proposal and a local module source. It never reaches real hardware or the network. Check every visible change there, in light and dark, and look at the result in a browser rather than trusting the code.
+`pnpm run preview` builds the page and starts boardd's HTTP server on a port of your choice, with a temporary state directory and the fake bench from the tests (fake power modules, console backend, USB and fastboot), seeded with boards, leases, history, a scan with a proposal and a local module source. It never reaches real hardware or the network. Check every visible change there, in light and dark, and look at the result in a browser rather than trusting the code.

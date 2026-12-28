@@ -6,7 +6,7 @@ The capability contracts providers offer and clients ask for, and the schema che
 
 | File | Role |
 | --- | --- |
-| `index.ts` | The contract table (`lab.target@1`, `lab.lease@1`, `lab.run@1`, `lab.console@1`, `lab.power@1`, `lab.download@1`, `lab.inventory@1`): each method's description, whether it is `mutating` or `cancellable`, and its input schema. `contractFor` looks one up. |
+| `index.ts` | The contract table (`lab.target@1`, `lab.lease@1`, `lab.run@1`, `lab.console@1`, `lab.power@1`, `lab.download@1`): each method's description, whether it is `mutating` or `cancellable`, and its input schema. `contractFor` looks one up. |
 | `version.ts` | `lab.<thing>@<major>[.<minor>]` parsing and compatibility: within one major version a consumer needing 1.2 may use a provider offering 1.4; across majors never. |
 | `schema.ts` | The small JSON-schema subset the contracts use, and `validate`, which reports every error with its path. |
 

@@ -3,7 +3,7 @@ import { request } from 'node:http'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type {
-  BoardDetail, FastbootStatus, HaDiscovery, HaSettings, Lease, LocalModulePreview, LockResult, MarketModule, ModuleConfigState, ModuleInfo, ModuleSource, ModuleUiFileState, Scan, SendResult, Slot, State, TargetDetail, TargetSummary, UpdateChannel, UpdatesSummary, UpgradeResult,
+  BoardDetail, FastbootStatus, Lease, LocalModulePreview, LockResult, MarketModule, ModuleConfigState, ModuleInfo, ModuleSource, ModuleUiFileState, Scan, SendResult, Slot, State, TargetDetail, TargetSummary, UpdateChannel, UpdatesSummary, UpgradeResult,
 } from './types.ts'
 import type { LeaseClaims } from '../kernel/provider.ts'
 import type { RunRecord } from '../kernel/runs.ts'
@@ -78,10 +78,8 @@ export class BoardsClient {
   scanStatus(id: string) { return this.call<Scan>('GET', `/api/scan?id=${encodeURIComponent(id)}`) }
   cancelScan(id: string) { return this.call<{ ok: true }>('POST', '/api/scan/cancel', { id }) }
   resolveProposals(ids: string[], decision: 'apply' | 'reject', names?: Record<string, string>) { return this.call<{ ok: true }>('POST', '/api/proposals', { ids, decision, names }) }
-  saveScriptSlot(input: { slot: number, label?: string | null, resetScript: string, fastbootScript?: string | null }) { return this.call<Slot>('POST', '/api/slots/script', input) }
-  removeScriptSlot(slot: number) { return this.call<{ ok: true }>('POST', '/api/slots/script/remove', { slot }) }
-  configureHa(url: string, token?: string) { return this.call<HaSettings>('POST', '/api/ha', { url, token }) }
-  testHa() { return this.call<HaSettings>('POST', '/api/ha/test') }
+  saveSlot(input: { slot: number, module: string, label?: string | null, config: Record<string, string> }) { return this.call<Slot>('POST', '/api/slots', input) }
+  removeSlot(slot: number) { return this.call<{ ok: true }>('POST', '/api/slots/remove', { slot }) }
   removeBoard(name: string) { return this.call<{ ok: true }>('POST', '/api/boards/remove', { name }) }
   exportToml() { return this.call<string>('GET', '/api/export.toml') }
   modules() { return this.call<{ modules: ModuleInfo[] }>('GET', '/api/modules') }

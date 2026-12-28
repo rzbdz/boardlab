@@ -222,7 +222,6 @@ describe('BoardLab updates, ignores, channels, and lock-gated upgrade', () => {
       ...bench.options(db),
       modulesDir: null,
       managedModulesDir: join(root, 'modules'),
-      labs: {},
       updateDriver: fake.driver,
     })
 
@@ -277,6 +276,20 @@ describe('BoardLab updates, ignores, channels, and lock-gated upgrade', () => {
       expect(summary.boardlab.latestVersion).toBe('v0.1.2')
       expect(summary.boardlab.ignored).toBe(false)
       expect(summary.hasBoardlabUpdate).toBe(true)
+
+      // A held board remains an upgrade blocker even when its control module disappears
+      // and the board is temporarily hidden from the normal board listing.
+      service.saveSlot('user:troy', {
+        slot: 9,
+        module: 'fake-power',
+        config: { resetEntity: 'switch.ctrl_001_board_9_reset' },
+      })
+      service.addBoard('user:troy', { name: 'hidden-power-board', slot: 9 })
+      const hiddenLock = await service.lock('hidden-power-board', 'user:troy', 'module disable regression')
+      service.kernel.registry.removeProvider('fake-power')
+      await expect(client.upgradeBoardlab()).rejects.toThrow(/持锁中/)
+      expect(fake.state.upgradeCalls).toBe(0)
+      await service.unlockTarget('hidden-power-board', { holder: 'user:troy', token: hiddenLock.token })
 
       // 5. Lock-gated upgrade: blocked with 409 when any board holds a lease
       const lock = await service.lock('k3-test', 'user:troy', 'testing upgrade lock')
@@ -561,7 +574,6 @@ describe('running build snapshot, undeployed detection, and deploy-only upgrade'
     const service = new BoardService({
       ...bench.options(db),
       modulesDir: null,
-      labs: {},
       updateDriver: driver,
     })
 
