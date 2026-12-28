@@ -22,6 +22,7 @@ export interface HistoryEntry {
   avatarKind: 'human' | 'agent' | 'scan' | 'system'
   avatarName: string
   board: string | null
+  relatedBoards?: string[]
   title: string
   summary: string
   errorSummary: string
