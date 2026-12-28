@@ -365,7 +365,6 @@ code, pre, time, .mono {
   font-size: var(--text-xl);
   font-weight: 600;
   letter-spacing: -0.035em;
-  letter-spacing: -0.025em;
   line-height: 1.2;
 }
 
