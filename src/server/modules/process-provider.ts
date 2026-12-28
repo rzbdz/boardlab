@@ -55,14 +55,26 @@ export class ProcessProvider implements Provider {
       stdio: ['pipe', 'pipe', 'pipe'],
     })
 
-    // Each write reports its own failure, so consume stream errors here.
-    child.stdin?.on('error', () => {})
-
     this.process = child
+
+    child.stdin!.on('error', (err) => {
+      if (this.process !== child) return
+      // A broken request pipe can fail while the child is still alive.
+      this.process = null
+      const latest = [...this.pending.keys()].at(-1)
+      if (latest !== undefined) {
+        const pending = this.pending.get(latest)
+        if (pending) {
+          clearTimeout(pending.timer)
+          this.pending.delete(latest)
+          pending.reject(new KernelError('failed', `模块进程无法接收请求（${err.message}）`))
+        }
+      }
+      this.terminate(child)
+    })
 
     const readline = createInterface({ input: child.stdout! })
     readline.on('line', (line: string) => {
-      if (this.process !== child) return
       const trimmed = line.trim()
       if (!trimmed) return
       try {
@@ -95,22 +107,13 @@ export class ProcessProvider implements Provider {
     child.on('exit', (code, signal) => {
       if (this.process !== child) return
       this.process = null
-      const err = new KernelError('failed', `模块进程已退出（code=${code}, signal=${signal}）`)
-      for (const [id, req] of this.pending.entries()) {
-        clearTimeout(req.timer)
-        req.reject(err)
-      }
-      this.pending.clear()
+      this.rejectPending(new KernelError('failed', `模块进程已退出（code=${code}, signal=${signal}）`))
       this.onExit?.()
     })
 
     child.on('error', (err) => {
       if (this.process !== child) return
-      for (const [id, req] of this.pending.entries()) {
-        clearTimeout(req.timer)
-        req.reject(err)
-      }
-      this.pending.clear()
+      this.rejectPending(err)
     })
   }
 
@@ -126,17 +129,23 @@ export class ProcessProvider implements Provider {
 
   stop(): void {
     this.stopped = true
-    if (this.process) {
-      this.process.kill('SIGTERM')
-      const p = this.process
-      setTimeout(() => {
-        if (p.exitCode === null && !p.killed) p.kill('SIGKILL')
-      }, 2000).unref()
-      this.process = null
-    }
-    for (const [, req] of this.pending.entries()) {
+    const child = this.process
+    this.process = null
+    if (child) this.terminate(child)
+    this.rejectPending(new KernelError('cancelled', '模块已停止'))
+  }
+
+  private terminate(child: ChildProcess): void {
+    child.kill('SIGTERM')
+    setTimeout(() => {
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
+    }, 2000).unref()
+  }
+
+  private rejectPending(err: Error): void {
+    for (const req of this.pending.values()) {
       clearTimeout(req.timer)
-      req.reject(new KernelError('cancelled', '模块已停止'))
+      req.reject(err)
     }
     this.pending.clear()
   }
