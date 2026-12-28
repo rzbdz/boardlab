@@ -15,10 +15,9 @@ export function buildBoardMenu(options: {
   confirm: (opts: ConfirmOptions) => void
   onPrompt: (prompt: BoardPrompt) => void
   onOpenSheet?: (tab: 'overview' | 'console') => void
-  hasConsole?: boolean
   excludePrimary?: boolean
 }): MenuItem[] {
-  const { board, slots, you, busy, run, confirm, onPrompt, onOpenSheet, hasConsole = false, excludePrimary = false } = options
+  const { board, slots, you, busy, run, confirm, onPrompt, onOpenSheet, excludePrimary = false } = options
   const meta = getBoardRowMeta(board, slots, you)
   const nextWaiter = board.waiters[0]
   const nextLabel = nextWaiter ? displayHolder(nextWaiter.holder, you).label : null
@@ -26,11 +25,9 @@ export function buildBoardMenu(options: {
   const items: MenuItem[] = []
   if (onOpenSheet) {
     items.push({ label: '查看详情', onSelect: () => onOpenSheet('overview') })
-    if (hasConsole) {
+    if (meta.canConsole) {
       items.push({
         label: '打开控制台',
-        disabled: !meta.canConsole,
-        title: meta.canConsole ? undefined : (board.remote && !board.remote.permissions.consoleRead ? '该 Token 未授予串口权限' : '没有在线的串口'),
         onSelect: () => onOpenSheet('console'),
       })
     }
@@ -68,7 +65,7 @@ export function buildBoardMenu(options: {
         }),
       })
     }
-    if (!excludePrimary && hasConsole) {
+    if (!excludePrimary && meta.canConsole) {
       pushSeparator()
       items.push({
         label: nextLabel ? `放锁给 ${nextLabel}` : '放锁',

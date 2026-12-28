@@ -141,7 +141,7 @@ systemctl --user enable --now boardd.service
 
 `boardd` serves the Web UI at `http://127.0.0.1:38127/`:
 
-- **Boards** — Displays local slots, remote lab tabs, and empty slots in grouped lists. Clicking a board opens a right-hand detail sheet (`Overview`, `Console`, `Connections`) to acquire or queue for the lock, reset, enter download mode, upload images for RAM boot or `fastboot` flashing, and use the live gated serial console.
+- **Boards** — Displays local slots, remote lab tabs, and empty slots in grouped lists. Clicking a board opens a right-hand detail sheet (`Overview`, `Console`, `Logs`, `Connections`) to acquire or queue for the lock, reset, enter download mode, upload images for RAM boot or `fastboot` flashing, and use the live gated serial console. Boards with online serial access use the built-in live console when no enabled module supplies a console view. The Logs tab shows searchable recent serial output.
 - **History** — Folds operations by board lease (from lock acquisition to release, summarizing resets, RAM boots, flashes, and serial inputs underneath) alongside standalone configuration, module, and scan events.
 - **Module Views** — Active modules can contribute dedicated sidebar views, including the multi-board **Console** workbench (`console-serial-mux`), **Scan** (`tools-scan`), and **Remote Peer** federation (`remote-peer`).
 - **Modules** — Manage installed modules, browse and sync multi-source registries, link local module directories, and configure per-module settings, custom script slots, or replaceable firmware files.
