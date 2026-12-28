@@ -243,6 +243,7 @@ function buildScanEntry(scan: Scan, you: string): HistoryEntry {
     avatarKind: 'scan',
     avatarName: meta.avatarName,
     board: null,
+    relatedBoards: [...new Set(scan.result.flatMap(row => row.board ? [row.board] : []))],
     title,
     summary,
     errorSummary,

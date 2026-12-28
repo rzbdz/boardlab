@@ -142,10 +142,10 @@ systemctl --user enable --now boardd.service
 `boardd` serves the Web UI at `http://127.0.0.1:38127/`:
 
 - **Boards** — Displays local slots, remote lab tabs, and empty slots in grouped lists. Clicking a board opens a right-hand detail sheet (`Overview`, `Console`, `Logs`, `Connections`) to acquire or queue for the lock, reset, enter download mode, upload images for RAM boot or `fastboot` flashing, and use the live gated serial console. Boards with online serial access use the built-in live console when no enabled module supplies a console view. The Logs tab shows searchable recent serial output.
-- **History** — Folds operations by board lease (from lock acquisition to release, summarizing resets, RAM boots, flashes, and serial inputs underneath) alongside standalone configuration, module, and scan events.
+- **History** — Folds operations by board lease (from lock acquisition to release, summarizing resets, RAM boots, flashes, and serial inputs underneath) alongside standalone configuration, module, and scan events. Combine search with record type, board, actor, and failure filters, and load earlier records when needed.
 - **Module Views** — Active modules can contribute dedicated sidebar views, including the multi-board **Console** workbench (`console-serial-mux`), **Scan** (`tools-scan`), and **Remote Peer** federation (`remote-peer`).
-- **Modules** — Manage installed modules, browse and sync multi-source registries, link local module directories, and configure per-module settings, custom script slots, or replaceable firmware files.
-- **Settings** — Switch between `stable` and `preview` BoardLab update channels, perform lock-safe upgrades, and configure scheduled module-source synchronization.
+- **Modules** — Manage installed modules, search installed modules and the market by name, description, or contract, sync module sources, link local module directories, and configure per-module settings, custom script slots, or replaceable firmware files.
+- **Settings** — Switch between `stable` and `preview` BoardLab update channels, perform lock-safe upgrades, and configure scheduled module-source synchronization. BoardLab update checks and manual module-source sync have separate controls and report their results independently.
 - **Identity & Theme** — Use the top-right user menu to set your display name (used to attribute locks and queue entries in that browser) and switch between light, dark, or system appearance.
 
 ### Command-Line Interface

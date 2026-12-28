@@ -3,6 +3,7 @@ import { useEffect, useState, type FormEvent } from 'react'
 import type { BoardlabUpdateInfo, UpdateChannel, UpgradeResult } from '../../../shared/types.ts'
 import { api } from '../../api.ts'
 import { useShell } from '../../app/context.ts'
+import { checkBoardlabUpdate, formatSourceVersion, parseSyncInterval, syncModuleSources } from './settingsState.ts'
 import {
   Button,
   Field,
@@ -63,16 +64,19 @@ export function SettingsPage() {
 
   const [enabled, setEnabled] = useState(syncCfg.enabled)
   const [minutesText, setMinutesText] = useState(String(syncCfg.intervalMinutes))
+  const [pending, setPending] = useState<'check' | 'channel' | 'sync' | 'save' | null>(null)
 
   useEffect(() => {
     setEnabled(syncCfg.enabled)
     setMinutesText(String(syncCfg.intervalMinutes))
   }, [syncCfg.enabled, syncCfg.intervalMinutes])
 
-  const parsedMinutes = minutesText === '' ? NaN : Number(minutesText)
-  const minutesValid = Number.isInteger(parsedMinutes) && parsedMinutes >= 1 && parsedMinutes <= 43200
+  const parsedMinutes = parseSyncInterval(minutesText)
+  const invalidInterval = enabled && parsedMinutes === null
   const dirty = enabled !== syncCfg.enabled || (enabled && parsedMinutes !== syncCfg.intervalMinutes)
-  const canSave = dirty && !busy && (!enabled || minutesValid)
+  const actionPending = busy || pending !== null
+  const updateBusy = actionPending || boardlab.upgrading
+  const canSave = dirty && !actionPending && !invalidInterval
 
   const isUndeployed = boardlab.status === 'undeployed'
   const actionWord = isUndeployed ? '部署' : '立即升级'
@@ -85,8 +89,10 @@ export function SettingsPage() {
       : null
 
   const remoteStatus = formatRemoteStatus(boardlab)
+  const sourceVersion = formatSourceVersion(boardlab)
   const versionItems: KvItem[] = [
     { label: '当前运行', value: formatCurrentVersion(boardlab), mono: true },
+    ...(sourceVersion ? [{ label: '本地源码', value: sourceVersion, mono: true }] : []),
     { label: '通道状态', value: remoteStatus.text, problem: remoteStatus.problem },
     {
       label: '最近检查',
@@ -94,16 +100,28 @@ export function SettingsPage() {
     },
   ]
 
+  const runAction = async (
+    action: NonNullable<typeof pending>, label: Parameters<typeof run>[0], task: Parameters<typeof run>[1],
+  ) => {
+    setPending(action)
+    try {
+      await run(label, task)
+    } finally {
+      setPending(null)
+    }
+  }
+
   const handleChannelChange = (next: UpdateChannel) => {
-    if (next === boardlab.channel || busy) return
-    void run(
+    if (next === boardlab.channel || updateBusy) return
+    void runAction(
+      'channel',
       next === 'preview' ? '已切换到预览版 (main) 通道' : '已切换到稳定版 (Tag) 通道',
       () => api.setUpdateChannel(next),
     )
   }
 
   const handleUpgrade = () => {
-    if (upgradeBlockedReason || !boardlab.updateAvailable) return
+    if (updateBusy || upgradeBlockedReason || !boardlab.updateAvailable) return
     if (isUndeployed) {
       const src = boardlab.sourceCommit ?? boardlab.latestCommit ?? boardlab.latestVersion ?? '当前源码'
       confirm({
@@ -130,12 +148,11 @@ export function SettingsPage() {
   const handleSubmit = (event: FormEvent) => {
     event.preventDefault()
     if (!canSave) return
-    const nextInterval = enabled ? parsedMinutes : syncCfg.intervalMinutes
-    const toastMsg = enabled ? `已保存：每 ${nextInterval} 分钟自动同步` : '已关闭定时同步'
-    void run(toastMsg, async () => {
+    const toastMsg = enabled ? `已保存：每 ${parsedMinutes} 分钟自动同步` : '已关闭定时同步'
+    void runAction('save', toastMsg, async () => {
       await api.configureModuleSync({
         enabled,
-        ...(enabled ? { intervalMinutes: nextInterval } : {}),
+        ...(enabled && parsedMinutes !== null ? { intervalMinutes: parsedMinutes } : {}),
       })
     })
   }
@@ -179,12 +196,14 @@ export function SettingsPage() {
                   : '跟踪正式发布 Tag（vX.Y.Z），有新版本即提醒。'}
               </p>
             </div>
-            <Segmented
-              label="更新通道"
-              options={CHANNEL_OPTIONS}
-              value={boardlab.channel}
-              onChange={handleChannelChange}
-            />
+            <fieldset className="settings-channel" disabled={updateBusy}>
+              <Segmented
+                label="更新通道"
+                options={CHANNEL_OPTIONS}
+                value={boardlab.channel}
+                onChange={handleChannelChange}
+              />
+            </fieldset>
           </div>
 
           <KvList items={versionItems} />
@@ -198,7 +217,7 @@ export function SettingsPage() {
               <>
                 <Button
                   variant="primary"
-                  disabled={busy || boardlab.upgrading || Boolean(upgradeBlockedReason)}
+                  disabled={updateBusy || Boolean(upgradeBlockedReason)}
                   title={upgradeBlockedReason ?? undefined}
                   onClick={handleUpgrade}
                 >
@@ -206,14 +225,14 @@ export function SettingsPage() {
                 </Button>
                 {boardlab.ignored ? (
                   <Button
-                    disabled={busy}
+                    disabled={updateBusy}
                     onClick={() => void run('已恢复 BoardLab 更新提醒', () => api.ignoreUpdates({ scope: 'clear', id: 'boardlab' }))}
                   >
                     恢复提醒
                   </Button>
                 ) : (
                   <Button
-                    disabled={busy}
+                    disabled={updateBusy}
                     onClick={() => void run('已忽略此次 BoardLab 更新', () => api.ignoreUpdates({ scope: 'boardlab' }))}
                   >
                     忽略此次更新
@@ -225,7 +244,7 @@ export function SettingsPage() {
             {boardlab.status === 'no-tags' && boardlab.channel === 'stable' && (
               <Button
                 variant="primary"
-                disabled={busy}
+                disabled={updateBusy}
                 onClick={() => handleChannelChange('preview')}
               >
                 切换到预览版 (main)
@@ -233,11 +252,11 @@ export function SettingsPage() {
             )}
 
             <Button
-              disabled={busy}
-              onClick={() => void run('已完成更新检查', () => api.checkUpdates(true))}
+              disabled={updateBusy}
+              onClick={() => void runAction('check', result => String(result), checkBoardlabUpdate)}
             >
               <IconRefresh size={14} />
-              检查更新
+              {pending === 'check' || pending === 'channel' ? '检查更新中…' : '检查更新'}
             </Button>
           </div>
         </div>
@@ -252,7 +271,7 @@ export function SettingsPage() {
             </div>
             <Switch
               checked={enabled}
-              disabled={busy}
+              disabled={actionPending}
               label="启用模块源定时同步"
               onChange={setEnabled}
             />
@@ -268,40 +287,38 @@ export function SettingsPage() {
                 className="input mono settings-minutes-input"
                 type="text"
                 inputMode="numeric"
-                pattern="[0-9]*"
                 autoComplete="off"
-                disabled={busy || !enabled}
+                disabled={actionPending || !enabled}
+                aria-invalid={invalidInterval || undefined}
+                aria-describedby="settings-sync-minutes-hint"
                 value={minutesText}
                 placeholder="10"
-                onChange={event => {
-                  const digitsOnly = event.target.value.replace(/\D/g, '')
-                  setMinutesText(digitsOnly)
-                }}
+                onChange={event => setMinutesText(event.target.value)}
               />
               <span className="settings-minutes-unit">分钟</span>
             </div>
-            {enabled && !minutesValid && (
-              <span className="settings-error">请输入 1 到 43200 之间的整数分钟</span>
-            )}
+            <span id="settings-sync-minutes-hint" className={invalidInterval ? 'settings-error' : 'settings-hint'}>
+              请输入 1 到 43200 之间的整数分钟。
+            </span>
           </Field>
 
           <KvList items={statusItems} />
 
           <div className="settings-actions">
             <Button type="submit" variant="primary" disabled={!canSave}>
-              保存
+              {pending === 'save' ? '保存中…' : '保存'}
             </Button>
             {dirty && (
-              <Button disabled={busy} onClick={handleReset}>
+              <Button disabled={actionPending} onClick={handleReset}>
                 取消
               </Button>
             )}
             <Button
-              disabled={busy}
-              onClick={() => void run('已同步全部来源', () => api.syncModuleSources())}
+              disabled={actionPending}
+              onClick={() => void runAction('sync', result => String(result), syncModuleSources)}
             >
               <IconRefresh size={14} />
-              立即同步
+              {pending === 'sync' ? '同步中…' : '立即同步'}
             </Button>
           </div>
         </form>

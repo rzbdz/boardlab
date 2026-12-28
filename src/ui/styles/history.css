@@ -12,6 +12,36 @@
   flex: none;
 }
 
+.hist-filter-summary,
+.hist-recovery {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-3);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
+}
+
+.hist-filter-summary {
+  margin-bottom: var(--space-4);
+  color: var(--fg-2);
+}
+
+.hist-recovery {
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-control);
+  background: var(--danger-soft);
+  color: var(--fg);
+}
+
+.hist-limit {
+  margin: 0;
+  text-align: center;
+  color: var(--fg-3);
+  font-size: var(--text-sm);
+}
+
 .hist-row {
   border-bottom: 1px solid var(--hairline-soft);
 }
