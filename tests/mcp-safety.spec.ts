@@ -682,6 +682,8 @@ rl.on('line', line => {
   })
 
   it('selects stdio holder in priority order and rejects user: via --as or warns on BOARDS_HOLDER', () => {
+    expect(resolveStdioHolder('codex:explicit', { USER: 'troy' }, 42)).toEqual({ holder: 'codex:explicit' })
+
     expect(resolveStdioHolder('claude:explicit', {
       BOARDS_HOLDER: 'mcp:from-env',
       CLAUDE_CODE_SESSION_ID: 'sess-1',

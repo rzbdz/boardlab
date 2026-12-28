@@ -1,6 +1,6 @@
 import type { McpCaller } from './types.ts'
 
-export const MCP_HOLDER_RE = /^(claude|dsh|workspace|mcp|agent):[^\s]{1,120}$/
+export const MCP_HOLDER_RE = /^(claude|codex|dsh|workspace|mcp|agent):[^\s]{1,120}$/
 
 export function isAllowedMcpHolder(raw: string | undefined): raw is string {
   return typeof raw === 'string' && MCP_HOLDER_RE.test(raw)
@@ -38,10 +38,10 @@ export function resolveStdioHolder(
   if (asFlag !== undefined) {
     const trimmed = asFlag.trim()
     if (trimmed.startsWith('user:')) {
-      throw new Error(`MCP 服务不能以人类身份（${trimmed}）运行，请改用 claude:、mcp: 或 agent: 等非 user: 持有人`)
+      throw new Error(`MCP 服务不能以人类身份（${trimmed}）运行，请改用 claude:、codex:、mcp: 或 agent: 等非 user: 持有人`)
     }
     if (!isAllowedMcpHolder(trimmed)) {
-      throw new Error(`--as 持有人格式不对：${asFlag}（需为 claude:/mcp:/agent:/dsh:/workspace:<标识>）`)
+      throw new Error(`--as 持有人格式不对：${asFlag}（需为 claude:/codex:/mcp:/agent:/dsh:/workspace:<标识>）`)
     }
     return { holder: trimmed }
   }

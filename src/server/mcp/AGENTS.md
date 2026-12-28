@@ -42,7 +42,7 @@ Each tool file exports an array of `{ definition, readOnly, run(args, ctx) }`; `
 
 ## Rules
 
-- **Identity**: an MCP holder is never `user:`, so MCP cannot act as a person and human-only operations such as taking a lock by force stay out of reach. Over HTTP the holder comes from `X-Boards-Holder`; when it is missing or invalid, boardd makes `mcp:<client>-<first 8 of the session id>`. Over stdio the order is `--as`, `BOARDS_HOLDER`, `CLAUDE_CODE_SESSION_ID` (as `claude:<id>`), then `mcp:<user>-<pid>`.
+- **Identity**: an MCP holder is never `user:`, so MCP cannot act as a person and human-only operations such as taking a lock by force stay out of reach. Accepted agent prefixes include `claude:` and `codex:`. Over HTTP the holder comes from `X-Boards-Holder`; when it is missing or invalid, boardd makes `mcp:<client>-<first 8 of the session id>`. Over stdio the order is `--as`, `BOARDS_HOLDER`, `CLAUDE_CODE_SESSION_ID` (as `claude:<id>`), then `mcp:<user>-<pid>`.
 - **Network access**: `/mcp` works on loopback and the Unix socket. On any other listener it exists only when `BOARDS_MCP_TOKEN` is set, and then requires `Authorization: Bearer <token>`; without the variable it answers 404.
 - **Session end**: DELETE, a closed stdio bridge (its event stream gone for more than 5 seconds), 24 hours unused, eviction past the session limit and server shutdown all end a session. Ending releases the session's leases and withdraws its queue entries, recording 「MCP 会话结束自动释放」, without resetting any board. When another live session shares the holder, a lease that can only be found by holder name is left alone.
 - **Waiting**: `board_lock` with `wait` waits at most one hour, then leaves the queue and fails.
