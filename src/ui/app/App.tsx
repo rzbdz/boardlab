@@ -296,6 +296,7 @@ export function App() {
                 subtitle={activeModuleTab.subtitle}
                 layout={activeModuleTab.layout}
                 theme={resolvedTheme}
+                user={state.you}
                 onToast={toast}
                 onRefresh={refresh}
               />
