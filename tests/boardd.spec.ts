@@ -92,6 +92,13 @@ describe('inventory', () => {
 })
 
 describe('leases', () => {
+  it('accepts codex agent holders', async () => {
+    const svc = service()
+    const lease = await svc.lock('com260', 'codex:session-1', '调试')
+    expect(lease.lease?.holder).toBe('codex:session-1')
+    svc.unlock('com260', { holder: 'codex:session-1', token: lease.token })
+  })
+
   it('lets only the holder operate and never expires a lock', async () => {
     let now = Date.parse('2026-10-28T10:00:00Z')
     const bench = new Bench([])

@@ -42,7 +42,7 @@ const USAGE = `用法：boards <命令> [参数] [--json] [--as <持有人>]
   remove <board> | export
   serve [--port ${DEFAULT_PORT}] [--host <额外监听地址,…>] [--origin <安全来源>] [--base-path <路径>] [--state-dir <dir>]
 
-持有人默认是 user:$USER；agent 用 --as claude:<会话> 或环境变量 BOARDS_HOLDER。`
+持有人默认是 user:$USER；agent 用 --as claude:<会话>、--as codex:<会话> 或环境变量 BOARDS_HOLDER。`
 
 interface Args { positional: string[], flags: Map<string, string | true> }
 
