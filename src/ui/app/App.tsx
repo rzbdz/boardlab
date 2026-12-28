@@ -27,7 +27,8 @@ import { ConfirmDialog } from './ConfirmDialog.tsx'
 import { ShellContext, type ConfirmOptions, type FeatureDescriptor, type SectionId } from './context.ts'
 import { IdentityDialog } from './IdentityDialog.tsx'
 import { ModuleTabPage } from './ModuleTabPage.tsx'
-import { Sidebar, type SidebarItem } from './Sidebar.tsx'
+import { type NavItem } from './SectionNav.tsx'
+import { parseHash, sectionHash } from './navigation.ts'
 import { useTheme } from './theme.ts'
 import { TopBar } from './TopBar.tsx'
 import { refreshErrorMessage } from './refreshError.ts'
@@ -59,20 +60,11 @@ function navIcon(name?: string, fallback?: ComponentType<{ size?: number }>): Re
   }
 }
 
-function parseHash(): { section: SectionId, subRoute: string } {
-  const raw = location.hash.replace(/^#/, '')
-  const slash = raw.indexOf('/')
-  const head = slash >= 0 ? raw.slice(0, slash) : raw
-  const subRoute = slash >= 0 ? raw.slice(slash + 1) : ''
-  if (head) return { section: head, subRoute }
-  return { section: 'boards', subRoute: '' }
-}
-
 export function App() {
   const { pref: themePref, resolved: resolvedTheme, setPref: setThemePref } = useTheme()
   const [state, setState] = useState<State | null>(null)
   const [modules, setModules] = useState<ModuleInfo[]>([])
-  const [route, setRoute] = useState(parseHash)
+  const [route, setRoute] = useState(() => parseHash(location.hash))
   const [connected, setConnected] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -80,7 +72,6 @@ export function App() {
   const [toasts, setToasts] = useState<ToastItem[]>([])
   const [confirmOpts, setConfirmOpts] = useState<ConfirmOptions | null>(null)
   const [identityOpen, setIdentityOpen] = useState(false)
-  const [mobileNavOpen, setMobileNavOpen] = useState(false)
   const youRef = useRef('')
 
   const toast = useCallback((text: string, error = false) => {
@@ -156,15 +147,20 @@ export function App() {
   }, [refresh, toast])
 
   useEffect(() => {
-    const onHash = () => setRoute(parseHash())
-    window.addEventListener('hashchange', onHash)
-    return () => window.removeEventListener('hashchange', onHash)
+    const syncRoute = () => setRoute(parseHash(location.hash))
+    window.addEventListener('hashchange', syncRoute)
+    window.addEventListener('popstate', syncRoute)
+    return () => {
+      window.removeEventListener('hashchange', syncRoute)
+      window.removeEventListener('popstate', syncRoute)
+    }
   }, [])
 
   const navigate = useCallback((section: SectionId, sub = '') => {
-    const nextHash = sub ? `#${section}/${sub}` : `#${section}`
-    setRoute({ section, subRoute: sub })
-    if (location.hash !== nextHash) history.replaceState(null, '', nextHash)
+    const nextHash = sectionHash(section, sub)
+    if (location.hash === nextHash) return
+    history.pushState(null, '', nextHash)
+    setRoute(parseHash(location.hash))
   }, [])
 
   const run = useCallback(async (label: string | ((result: unknown) => string), fn: () => Promise<unknown>): Promise<boolean> => {
@@ -182,9 +178,9 @@ export function App() {
     }
   }, [refresh, toast])
 
-  const { sidebarItems, moduleTabs } = useMemo(() => {
+  const { navItems, moduleTabs } = useMemo(() => {
     const hasSlots = (state?.slots.length ?? 0) > 0
-    const entries: Array<SidebarItem & { order: number }> = []
+    const entries: Array<NavItem & { order: number }> = []
     const customTabs = new Map<string, { moduleId: string, entry: string, label: string, subtitle?: string, layout?: 'default' | 'full' }>()
 
     for (const feature of FEATURES) {
@@ -206,6 +202,7 @@ export function App() {
         if (nt.when === 'hasSlots' && !hasSlots) continue
         const feature = FEATURES.find(f => f.id === nt.key)
         if (feature) {
+          if (feature.previewOnly) continue
           if (entries.some(e => e.id === feature.id)) continue
           entries.push({
             id: feature.id,
@@ -234,88 +231,80 @@ export function App() {
     }
 
     return {
-      sidebarItems: entries.sort((a, b) => a.order - b.order),
+      navItems: entries.sort((a, b) => a.order - b.order),
       moduleTabs: customTabs,
     }
   }, [modules, state])
 
   useEffect(() => {
-    if (state && !sidebarItems.some(item => item.id === route.section)) {
-      navigate('boards')
+    if (state && !navItems.some(item => item.id === route.section)) {
+      const fallback = sectionHash('boards')
+      history.replaceState(null, '', fallback)
+      setRoute(parseHash(fallback))
     }
-  }, [state, sidebarItems, route.section, navigate])
+  }, [state, navItems, route.section])
 
   const activeModuleTab = moduleTabs.get(route.section) ?? null
-  const ActivePage = PAGES[route.section] ?? BoardsPage
+  const ActivePage = Object.hasOwn(PAGES, route.section) ? PAGES[route.section] : BoardsPage
 
   return (
     <div className="shell">
-      <Sidebar
-        items={sidebarItems}
+      <TopBar
+        connected={connected}
+        you={state?.you ?? ''}
+        themePref={themePref}
+        resolvedTheme={resolvedTheme}
+        onThemePref={setThemePref}
+        onOpenIdentity={() => setIdentityOpen(true)}
+        items={navItems}
         activeId={route.section}
-        mobileOpen={mobileNavOpen}
-        onSelect={id => navigate(id)}
-        onCloseMobile={() => setMobileNavOpen(false)}
       />
 
-      <div className="workspace">
-        <TopBar
-          connected={connected}
-          you={state?.you ?? ''}
-          themePref={themePref}
-          resolvedTheme={resolvedTheme}
-          onThemePref={setThemePref}
-          onOpenIdentity={() => setIdentityOpen(true)}
-          onToggleMobileNav={() => setMobileNavOpen(open => !open)}
-        />
+      {!connected && <p className="conn-banner">与 boardd 的连接中断，正在重试…</p>}
 
-        {!connected && <p className="conn-banner">与 boardd 的连接中断，正在重试…</p>}
-
-        <main className={`main ${activeModuleTab?.layout === 'full' ? 'main-full' : ''}`.trim()}>
-          {!state ? (
-            <Panel>
-              <EmptyState
-                title={loadError ? '工作台暂时不可用' : undefined}
-                description={loadError ?? '加载中…'}
-                action={loadError ? <Button variant="primary" onClick={() => void refresh()}>重试</Button> : undefined}
+      <main className={`main ${activeModuleTab?.layout === 'full' ? 'main-full' : ''}`.trim()}>
+        {!state ? (
+          <Panel>
+            <EmptyState
+              title={loadError ? '工作台暂时不可用' : undefined}
+              description={loadError ?? '加载中…'}
+              action={loadError ? <Button variant="primary" onClick={() => void refresh()}>重试</Button> : undefined}
+            />
+          </Panel>
+        ) : (
+          <ShellContext.Provider
+            value={{
+              state,
+              modules,
+              connected,
+              you: state.you,
+              busy,
+              refreshKey,
+              subRoute: route.subRoute,
+              run,
+              toast,
+              confirm: setConfirmOpts,
+              navigate,
+              refresh,
+            }}
+          >
+            {activeModuleTab ? (
+              <ModuleTabPage
+                moduleId={activeModuleTab.moduleId}
+                entry={activeModuleTab.entry}
+                label={activeModuleTab.label}
+                subtitle={activeModuleTab.subtitle}
+                layout={activeModuleTab.layout}
+                theme={resolvedTheme}
+                onToast={toast}
+                onRefresh={refresh}
               />
-            </Panel>
-          ) : (
-            <ShellContext.Provider
-              value={{
-                state,
-                modules,
-                connected,
-                you: state.you,
-                busy,
-                refreshKey,
-                subRoute: route.subRoute,
-                run,
-                toast,
-                confirm: setConfirmOpts,
-                navigate,
-                refresh,
-              }}
-            >
-              {activeModuleTab ? (
-                <ModuleTabPage
-                  moduleId={activeModuleTab.moduleId}
-                  entry={activeModuleTab.entry}
-                  label={activeModuleTab.label}
-                  subtitle={activeModuleTab.subtitle}
-                  layout={activeModuleTab.layout}
-                  theme={resolvedTheme}
-                  user={state.you}
-                  onToast={toast}
-                  onRefresh={refresh}
-                />
-              ) : (
-                <ActivePage />
-              )}
-            </ShellContext.Provider>
-          )}
-        </main>
-      </div>
+            ) : (
+              <ActivePage />
+            )}
+          </ShellContext.Provider>
+        )}
+      </main>
 
       {confirmOpts && (
         <ConfirmDialog

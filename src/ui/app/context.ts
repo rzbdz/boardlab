@@ -9,7 +9,7 @@ export interface FeatureDescriptor {
   label: string
   icon: ComponentType<{ size?: number }>
   order: number
-  /** If true, the section is only added to the sidebar when a module's manifest.ui.navTabs contributes it. */
+  /** If true, the section is only added to the navigation when a module's manifest.ui.navTabs contributes it. */
   moduleContributed?: boolean
   /** If true, the section is only added in the offline preview server (`state.previewDebug`). */
   previewOnly?: boolean

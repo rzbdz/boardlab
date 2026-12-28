@@ -6,8 +6,8 @@ The web page boardd serves: React 18, bundled by `scripts/build.mjs` into `dist/
 
 ```
 main.tsx            mounts <App/>, nothing else
-app/                the shell: layout, sidebar, top bar, routing, theme, identity, toasts, confirm, live state,
-                    and the frame for module-contributed sidebar tabs (ModuleTabPage)
+app/                the shell: layout, top navigation, global controls, routing, theme, identity, toasts, confirm, live state,
+                    and the frame for module-contributed navigation tabs (ModuleTabPage)
 components/         shared, feature-agnostic building blocks
 features/<name>/    one folder per section: boards, history, scan, modules, settings, debug (preview only)
 api.ts              the only place that calls boardd
@@ -21,7 +21,7 @@ Allowed imports, and only these:
 - `components/` imports nothing from `app/` or `features/`; components get their data through props.
 - `src/ui` imports types from `src/shared/types.ts` only, never from `src/server/`.
 
-What the shell may know: the list of sections, taken from each feature's `index.ts` (`id`, `label`, `icon`, `order`, an optional `badge`, `previewOnly`), and the sidebar tabs modules contribute through `manifest.ui.navTabs`, which it renders in `ModuleTabPage`. The shell never knows what is inside a feature.
+What the shell may know: the list of sections, taken from each feature's `index.ts` (`id`, `label`, `icon`, `order`, an optional `badge`, `previewOnly`), and the navigation tabs modules contribute through `manifest.ui.navTabs`, which it renders in `ModuleTabPage`. The shell never knows what is inside a feature.
 
 ## Shared components
 
@@ -44,7 +44,7 @@ A feature's `index.ts` exports only its section descriptor and its page componen
 
 The reference is the static prototype "M3", light and dark. Keep the page calm and low-density.
 
-- Skeleton: a flush white sidebar (240 px, hairline border); a slim top bar with the boardd connection state, the light/dark switch and the user; Inter; accent `#0F62FE`.
+- Skeleton: a sticky top header with the brand, section links, the boardd connection state, the light/dark switch and the user. On narrow screens, navigation gets its own row. Links that do not fit in the available space appear under 「更多」; Inter; accent `#0F62FE`.
 - Canvas `#F3F5F8` (dark `#0E1116`). Content sits in soft white panels (radius 16, one shared soft shadow; dark uses a hairline instead).
 - Lists are grouped rows inside one panel. A board row starts with a rounded square showing the slot number (green free, grey held by someone else, accent yours, red a problem), then the name and one secondary line, then on the right the state as a dot and a few words, one button and a `⋯` menu.
 - No stat cards, no badges on badges, no boxes inside boxes. A list item shows at most two lines. Technical details (ids, contracts, process ids, paths) sit behind a disclosure.

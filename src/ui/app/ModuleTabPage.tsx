@@ -1,4 +1,4 @@
-/** Seamless host frame for module-contributed custom sidebar tabs (served from /api/modules/:id/ui/*). */
+/** Seamless host frame for module-contributed custom navigation tabs (served from /api/modules/:id/ui/*). */
 import { useEffect, useRef, useState } from 'react'
 import { appPath } from '../api.ts'
 import { moduleContext } from './moduleContext.ts'
