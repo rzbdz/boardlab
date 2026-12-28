@@ -213,6 +213,10 @@
   min-height: 0;
 }
 
+.board-log-workbench > .search-wrap {
+  flex: none;
+}
+
 .board-log-lines {
   flex: 1;
   min-height: 0;
