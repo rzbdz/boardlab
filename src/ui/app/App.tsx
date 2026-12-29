@@ -28,7 +28,7 @@ import { ConfirmDialog } from './ConfirmDialog.tsx'
 import { ShellContext, type ConfirmOptions, type FeatureDescriptor, type SectionId } from './context.ts'
 import { IdentityDialog } from './IdentityDialog.tsx'
 import { ModuleTabPage } from './ModuleTabPage.tsx'
-import { Sidebar, type SidebarItem } from './Sidebar.tsx'
+import type { NavItem } from './SectionNav.tsx'
 import { useTheme } from './theme.ts'
 import { TopBar } from './TopBar.tsx'
 import { refreshErrorMessage } from './refreshError.ts'
@@ -81,7 +81,6 @@ export function App() {
   const [toasts, setToasts] = useState<ToastItem[]>([])
   const [confirmOpts, setConfirmOpts] = useState<ConfirmOptions | null>(null)
   const [identityOpen, setIdentityOpen] = useState(false)
-  const [mobileNavOpen, setMobileNavOpen] = useState(false)
   const youRef = useRef('')
 
   const toast = useCallback((text: string, error = false) => {
@@ -183,9 +182,9 @@ export function App() {
     }
   }, [refresh, toast])
 
-  const { sidebarItems, moduleTabs } = useMemo(() => {
+  const { navItems, moduleTabs } = useMemo(() => {
     const hasSlots = (state?.slots.length ?? 0) > 0
-    const entries: Array<SidebarItem & { order: number }> = []
+    const entries: Array<NavItem & { order: number }> = []
     const customTabs = new Map<string, { moduleId: string, entry: string, label: string, subtitle?: string, layout?: 'default' | 'full' }>()
 
     for (const feature of FEATURES) {
@@ -235,87 +234,78 @@ export function App() {
     }
 
     return {
-      sidebarItems: entries.sort((a, b) => a.order - b.order),
+      navItems: entries.sort((a, b) => a.order - b.order),
       moduleTabs: customTabs,
     }
   }, [modules, state])
 
   useEffect(() => {
-    if (state && !sidebarItems.some(item => item.id === route.section)) {
+    if (state && !navItems.some(item => item.id === route.section)) {
       navigate('boards')
     }
-  }, [state, sidebarItems, route.section, navigate])
+  }, [state, navItems, route.section, navigate])
 
   const activeModuleTab = moduleTabs.get(route.section) ?? null
   const ActivePage = PAGES[route.section] ?? BoardsPage
 
   return (
     <div className="shell">
-      <Sidebar
-        items={sidebarItems}
+      <TopBar
+        connected={connected}
+        you={state?.you ?? ''}
+        themePref={themePref}
+        resolvedTheme={resolvedTheme}
+        onThemePref={setThemePref}
+        onOpenIdentity={() => setIdentityOpen(true)}
+        items={navItems}
         activeId={route.section}
-        mobileOpen={mobileNavOpen}
-        onSelect={id => navigate(id)}
-        onCloseMobile={() => setMobileNavOpen(false)}
       />
 
-      <div className="workspace">
-        <TopBar
-          connected={connected}
-          you={state?.you ?? ''}
-          themePref={themePref}
-          resolvedTheme={resolvedTheme}
-          onThemePref={setThemePref}
-          onOpenIdentity={() => setIdentityOpen(true)}
-          onToggleMobileNav={() => setMobileNavOpen(open => !open)}
-        />
+      {!connected && <p className="conn-banner">与 boardd 的连接中断，正在重试…</p>}
 
-        {!connected && <p className="conn-banner">与 boardd 的连接中断，正在重试…</p>}
-
-        <main className={`main ${activeModuleTab?.layout === 'full' ? 'main-full' : ''}`.trim()}>
-          {!state ? (
-            <Panel>
-              <EmptyState
-                title={loadError ? '工作台暂时不可用' : undefined}
-                description={loadError ?? '加载中…'}
-                action={loadError ? <Button variant="primary" onClick={() => void refresh()}>重试</Button> : undefined}
+      <main className={`main ${activeModuleTab?.layout === 'full' ? 'main-full' : ''}`.trim()}>
+        {!state ? (
+          <Panel>
+            <EmptyState
+              title={loadError ? '工作台暂时不可用' : undefined}
+              description={loadError ?? '加载中…'}
+              action={loadError ? <Button variant="primary" onClick={() => void refresh()}>重试</Button> : undefined}
+            />
+          </Panel>
+        ) : (
+          <ShellContext.Provider
+            value={{
+              state,
+              modules,
+              connected,
+              you: state.you,
+              busy,
+              refreshKey,
+              subRoute: route.subRoute,
+              run,
+              toast,
+              confirm: setConfirmOpts,
+              navigate,
+              refresh,
+            }}
+          >
+            {activeModuleTab ? (
+              <ModuleTabPage
+                moduleId={activeModuleTab.moduleId}
+                entry={activeModuleTab.entry}
+                label={activeModuleTab.label}
+                subtitle={activeModuleTab.subtitle}
+                layout={activeModuleTab.layout}
+                theme={resolvedTheme}
+                onToast={toast}
+                onRefresh={refresh}
               />
-            </Panel>
-          ) : (
-            <ShellContext.Provider
-              value={{
-                state,
-                modules,
-                connected,
-                you: state.you,
-                busy,
-                refreshKey,
-                subRoute: route.subRoute,
-                run,
-                toast,
-                confirm: setConfirmOpts,
-                navigate,
-                refresh,
-              }}
-            >
-              {activeModuleTab ? (
-                <ModuleTabPage
-                  moduleId={activeModuleTab.moduleId}
-                  entry={activeModuleTab.entry}
-                  label={activeModuleTab.label}
-                  subtitle={activeModuleTab.subtitle}
-                  layout={activeModuleTab.layout}
-                  theme={resolvedTheme}
-                  onToast={toast}
-                  onRefresh={refresh}
-                />
-              ) : (
-                <ActivePage />
-              )}
-            </ShellContext.Provider>
-          )}
-        </main>
-      </div>
+            ) : (
+              <ActivePage />
+            )}
+          </ShellContext.Provider>
+        )}
+      </main>
 
       {confirmOpts && (
         <ConfirmDialog
