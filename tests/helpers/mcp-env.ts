@@ -9,6 +9,7 @@ import type { BoardMcpServerOptions } from '../../src/server/mcp/types.ts'
 import { BoardService } from '../../src/server/service.ts'
 import type { UpdateDriver } from '../../src/server/updates.ts'
 import { Bench, type BenchSlotWiring } from '../fakes/bench.ts'
+import { freePort } from './ports.ts'
 
 const cleanupDirs: string[] = []
 afterEach(() => {
@@ -67,8 +68,6 @@ export interface SetupEnvOptions {
   mcpToken?: string
   mcpOptions?: BoardMcpServerOptions
 }
-
-let nextPort = 39600 + ((process.pid * 97 + Math.floor(Math.random() * 4000)) % 8000)
 
 export async function setupEnv(hasUpdateOrOptions: boolean | SetupEnvOptions = true) {
   const options: SetupEnvOptions = typeof hasUpdateOrOptions === 'boolean'
@@ -171,7 +170,7 @@ export async function setupEnv(hasUpdateOrOptions: boolean | SetupEnvOptions = t
 
   await service.checkBoardlabUpdateQuiet()
 
-  const port = nextPort++
+  const port = await freePort()
   const socketPath = join(root, 'boardd.sock')
   const server = await serve(service, {
     port,

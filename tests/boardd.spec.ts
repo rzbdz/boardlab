@@ -12,6 +12,7 @@ import { serve } from '../src/server/http.ts'
 import { BoardService, type ServiceOptions } from '../src/server/service.ts'
 import { slotCapabilities } from '../src/server/slots.ts'
 import { Bench } from './fakes/bench.ts'
+import { freePort } from './helpers/ports.ts'
 
 let dir: string
 let services: BoardService[] = []
@@ -1026,7 +1027,7 @@ describe('boardd API', () => {
   it('serves the CLI over the Unix socket, listens on opted-in hosts and refuses foreign ones', async () => {
     const svc = service()
     const socketPath = join(dir, 'boardd.sock')
-    const port = 38000 + Math.floor(Math.random() * 1000)
+    const port = await freePort()
     const running = await serve(svc, { port, hosts: ['127.0.0.2'], socketPath, uiDir: null })
     try {
       const agent = new BoardsClient(socketPath, 'claude:s9')
@@ -1212,7 +1213,7 @@ describe('kernel runs API', () => {
   it('lists runs, targets and leases and answers 404 for unknown ones', async () => {
     const svc = service()
     const socketPath = join(dir, 'runs.sock')
-    const port = 39000 + Math.floor(Math.random() * 1000)
+    const port = await freePort()
     const running = await serve(svc, { port, socketPath, uiDir: null })
     try {
       const client = new BoardsClient(socketPath, 'user:troy')
