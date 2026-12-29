@@ -1,7 +1,7 @@
 /** Platform settings page: BoardLab version & update channel + module source scheduled auto-sync. */
 import { useEffect, useState, type FormEvent } from 'react'
 import type { BoardlabUpdateInfo, UpdateChannel, UpgradeResult } from '../../../shared/types.ts'
-import { api } from '../../api.ts'
+import { api, workbenchRoot } from '../../api.ts'
 import { useShell } from '../../app/context.ts'
 import {
   Button,
@@ -175,9 +175,9 @@ export function SettingsPage() {
             <p className="settings-card-sub">选择已启用的前端。切换后会打开所选工作台。</p>
           </div>
           <div className="stack-16">
-            <a href="./?frontend=">SimpleUI</a>
+            <a href={`${workbenchRoot()}?frontend=`}>SimpleUI</a>
             {modules.filter(mod => mod.enabled && mod.manifest.ui?.frontend?.version === 1).map(mod => (
-              <a key={mod.manifest.id} href={`./?frontend=${encodeURIComponent(mod.manifest.id)}`}>{mod.manifest.name}</a>
+              <a key={mod.manifest.id} href={`${workbenchRoot()}?frontend=${encodeURIComponent(mod.manifest.id)}`}>{mod.manifest.name}</a>
             ))}
           </div>
         </div>
@@ -286,6 +286,7 @@ export function SettingsPage() {
                 pattern="[0-9]*"
                 autoComplete="off"
                 disabled={busy || !enabled}
+                aria-invalid={enabled && !minutesValid ? true : undefined}
                 value={minutesText}
                 placeholder="10"
                 onChange={event => {

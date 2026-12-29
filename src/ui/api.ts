@@ -3,6 +3,11 @@ import type { BoardDetail, FastbootStatus, HistoryResponse, LocalModulePreview, 
 
 export class ApiError extends Error { constructor(readonly status: number, message: string) { super(message) } }
 
+export function workbenchRoot(): string {
+  if (typeof document === 'undefined') return '/'
+  return new URL('.', document.baseURI).pathname.replace(/\/api\/modules\/[^/]+\/ui\/.*$/, '/')
+}
+
 const USER_KEY = 'boards.user'
 /** Names boardd accepts in X-Boards-User; the same rule the server applies before it builds `user:<name>`. */
 export const NAME_PATTERN = /^[A-Za-z0-9_.@-]{1,40}$/
