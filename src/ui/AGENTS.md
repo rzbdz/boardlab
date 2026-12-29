@@ -31,7 +31,7 @@ Anything two features use lives in `components/` and is exported from `component
 
 ## Features
 
-- `boards`: tabs for local slots, peer-shared remote nodes, and empty slots (only when there are any); the grouped board list; the board sheet with 概览 (holder, purpose, queue, actions), one tab per enabled module with a `consoleView`, and 连接 (ports per die); prompts for 拿锁, 排队, 抢锁 and flashing.
+- `boards`: tabs for local slots, peer-shared remote nodes, and empty slots (only when there are any); board cards grouped by host; the board sheet with 概览 (holder, purpose, queue, actions), one tab per enabled module with a `consoleView`, and 连接 (ports per die); prompts for 拿锁, 排队, 抢锁 and flashing.
 - `history`: one entry per use of a board (a lease from take to release, with the actions under it), plus entries for configuration, scans and modules; grouped by day, newest first; two lines until expanded; one search field and a 筛选 menu.
 - `scan`: slot selection, 开始扫描 / 取消扫描 with the reason it is blocked, live steps and result, proposals with 忽略 / 登记, raw evidence behind a disclosure.
 - `modules`: 已安装 / 模块市场 / 来源; module sheet with the settings form generated from the manifest (redacting `password` fields via `secretsSet`), files (replace, restore), actions, manual slot editor for `lab.power@1` modules without `discover`, details and uninstall; local install dialog.
