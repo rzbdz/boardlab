@@ -128,6 +128,42 @@ export function getBoardRowMeta(board: Board, slots: Slot[], you: string): Board
   }
 }
 
+export const LOCAL_GROUP_KEY = 'local'
+export const LOCAL_GROUP_LABEL = '本机工作台'
+
+/** The boards of one host on the boards page: this bench, or one peer of a remote module. */
+export interface BoardGroup {
+  key: string
+  label: string
+  /** Set only when another group has the same label, so the two can be told apart. */
+  hint: string | null
+  boards: Board[]
+}
+
+/**
+ * Groups boards by host, keeping the order they come in. A peer is keyed by its module and peer id, never by its
+ * label, which peers can share and which can change. A module that sends no peer id is grouped by label instead.
+ */
+export function groupBoards(boards: Board[]): BoardGroup[] {
+  const groups = new Map<string, BoardGroup>()
+  for (const board of boards) {
+    const remote = board.remote
+    const key = !remote
+      ? LOCAL_GROUP_KEY
+      : JSON.stringify(remote.peerId ? ['peer', remote.moduleId, remote.peerId] : ['peer-label', remote.moduleId, remote.peerLabel])
+    let group = groups.get(key)
+    if (!group) {
+      group = { key, label: remote ? remote.peerLabel : LOCAL_GROUP_LABEL, hint: remote ? remote.peerId || remote.moduleId : null, boards: [] }
+      groups.set(key, group)
+    }
+    group.boards.push(board)
+  }
+  const list = [...groups.values()]
+  const labelCount = new Map<string, number>()
+  for (const group of list) labelCount.set(group.label, (labelCount.get(group.label) ?? 0) + 1)
+  return list.map(group => ({ ...group, hint: (labelCount.get(group.label) ?? 0) > 1 ? group.hint : null }))
+}
+
 export function boardControlLabel(board: Board, slot: Slot | undefined, modules?: ModuleInfo[]): string {
   if (board.remote) return `远端节点 ${board.remote.peerLabel}${board.remote.remoteSlot !== null ? `（槽位 ${board.remote.remoteSlot}）` : ''}`
   if (!slot) return '未绑定控制槽位'

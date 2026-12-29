@@ -27,32 +27,47 @@
   color: var(--fg-2);
   font-size: var(--text-xs);
   font-weight: 600;
-  letter-spacing: .08em;
-  text-transform: uppercase;
+}
+
+.board-group-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.board-group-hint {
+  color: var(--fg-3);
+  font-family: var(--mono);
+  font-weight: 400;
 }
 
 .board-group-count {
-  min-width: 22px;
-  padding: 2px 7px;
+  padding: 0 var(--space-2);
   border-radius: var(--radius-pill);
   background: var(--surface-subtle);
   color: var(--fg-3);
   font-family: var(--mono);
-  font-size: 11px;
+  font-size: var(--text-xs);
   font-weight: 500;
-  letter-spacing: 0;
-  text-align: center;
 }
 
 .board-card-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--card-min-w)), 1fr));
   gap: var(--space-4);
 }
 
+/* Name and secondary line on top, state and actions in a footer row that the card pushes to its bottom. */
 .board-card {
-  min-height: 174px;
-  align-items: flex-start;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-rows: 1fr auto;
+  grid-template-areas:
+    "glyph main main"
+    "state state actions";
+  align-items: start;
+  gap: var(--space-4) var(--space-3);
   padding: var(--space-4);
   border: 1px solid var(--hairline);
   border-radius: var(--radius-panel);
@@ -67,34 +82,32 @@
   transform: translateY(-2px);
 }
 
+.board-card .slot-glyph {
+  grid-area: glyph;
+}
+
 .board-card .board-main {
-  align-self: stretch;
-  display: flex;
-  flex-direction: column;
-  min-height: 140px;
+  grid-area: main;
 }
 
 .board-card .board-meta {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
   white-space: normal;
-  overflow: visible;
-  text-overflow: initial;
 }
 
 .board-card .board-state {
-  position: absolute;
-  left: var(--space-4);
-  bottom: var(--space-4);
+  grid-area: state;
+  align-self: center;
+  min-width: 0;
   margin: 0;
+  white-space: normal;
 }
 
 .board-card .board-actions {
-  position: absolute;
-  right: var(--space-3);
-  bottom: var(--space-3);
-}
-
-.board-card {
-  position: relative;
+  grid-area: actions;
+  align-self: center;
 }
 
 .board-main {
