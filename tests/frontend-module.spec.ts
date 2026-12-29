@@ -35,7 +35,9 @@ it('selects an enabled workbench while preserving the API and offline fallback',
   writeFileSync(join(uiDir, 'index.html'), '<h1>Default workbench</h1>')
   const service = new BoardService({
     db, modulesDir,
-    hardware: { usb: () => [], serialAdapters: () => [], fastboot: { run: async () => '' } },
+    ha: { verify: async () => 'ok', call: async () => {}, discover: async () => ({ devices: [], slots: [], unassigned: [] }) },
+    mux: { open: async () => { throw new Error('unused') }, gate: async () => {}, online: () => false, stopAll: async () => [], start: async (_adapter, alias) => alias, stop: async () => {} },
+    hardware: { usb: () => [], serialAdapters: () => [], fastboot: { run: async () => '' }, scripts: { run: async () => ({ code: 0, output: '', timedOut: false }) } },
   })
   const server = await serve(service, { port: 0, socketPath: join(root, 'socket'), uiDir, frontend: manifest.id })
   const address = server.http[0]!.address()
