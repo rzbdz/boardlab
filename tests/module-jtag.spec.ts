@@ -48,7 +48,7 @@ describe('generic debug adapter module target', () => {
     })).rejects.toMatchObject({ code: 'locked' })
     await expect(router.invoke({
       target: 'board-1', contract: 'lab.debug@1', method: 'command',
-      input: { action: 'shell; rm -rf /' }, caller: { holder: 'user:troy', token: 'lease-token' },
+      input: { sessionId: 'fixture-session', action: 'shell; rm -rf /' }, caller: { holder: 'user:troy', token: 'lease-token' },
     })).rejects.toMatchObject({ code: 'invalid' })
     expect(calls).toHaveLength(0)
 
@@ -109,7 +109,7 @@ describe('generic debug adapter module target', () => {
     })
     const caller = { holder: 'user:troy', token: 'lease-token' }
     await router.invoke({ target: 'board-1', contract: 'lab.debug@1', method: 'open', input: { transport: 'jtag', adapter: 'fixture' }, caller })
-    const pending = router.invoke({ target: 'board-1', contract: 'lab.debug@1', method: 'command', input: { action: 'scan', timeoutMs: 300000 }, caller })
+    const pending = router.invoke({ target: 'board-1', contract: 'lab.debug@1', method: 'command', input: { sessionId: 'fixture-session', action: 'scan', timeoutMs: 300000 }, caller })
     for (let i = 0; i < 20 && !started; i++) await new Promise(resolve => setTimeout(resolve, 1))
     const running = runs.list()[0]!
     expect(started).toBe(true)

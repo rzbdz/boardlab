@@ -169,14 +169,15 @@ export const CONTRACTS: Record<string, ContractSpec> = {
       command: { about: '执行受控调试命令', mutating: true, cancellable: true, input: {
         type: 'object',
         properties: {
+          sessionId: { type: 'string', minLength: 1 },
           action: { type: 'string', enum: ['scan', 'halt', 'reset', 'read-id'] },
           address: { type: 'string', pattern: '^0x[0-9a-fA-F]{1,16}$' },
           timeoutMs: { type: 'integer', minimum: 1 },
         },
-        required: ['action'],
+        required: ['sessionId', 'action'],
         additionalProperties: false,
       } },
-      close: { about: '关闭调试会话', mutating: true, input: { type: 'object', properties: {}, additionalProperties: false } },
+      close: { about: '关闭调试会话', mutating: true, input: { type: 'object', properties: { sessionId: { type: 'string', minLength: 1 } }, required: ['sessionId'], additionalProperties: false } },
     },
   },
 }
