@@ -70,15 +70,13 @@ export function BoardsPage() {
     const groups = new Map<string, Board[]>()
     for (const board of shownBoards) {
       const label = board.remote
-        ? board.remote.peerLabel
-        : board.lab
-          ? `实验室 ${board.lab.id}`
-          : '本机工作台'
+        ? `${board.remote.peerId}\u0000${board.remote.peerLabel}`
+        : '本机工作台'
       const list = groups.get(label) ?? []
       list.push(board)
       groups.set(label, list)
     }
-    return [...groups.entries()]
+    return [...groups.entries()].map(([key, boards]) => [key.includes('\u0000') ? key.slice(key.indexOf('\u0000') + 1) : key, boards] as [string, Board[]])
   }, [shownBoards])
 
   const freeCount = state.boards.filter(b => !b.lease).length
