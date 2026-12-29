@@ -3,6 +3,11 @@ import type { BoardDetail, FastbootStatus, HaDiscovery, HaSettings, HistoryRespo
 
 export class ApiError extends Error { constructor(readonly status: number, message: string) { super(message) } }
 
+export function workbenchRoot(): string {
+  if (typeof document === 'undefined') return '/'
+  return new URL('.', document.baseURI).pathname.replace(/\/api\/modules\/[^/]+\/ui\/.*$/, '/')
+}
+
 const USER_KEY = 'boards.user'
 /** A selected module is served below the API mount, while its assets stay relative to its entry. */
 export function workbenchRoot(): string {
@@ -58,6 +63,7 @@ async function call<T>(method: 'GET' | 'POST', path: string, body?: unknown): Pr
 }
 
 export const api = {
+  frontends: () => call<{ frontends: Array<{ id: string, name: string, builtin: boolean }> }>('GET', workbenchRoot() + 'api/frontends'),
   state: () => call<State>('GET', '/api/state'),
   board: (name: string) => call<BoardDetail>('GET', `/api/board?name=${encodeURIComponent(name)}`),
   history: (limit?: number) => call<HistoryResponse>('GET', limit ? `/api/history?limit=${limit}` : '/api/history'),

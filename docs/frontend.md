@@ -35,7 +35,7 @@ routes keep their existing meaning. Installing a module does not select it.
 
 A browser can select a frontend at the workbench root with
 `?frontend=<module-id>`. An empty value opens SimpleUI. The Settings page
-lists enabled frontend declarations from the module API. The selection is
+reads the bundled and available module frontends from `GET /api/frontends`. The selection is
 a link and applies to that navigation; it does not change the daemon
 default or another user's session. A frontend module can offer the same
 links in its own settings.
