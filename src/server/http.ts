@@ -32,6 +32,7 @@ export interface ServeOptions {
   basePath?: string
   socketPath: string
   uiDir: string | null
+  frontend?: string
   mcpToken?: string
   mcpOptions?: BoardMcpServerOptions
   /** Optional extra API handler (used only by offline preview server for /api/preview/debug/*). */
@@ -305,6 +306,15 @@ function serveStatic(uiDir: string, pathname: string, response: ServerResponse) 
   response.end(readFileSync(target))
 }
 
+function frontendEntryExists(dir: string, entry: string): boolean {
+  try {
+    const moduleRoot = realpathSync(dir)
+    const uiRoot = realpathSync(join(moduleRoot, 'ui'))
+    const file = realpathSync(join(uiRoot, entry))
+    return uiRoot.startsWith(moduleRoot + sep) && file.startsWith(uiRoot + sep) && statSync(file).isFile()
+  } catch { return false }
+}
+
 function serveModuleUi(service: BoardService, modId: string, relPath: string, response: ServerResponse) {
   const mod = service.modulesManager.get(modId)
   if (!mod || !mod.enabled) return send(response, 404, { error: `模块 ${modId} 未安装或未启用` })
@@ -404,6 +414,18 @@ export async function serve(service: BoardService, options: ServeOptions): Promi
         return
       }
       return void api(request, response, { holder, local: false })
+    }
+    if (request.method === 'GET' && pathname === '/' && options.frontend) {
+      const selected = service.modulesManager.get(options.frontend)
+      const frontend = selected?.manifest.ui?.frontend
+      if (selected?.enabled && frontend?.version === 1) {
+        const root = service.modulesManager.getModuleDir(options.frontend)
+        if (root && frontendEntryExists(root, frontend.entry)) {
+          response.writeHead(302, { Location: `./api/modules/${encodeURIComponent(options.frontend)}/ui/${frontend.entry}`, 'Cache-Control': 'no-store' })
+          response.end()
+          return
+        }
+      }
     }
     if (!options.uiDir) return send(response, 404, { error: '网页没有构建' })
     serveStatic(options.uiDir, pathname, response)
