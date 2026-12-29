@@ -128,7 +128,7 @@ export function InstalledGrid({
                 <div className="module-card-top">
                   <div className="module-card-ident">
                     <span className={`module-icon ${mod.enabled ? '' : 'is-off'}`.trim()}>
-                      {moduleIcon(m.category, m.id)}
+                      {moduleIcon(m.category, m)}
                     </span>
                     <div className="module-title-wrap">
                       <span className="module-name">{m.name}</span>
