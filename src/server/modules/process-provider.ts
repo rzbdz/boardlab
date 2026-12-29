@@ -18,18 +18,20 @@ export class ProcessProvider implements Provider {
   private stopped = false
   private readonly onNotification?: (method: string, params: Record<string, unknown>) => void
   private readonly onRequest?: (method: string, params: Record<string, unknown>) => Promise<unknown> | unknown
+  private readonly onExit?: () => void
 
   constructor(
     readonly manifest: ModuleManifest,
     private readonly dir: string,
     private readonly env: Record<string, string> = {},
-    options: { onNotification?: (method: string, params: Record<string, unknown>) => void, onRequest?: (method: string, params: Record<string, unknown>) => Promise<unknown> | unknown } = {},
+    options: { onNotification?: (method: string, params: Record<string, unknown>) => void, onRequest?: (method: string, params: Record<string, unknown>) => Promise<unknown> | unknown, onExit?: () => void } = {},
   ) {
     this.id = manifest.id
     this.title = manifest.name
     this.contracts = [...manifest.contracts]
     this.onNotification = options.onNotification
     this.onRequest = options.onRequest
+    this.onExit = options.onExit
   }
 
   get running(): boolean {
@@ -99,6 +101,7 @@ export class ProcessProvider implements Provider {
         req.reject(err)
       }
       this.pending.clear()
+      this.onExit?.()
     })
 
     child.on('error', (err) => {
@@ -240,6 +243,15 @@ export class ProcessProvider implements Provider {
 
   notify(method: string, params: Record<string, unknown> = {}): void {
     this.sendNotification(method, params)
+  }
+
+  notifyBestEffort(method: string, params: Record<string, unknown>, maxBytes = 64 * 1024): boolean {
+    if (!this.running) return false
+    const message = JSON.stringify({ jsonrpc: '2.0', method, params }) + '\n'
+    const bytes = Buffer.byteLength(message)
+    const stream = this.process?.stdin
+    if (!stream || stream.destroyed || bytes > maxBytes || stream.writableLength + bytes > maxBytes * 4) return false
+    try { return stream.write(message) } catch { return false }
   }
 
   private sendNotification(method: string, params: Record<string, unknown>): void {

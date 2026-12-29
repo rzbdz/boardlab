@@ -29,6 +29,13 @@ const targetInput: Schema = {
   required: ['target'],
   additionalProperties: false,
 }
+const moduleEventTypes = ['changed', 'scan', 'lease-granted', 'lease-stolen']
+const moduleEventSubscription: Schema = {
+  type: 'object',
+  properties: { types: { type: 'array', items: { type: 'string', enum: moduleEventTypes } } },
+  required: ['types'],
+  additionalProperties: false,
+}
 
 export const CONTRACTS: Record<string, ContractSpec> = {
   'module.state@1': {
@@ -38,6 +45,13 @@ export const CONTRACTS: Record<string, ContractSpec> = {
       get: { about: '读取模块状态', mutating: false, input: { type: 'object', properties: { key: { type: 'string', minLength: 1 } }, required: ['key'], additionalProperties: false } },
       put: { about: '保存模块状态', mutating: false, input: { type: 'object', properties: { key: { type: 'string', minLength: 1 }, value: {}, secret: { type: 'boolean' } }, required: ['key', 'value'], additionalProperties: false } },
       delete: { about: '删除模块状态', mutating: false, input: { type: 'object', properties: { key: { type: 'string', minLength: 1 } }, required: ['key'], additionalProperties: false } },
+    },
+  },
+  'module.events@1': {
+    version: '1.0',
+    about: '核心事件订阅',
+    methods: {
+      subscribe: { about: '订阅核心事件类型', mutating: false, input: moduleEventSubscription },
     },
   },
   'lab.target@1': {

@@ -57,6 +57,7 @@ describe('contract versions', () => {
     expect(contractFor('module.state@1').methods.get).toMatchObject({ mutating: false })
     expect(contractFor('module.state@1').methods.put).toMatchObject({ mutating: false })
     expect(contractFor('module.state@1').methods.delete).toMatchObject({ mutating: false })
+    expect(contractFor('module.events@1').methods.subscribe).toMatchObject({ mutating: false })
     expect(contractFor('lab.power@1').methods.reset).toMatchObject({ mutating: true })
     expect(contractFor('lab.power@1').methods['enter-download']).toMatchObject({ mutating: true })
     expect(contractFor('lab.download@1').methods.stage).toMatchObject({ mutating: true })

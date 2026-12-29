@@ -18,6 +18,7 @@ Most hardware integrations are modules: separate processes boardd starts, talks 
 
 - boardd runs the manifest's `entry` in the module directory with `BOARDS_SOCKET`, `BOARDS_STATE_DIR`, `BOARDS_MODULE_DATA_DIR` and `BOARDS_MODULE_CONFIG` (JSON) in the environment.
 - Requests to the module: `<contract>/<method>` for kernel contract calls, `action/<id>` for UI actions, `mcp/call` for the module's MCP tools.
+- Module events: a module declaring `module.events@1` subscribes by sending `$/subscribeEvents` with core event types. boardd acknowledges with `$/moduleEventSubscription` and sends matching `$/moduleEvent` notifications with a typed envelope. Delivery is bounded and best-effort with no replay; a module process subscribes again after it starts or reconnects.
 - Notifications to the module: `$/configChanged` when its settings change.
 - Notifications from the module: `$/ipcReady` (its IPC socket, for console backends and external boards), `$/uiActions` (actions to show), `$/mcpTools` (tools to expose).
 - A module that crashes is started again on the next call. A failed write fails only that request, notifications are best effort, and nothing is resent. A module never receives lease tokens; boardd checks leases before it calls a module.
