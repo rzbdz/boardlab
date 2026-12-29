@@ -49,6 +49,7 @@ export const api = {
   state: () => call<State>('GET', '/api/state'),
   board: (name: string) => call<BoardDetail>('GET', `/api/board?name=${encodeURIComponent(name)}`),
   history: (limit?: number) => call<HistoryResponse>('GET', limit ? `/api/history?limit=${limit}` : '/api/history'),
+  log: (board: string, die?: string, lines = 200) => call<{ lines: string[] }>('GET', `/api/log?board=${encodeURIComponent(board)}${die ? `&die=${encodeURIComponent(die)}` : ''}&lines=${lines}`),
   evidence: (id: string) => call<Array<{ slot: number | null, kind: string, label: string, body: string, at: string }>>('GET', `/api/scan/evidence?id=${encodeURIComponent(id)}`),
   lock: (board: string, purpose: string) => call<LockResult>('POST', '/api/lock', { board, purpose }),
   queue: (board: string, purpose: string) => call<LockResult>('POST', '/api/lock', { board, purpose, queue: 'join' }),
