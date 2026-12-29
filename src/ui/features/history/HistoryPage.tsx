@@ -13,7 +13,7 @@ import {
   type MenuItem,
 } from '../../components/index.ts'
 import { HistoryEntryRow } from './HistoryEntryRow.tsx'
-import { buildHistoryEntries, groupHistoryByDay } from './historyModel.ts'
+import { buildHistoryEntries, groupHistoryByDay, type HistoryEntry } from './historyModel.ts'
 
 const PAGE_STEP = 50
 
@@ -25,6 +25,7 @@ export function HistoryPage() {
   const [loadingMore, setLoadingMore] = useState(false)
   const [query, setQuery] = useState('')
   const [onlyFailed, setOnlyFailed] = useState(false)
+  const [kindFilter, setKindFilter] = useState<HistoryEntry['kind'] | ''>('')
   const [boardFilter, setBoardFilter] = useState('')
   const [actorFilter, setActorFilter] = useState('')
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set())
@@ -71,16 +72,18 @@ export function HistoryPage() {
     const q = query.trim().toLowerCase()
     return entries.filter(entry => {
       if (onlyFailed && !entry.hasFailure) return false
+      if (kindFilter && entry.kind !== kindFilter) return false
       if (boardFilter && entry.board !== boardFilter) return false
       if (actorFilter && entry.actorKey !== actorFilter) return false
       if (q && !entry.searchText.includes(q)) return false
       return true
     })
-  }, [entries, onlyFailed, boardFilter, actorFilter, query])
+  }, [entries, onlyFailed, kindFilter, boardFilter, actorFilter, query])
 
   const dayGroups = useMemo(() => groupHistoryByDay(filtered), [filtered])
 
   const activeFilters: string[] = []
+  if (kindFilter) activeFilters.push(({ lease: '用板记录', scan: '扫描记录', action: '独立操作' } as const)[kindFilter])
   if (onlyFailed) activeFilters.push('只看失败')
   if (boardFilter) activeFilters.push(boardFilter)
   if (actorFilter) {
@@ -95,6 +98,12 @@ export function HistoryPage() {
       : `筛选（${activeFilters.length}）`
 
   const filterItems: MenuItem[] = [
+    { kind: 'section', label: '记录类型' },
+    { label: '全部类型', checked: !kindFilter, onSelect: () => setKindFilter('') },
+    { label: '用板记录', checked: kindFilter === 'lease', onSelect: () => setKindFilter(kindFilter === 'lease' ? '' : 'lease') },
+    { label: '扫描记录', checked: kindFilter === 'scan', onSelect: () => setKindFilter(kindFilter === 'scan' ? '' : 'scan') },
+    { label: '独立操作', checked: kindFilter === 'action', onSelect: () => setKindFilter(kindFilter === 'action' ? '' : 'action') },
+    { kind: 'separator' },
     { kind: 'section', label: '状态' },
     {
       label: '只看失败',
@@ -131,6 +140,7 @@ export function HistoryPage() {
         label: '清除筛选',
         onSelect: () => {
           setOnlyFailed(false)
+          setKindFilter('')
           setBoardFilter('')
           setActorFilter('')
         },
@@ -151,6 +161,7 @@ export function HistoryPage() {
   const resetAll = () => {
     setQuery('')
     setOnlyFailed(false)
+    setKindFilter('')
     setBoardFilter('')
     setActorFilter('')
   }

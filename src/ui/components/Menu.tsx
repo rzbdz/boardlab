@@ -46,6 +46,19 @@ export function Menu({
         event.stopPropagation()
         setOpen(false)
         anchorRef.current?.focus()
+        return
+      }
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Home' || event.key === 'End') {
+        const buttons = [...(menuRef.current?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? [])]
+        if (!buttons.length) return
+        event.preventDefault()
+        const current = buttons.indexOf(document.activeElement as HTMLButtonElement)
+        const next = event.key === 'Home'
+          ? 0
+          : event.key === 'End'
+            ? buttons.length - 1
+            : (current + (event.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length
+        buttons[next]?.focus()
       }
     }
     const onScroll = () => setOpen(false)
@@ -57,6 +70,12 @@ export function Menu({
       document.removeEventListener('keydown', onKeyDown)
       window.removeEventListener('resize', onScroll)
     }
+  }, [open])
+
+  useEffect(() => {
+    if (!open) return
+    const first = menuRef.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')
+    first?.focus()
   }, [open])
 
   return (
@@ -81,7 +100,8 @@ export function Menu({
               <button
                 key={`${item.label}-${index}`}
                 type="button"
-                role="menuitem"
+                role={item.checked === undefined ? 'menuitem' : 'menuitemradio'}
+                aria-checked={item.checked}
                 className={`menu-item ${item.danger ? 'danger' : ''}`.trim()}
                 disabled={item.disabled}
                 title={item.title}
