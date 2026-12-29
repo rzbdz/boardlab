@@ -30,6 +30,8 @@ export function Console({
   const [status, setStatus] = useState<'connecting' | 'live' | 'closed' | 'retry'>('connecting')
   const outputRef = useRef<HTMLPreElement>(null)
   const sendingRef = useRef(Promise.resolve())
+  const pendingOutputRef = useRef('')
+  const flushFrameRef = useRef<number | null>(null)
 
   const activeDie = onlineDies.some(d => d.die === selectedDie) ? selectedDie : onlineDies[0]?.die
 
@@ -45,9 +47,16 @@ export function Console({
     setStatus('connecting')
 
     const append = (chunk: string) => {
+      pendingOutputRef.current += chunk
+      if (flushFrameRef.current !== null) return
       const stick = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 12
-      setOutput(current => (current + chunk).slice(-200_000))
-      if (stick) requestAnimationFrame(() => { pre.scrollTop = pre.scrollHeight })
+      flushFrameRef.current = requestAnimationFrame(() => {
+        flushFrameRef.current = null
+        const pending = pendingOutputRef.current
+        pendingOutputRef.current = ''
+        setOutput(current => (current + pending).slice(-200_000))
+        if (stick) requestAnimationFrame(() => { pre.scrollTop = pre.scrollHeight })
+      })
     }
 
     const query = activeDie
@@ -67,7 +76,12 @@ export function Console({
     source.addEventListener('closed', () => setStatus('closed'))
     source.onerror = () => setStatus('retry')
 
-    return () => source.close()
+    return () => {
+      source.close()
+      if (flushFrameRef.current !== null) cancelAnimationFrame(flushFrameRef.current)
+      flushFrameRef.current = null
+      pendingOutputRef.current = ''
+    }
   }, [boardName, activeDie, onlineDies.length])
 
   const submit = () => {
