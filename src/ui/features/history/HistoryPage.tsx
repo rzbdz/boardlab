@@ -1,5 +1,5 @@
 /** History page: day-grouped usage timeline, search, filter menu, expandable steps and load more. */
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { HistoryResponse } from '../../../shared/types.ts'
 import { api } from '../../api.ts'
 import { useShell } from '../../app/context.ts'
@@ -28,6 +28,7 @@ export function HistoryPage() {
   const [boardFilter, setBoardFilter] = useState('')
   const [actorFilter, setActorFilter] = useState('')
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set())
+  const loadMoreRef = useRef(false)
 
   const load = useCallback(async (nextLimit: number, more = false) => {
     if (more) setLoadingMore(true)
@@ -43,7 +44,9 @@ export function HistoryPage() {
   }, [])
 
   useEffect(() => {
-    void load(limit)
+    const more = loadMoreRef.current
+    loadMoreRef.current = false
+    void load(limit, more)
   }, [limit, refreshKey, load])
 
   const entries = useMemo(() => (data ? buildHistoryEntries(data, you) : []), [data, you])
@@ -235,8 +238,8 @@ export function HistoryPage() {
                 disabled={loadingMore}
                 onClick={() => {
                   const next = limit + PAGE_STEP
+                  loadMoreRef.current = true
                   setLimit(next)
-                  void load(next, true)
                 }}
               >
                 {loadingMore ? '加载中…' : '加载更多'}
