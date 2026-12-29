@@ -1,5 +1,6 @@
 /** Seamless host frame for module-contributed custom sidebar tabs (served from /api/modules/:id/ui/*). */
 import { useEffect, useRef, useState } from 'react'
+import { appPath } from '../api.ts'
 
 export function ModuleTabPage({
   moduleId,
@@ -23,7 +24,7 @@ export function ModuleTabPage({
   const frameRef = useRef<HTMLIFrameElement>(null)
   const initialThemeRef = useRef(theme)
   const relEntry = entry.replace(/^\/+/, '').replace(/^ui\//, '') || 'index.html'
-  const src = `/api/modules/${encodeURIComponent(moduleId)}/ui/${relEntry}?theme=${initialThemeRef.current}`
+  const src = appPath(`/api/modules/${encodeURIComponent(moduleId)}/ui/${relEntry}?theme=${initialThemeRef.current}`)
   const [loadedSrc, setLoadedSrc] = useState('')
   const ready = loadedSrc === src
 
