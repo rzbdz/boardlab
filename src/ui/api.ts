@@ -8,6 +8,12 @@ export function workbenchRoot(): string {
   return new URL('.', document.baseURI).pathname.replace(/\/api\/modules\/[^/]+\/ui\/.*$/, '/')
 }
 
+export function appPath(path: string): string {
+  if (typeof document === 'undefined') return path
+  const url = new URL(path.replace(/^\/+/, ''), new URL(workbenchRoot(), document.baseURI))
+  return `${url.pathname}${url.search}${url.hash}`
+}
+
 const USER_KEY = 'boards.user'
 /** Names boardd accepts in X-Boards-User; the same rule the server applies before it builds `user:<name>`. */
 export const NAME_PATTERN = /^[A-Za-z0-9_.@-]{1,40}$/
@@ -37,7 +43,7 @@ export function identityHeaders(): Record<string, string> {
 }
 
 async function call<T>(method: 'GET' | 'POST', path: string, body?: unknown): Promise<T> {
-  const response = await fetch(path, {
+  const response = await fetch(appPath(path), {
     method, headers: { ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...identityHeaders() },
     body: body === undefined ? undefined : JSON.stringify(body),
   })
@@ -67,7 +73,7 @@ export const api = {
   fastbootCommand: (board: string, action: 'erase' | 'reboot' | 'getvar', input: { die?: string, arg?: string } = {}) => call<{ output: string }>('POST', '/api/fastboot/command', { board, action, ...input }),
   flashUpload: async (board: string, partition: string, file: File, options: { die?: string, reboot?: boolean } = {}): Promise<{ output: string }> => {
     const q = new URLSearchParams({ board, partition, filename: file.name, ...(options.die ? { die: options.die } : {}), ...(options.reboot ? { reboot: '1' } : {}) })
-    const response = await fetch(`/api/flash/upload?${q.toString()}`, {
+    const response = await fetch(appPath(`/api/flash/upload?${q.toString()}`), {
       method: 'POST',
       headers: { 'Content-Type': 'application/octet-stream', ...identityHeaders() },
       body: file,
@@ -82,7 +88,7 @@ export const api = {
   },
   bootUpload: async (board: string, file: File, options: { die?: string } = {}): Promise<{ output: string }> => {
     const q = new URLSearchParams({ board, filename: file.name, ...(options.die ? { die: options.die } : {}) })
-    const response = await fetch(`/api/boot/upload?${q.toString()}`, {
+    const response = await fetch(appPath(`/api/boot/upload?${q.toString()}`), {
       method: 'POST',
       headers: { 'Content-Type': 'application/octet-stream', ...identityHeaders() },
       body: file,
