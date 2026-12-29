@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { createHash } from 'node:crypto'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { openDatabase } from '../src/server/db.ts'
@@ -30,6 +30,9 @@ describe('image source module files', () => {
       const uploaded = manager.uploadFile('image-source', 'image', '../../private.img', Buffer.from('custom image'))
       expect(uploaded.filename).toBe('private.img')
       expect(uploaded.sha256).toBe(createHash('sha256').update('custom image').digest('hex'))
+      expect(existsSync(join(root, 'private.img'))).toBe(false)
+      expect(existsSync(join(dir, 'uploads', 'image.img'))).toBe(true)
+      expect(() => manager.uploadFile('image-source', 'image', 'oversized.img', Buffer.alloc(2 * 1024 * 1024))).toThrow(/大小|size|限制/i)
       const restored = manager.restoreDefaultFile('image-source', 'image')
       expect(restored.isCustom).toBe(false)
       expect(restored.sha256).toBe(before?.sha256)
