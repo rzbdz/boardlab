@@ -8,6 +8,7 @@ import { openDatabase } from '../src/server/db.ts'
 import { serve } from '../src/server/http.ts'
 import { BoardService } from '../src/server/service.ts'
 import type { CurrentBuildInfo, SourceBuildInfo, UpdateCheckResult, UpdateDriver } from '../src/server/updates.ts'
+import { isPerson } from '../src/shared/holder.ts'
 import { compareSemver } from '../src/shared/semver.ts'
 import type { UpdateChannel, UpgradeResult } from '../src/shared/types.ts'
 import { Bench } from '../tests/fakes/bench.ts'
@@ -389,10 +390,9 @@ export async function main(argv: string[]): Promise<void> {
     const previewUpdateDriver = createPreviewUpdateDriver(undeployed)
 
     service = new BoardService({
-      ...bench.options(db),
+      ...bench.options(db, { providers: [] }),
       modulesDir: null,
       managedModulesDir: join(stateDir, 'modules'),
-      labs: {},
       now: () => Date.now() + clockOffset,
       bootTiming: { firstMs: 0, laterMs: 0, waitMs: 5, pollMs: 1, fastbootSettleMs: 0 },
       scanTiming: { windowMs: 20, quietMs: 5, settleMaxMs: 60, minorMs: 20, rounds: 2 },
@@ -476,7 +476,7 @@ export async function main(argv: string[]): Promise<void> {
           const locked = svc.boards().filter(b => b.lease !== null)
           for (const b of locked) {
             const holder = b.lease!.holder
-            if (holder.startsWith('user:')) {
+            if (isPerson(holder)) {
               await svc.unlockTarget(b.name, { holder })
             } else {
               const stolen = await svc.stealTarget(b.name, 'user:debug-sim', '预览模式一键释放全部锁')
@@ -504,7 +504,7 @@ export async function main(argv: string[]): Promise<void> {
       }
     }
 
-    const uiDir = resolve('dist/ui')
+    const uiDir = resolve('dist/builtin/simple-ui/ui')
     const extraHosts = host && host !== '127.0.0.1' ? [host] : []
     running = await serve(service, {
       port,

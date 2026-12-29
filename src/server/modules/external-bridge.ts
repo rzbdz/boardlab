@@ -5,7 +5,7 @@
  */
 import { request as httpRequest, type ClientRequest, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { Board, BoardEvent, FastbootStatus, LockResult, SendResult } from '../../shared/types.ts'
-import type { MuxSession } from '../serial-mux.ts'
+import type { ConsoleSession } from '../console.ts'
 
 export class ExternalBridgeError extends Error {
   constructor(
@@ -77,7 +77,6 @@ export class ExternalBoardBridge {
         const normalized: Board[] = list.map(board => ({
           ...board,
           source: 'remote',
-          lab: null,
           remote: board.remote ? { ...board.remote, moduleId: this.moduleId } : null,
         }))
         const before = JSON.stringify(this.cachedBoards)
@@ -333,8 +332,8 @@ export class ExternalBoardBridge {
     return res.output ?? ''
   }
 
-  /** Open a read-only live console stream over the module IPC socket, wrapped as a MuxSession. */
-  openConsole(board: string, die?: string): Promise<MuxSession> {
+  /** Open a read-only live console stream over the module IPC socket, wrapped as a ConsoleSession. */
+  openConsole(board: string, die?: string): Promise<ConsoleSession> {
     const q = new URLSearchParams({ board, ...(die ? { die } : {}) })
     return new Promise((resolve, reject) => {
       const outputListeners = new Set<(data: Buffer) => void>()
@@ -366,7 +365,7 @@ export class ExternalBoardBridge {
           return
         }
 
-        const session: MuxSession = {
+        const session: ConsoleSession = {
           hello: { alias: die ? `${board}-${die}` : board, device: null, baud: 115200, transport: `module:${this.moduleId}` },
           history,
           onOutput(listener) {

@@ -10,7 +10,9 @@ import {
   Panel,
   Row,
   SlotGlyph,
+  beforeChinese,
   displayHolder,
+  inChinese,
   type SlotTone,
 } from '../../components/index.ts'
 import { ProposalSection } from './ProposalSection.tsx'
@@ -64,7 +66,7 @@ export function ScanPage() {
       const holder = displayHolder(b.lease!.holder, you).label
       return holder === '你'
         ? `${b.name} 正被你加锁，放锁后才能扫描`
-        : `${b.name} 正被 ${holder} 加锁，放锁后才能扫描`
+        : `${b.name} 正被${inChinese(holder)}加锁，放锁后才能扫描`
     }
     if (blocked.length > 1) {
       return `${blocked.map(b => b.name).join('、')} 正被加锁，放锁后才能扫描`
@@ -115,11 +117,11 @@ export function ScanPage() {
                     : 'free'
                 const metaParts: string[] = []
                 if (board?.product) metaParts.push(board.product)
-                if (!board && slot.kind === 'script' && slot.label) metaParts.push(slot.label)
+                if (!board && slot.label) metaParts.push(slot.label)
                 if (!slot.canFastboot) metaParts.push('只能复位')
                 if (locked) {
                   const holder = displayHolder(board!.lease!.holder, you).label
-                  metaParts.push(holder === '你' ? '你在用' : `${holder} 在用`)
+                  metaParts.push(holder === '你' ? '你在用' : `${beforeChinese(holder)}在用`)
                 }
                 if (!board && metaParts.length === 0) metaParts.push('空槽位')
 
@@ -176,7 +178,7 @@ export function ScanPage() {
                       title: '开始扫描',
                       action: '开始扫描',
                       toastLabel: '已开始扫描',
-                      body: `将锁住槽位 ${activeSelected.join('、')}，停掉所有 serial-mux 守护进程，逐个切换到 fastboot、加载诊断镜像，结束后复位；只能复位的槽位会被复位两次。扫描期间别人不能使用这些板子。`,
+                      body: `将锁住槽位 ${activeSelected.join('、')}，停掉所有串口守护进程，逐个切换到 fastboot、加载诊断镜像，结束后复位；只能复位的槽位会被复位两次。扫描期间别人不能使用这些板子。`,
                       run: () => api.scan(activeSelected),
                     })}
                   >

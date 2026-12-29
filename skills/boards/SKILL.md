@@ -5,7 +5,7 @@ description: 通过 BoardLab MCP（优先）或 boards CLI 操作实验室开发
 
 # 开发板（BoardLab）
 
-所有本地、远程实验室与对等共享开发板都由本机 `boardd` 统一管理。人与 Agent 遵守同一套锁规则，**不要绕过 BoardLab 直接调用 `smtty`、`serial-mux`、`fastboot` 或 Home Assistant**。
+所有本地与对等共享开发板都由本机 `boardd` 统一管理。人与 Agent 遵守同一套锁规则，**不要绕过 BoardLab 直接访问底层串口守护进程、`fastboot` 或电源控制器**。
 
 ## 优先使用 BoardLab MCP
 
@@ -13,14 +13,14 @@ description: 通过 BoardLab MCP（优先）或 boards CLI 操作实验室开发
 - 本 MCP 会话会自动托管租约 token：`board_lock` 成功后，后续控制、串口输入、启动与刷写工具都无需手动传递 token。
 - 资源 `boardlab://state`、`boardlab://updates`、`boardlab://firmware`、`boardlab://boards/{name}/log` 可直接只读读取。
 - 若当前环境尚未挂载 BoardLab MCP，可执行 `boards mcp config` 获取 stdio（`boards mcp`）或 Streamable HTTP（`http://127.0.0.1:38127/mcp`）配置；临时回退 CLI 时运行 `boards help` 查看当前命令。
+- 身份：人是 `user:<名字>`，Agent 是 `agent:<主人>:<客户端>/<会话>`（例如 `agent:troy:codex/s1`），`board_list` 返回的 `you` 就是你的持有人。回退 CLI 时必须以 Agent 身份调用：`boards <命令> --as agent:<客户端>/<会话>`（主人默认是 `$USER`），不要用 `user:` 身份，也不要中途换会话名，否则拿不回自己的锁。
 
 ## 核心规则
 
 1. **先查后锁、用完必放**：先调用 `board_list` 确认板名、芯片（`die`）与占锁状态，不要猜 `/dev/ttyUSBn`；任何控制或写操作前必须 `board_lock` 并写清用途，结束（含中途失败）后必须 `board_unlock`。
 2. **严禁越权抢锁**：锁被他人占用时只能只读查看（`board_list` / `board_show` / `board_log`）或排队；抢锁仅限人工操作，需要时请用户处理。排队默认用 `board_queue`，排上后告诉用户谁在用、用途和排在第几；用户要求等待时才用 `board_lock(wait=true)`，最多等 1 小时，超时自动退出队列。会话结束时，它持有的锁和排队会自动释放。
-3. **跨位置统一操作**：本地槽位、远程实验室（`[实验室 ...]`）与对等共享（`[远端 ...]`）使用完全相同的工具；多芯片板传入 `die`（如 `die0`、`die1`）。
-   - 远程实验室板子串口没有输入闸门，若看到非本人发出的输入或复位，立即停止并告知用户；用完先 `board_reset` 回到默认系统再放锁。
-   - 仅支持复位的自定义槽位调用 fastboot 会报「只能复位」，不要擅自改动用户维护的槽位脚本。
+3. **跨位置统一操作**：本地槽位与对等共享（`[远端 ...]`）开发板使用完全相同的工具；多芯片板传入 `die`（如 `die0`、`die1`）。
+   - 仅支持复位的控制槽位调用 fastboot 会报「只能复位」，不要擅自改动用户维护的槽位配置或脚本。
 4. **扫描与持久写入**：
    - `board_scan` 会复位槽位并重启串口进程，任意板子持锁时会被拒绝，不要为了扫描去释放他人的锁。
    - 持锁期间可进行烧录（`board_flash`）、擦除或 `saveenv` 等持久修改，但结论中必须写明具体改动、镜像来源与 sha256。

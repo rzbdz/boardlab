@@ -15,7 +15,10 @@ async function copyDir(src, dst) {
   }
 }
 
-await mkdir('dist/ui', { recursive: true })
+const simpleUi = 'dist/builtin/simple-ui'
+const uiDir = `${simpleUi}/ui`
+await mkdir(uiDir, { recursive: true })
+await copyFile('builtin/simple-ui/manifest.json', `${simpleUi}/manifest.json`)
 const pkg = JSON.parse(await readFile('package.json', 'utf8'))
 await writeFile('dist/build-info.json', JSON.stringify({
   version: String(pkg.version || '0.0.0'),
@@ -26,8 +29,8 @@ await writeFile('dist/build-info.json', JSON.stringify({
 }, null, 2) + '\n')
 await build({ entryPoints: { cli: 'src/cli/main.ts', client: 'src/shared/client.ts' }, outdir: 'dist', bundle: true, splitting: true, format: 'esm', platform: 'node', target: 'node24', sourcemap: true, banner: { js: '#!/usr/bin/env node' } })
 await chmod('dist/cli.js', 0o755)
-await build({ entryPoints: ['src/ui/main.tsx'], outfile: 'dist/ui/main.js', bundle: true, format: 'esm', platform: 'browser', target: 'es2022', minify: true, sourcemap: true, define: { 'process.env.NODE_ENV': '"production"' } })
-await copyFile('src/ui/index.html', 'dist/ui/index.html')
-await copyDir('src/ui/styles', 'dist/ui/styles')
-await copyDir('src/ui/fonts', 'dist/ui/fonts')
+await build({ entryPoints: ['src/ui/main.tsx'], outfile: `${uiDir}/main.js`, bundle: true, format: 'esm', platform: 'browser', target: 'es2022', minify: true, sourcemap: true, define: { 'process.env.NODE_ENV': '"production"' } })
+await copyFile('src/ui/index.html', `${uiDir}/index.html`)
+await copyDir('src/ui/styles', `${uiDir}/styles`)
+await copyDir('src/ui/fonts', `${uiDir}/fonts`)
 console.log('Built the boards CLI, its client and the web page.')

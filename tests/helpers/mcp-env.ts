@@ -9,6 +9,7 @@ import type { BoardMcpServerOptions } from '../../src/server/mcp/types.ts'
 import { BoardService } from '../../src/server/service.ts'
 import type { UpdateDriver } from '../../src/server/updates.ts'
 import { Bench, type BenchSlotWiring } from '../fakes/bench.ts'
+import { freePort } from './ports.ts'
 
 const cleanupDirs: string[] = []
 afterEach(() => {
@@ -68,8 +69,6 @@ export interface SetupEnvOptions {
   mcpOptions?: BoardMcpServerOptions
 }
 
-let nextPort = 39600 + ((process.pid * 97 + Math.floor(Math.random() * 4000)) % 8000)
-
 export async function setupEnv(hasUpdateOrOptions: boolean | SetupEnvOptions = true) {
   const options: SetupEnvOptions = typeof hasUpdateOrOptions === 'boolean'
     ? { hasUpdate: hasUpdateOrOptions }
@@ -108,7 +107,6 @@ export async function setupEnv(hasUpdateOrOptions: boolean | SetupEnvOptions = t
     ...bench.options(db),
     modulesDir: null,
     ...(options.withManagedModules ? { managedModulesDir: join(root, 'modules') } : {}),
-    labs: {},
     bootTiming: { firstMs: 0, laterMs: 0, waitMs: 5, pollMs: 1, fastbootSettleMs: 0 },
     scanTiming: { windowMs: 10, quietMs: 5, settleMaxMs: 40, minorMs: 10, rounds: 1 },
     updateDriver: makeUpdateDriver(hasUpdate),
@@ -121,11 +119,14 @@ export async function setupEnv(hasUpdateOrOptions: boolean | SetupEnvOptions = t
   }
 
   if (!options.withManagedModules) {
-    service.saveScriptSlot('user:troy', {
+    service.saveSlot('user:troy', {
       slot: 1,
+      module: 'fake-script',
       label: 'Slot 1',
-      resetScript: '#!/bin/sh\necho reset',
-      fastbootScript: '#!/bin/sh\necho fastboot',
+      config: {
+        resetScript: '#!/bin/sh\necho reset',
+        fastbootScript: '#!/bin/sh\necho fastboot',
+      },
     })
   }
   service.addBoard('user:troy', {
@@ -143,11 +144,14 @@ export async function setupEnv(hasUpdateOrOptions: boolean | SetupEnvOptions = t
 
   for (const b of extraBoards) {
     if (!options.withManagedModules) {
-      service.saveScriptSlot('user:troy', {
+      service.saveSlot('user:troy', {
         slot: b.slot,
+        module: 'fake-script',
         label: `Slot ${b.slot}`,
-        resetScript: '#!/bin/sh\necho reset',
-        fastbootScript: '#!/bin/sh\necho fastboot',
+        config: {
+          resetScript: '#!/bin/sh\necho reset',
+          fastbootScript: '#!/bin/sh\necho fastboot',
+        },
       })
     }
     service.addBoard('user:troy', {
@@ -166,7 +170,7 @@ export async function setupEnv(hasUpdateOrOptions: boolean | SetupEnvOptions = t
 
   await service.checkBoardlabUpdateQuiet()
 
-  const port = nextPort++
+  const port = await freePort()
   const socketPath = join(root, 'boardd.sock')
   const server = await serve(service, {
     port,

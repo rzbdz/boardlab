@@ -3,7 +3,8 @@ import { useState } from 'react'
 import type { Board } from '../../../shared/types.ts'
 import { api } from '../../api.ts'
 import { useShell } from '../../app/context.ts'
-import { Button, Dialog, Field, displayHolder } from '../../components/index.ts'
+import { Button, Dialog, Field, inChinese } from '../../components/index.ts'
+import { holderOn } from './boardState.ts'
 
 export type BoardPrompt =
   | { kind: 'lock', board: Board }
@@ -22,7 +23,7 @@ export function BoardPromptDialog({
   const value = text.trim()
   const { board } = prompt
 
-  const holder = board.lease ? displayHolder(board.lease.holder, you) : null
+  const holder = board.lease ? holderOn(board, board.lease.holder, you) : null
 
   const meta = {
     lock: {
@@ -36,7 +37,7 @@ export function BoardPromptDialog({
     queue: {
       title: `排队 ${board.name}`,
       description: holder
-        ? `现在由 ${holder.label} 在用${board.lease?.purpose ? `（${board.lease.purpose}）` : ''}${board.waiters.length ? `，前面还有 ${board.waiters.length} 人` : ''}。轮到你时会自动把锁交给你。`
+        ? `现在由${inChinese(holder.label)}在用${board.lease?.purpose ? `（${board.lease.purpose}）` : ''}${board.waiters.length ? `，前面还有 ${board.waiters.length} 人` : ''}。轮到你时会自动把锁交给你。`
         : '轮到你时会自动把锁交给你。',
       label: '用途',
       placeholder: '例如：跑一遍启动回归',
@@ -46,7 +47,7 @@ export function BoardPromptDialog({
     steal: {
       title: `抢锁 ${board.name}`,
       description: holder
-        ? `当前由 ${holder.label} 在用${board.lease?.purpose ? `（${board.lease.purpose}）` : ''}。抢锁会记录下来，原使用者会收到通知；排队顺序不变。`
+        ? `当前由${inChinese(holder.label)}在用${board.lease?.purpose ? `（${board.lease.purpose}）` : ''}。抢锁会记录下来，原使用者会收到通知；排队顺序不变。`
         : '抢锁会记录下来并通知原使用者。',
       label: '原因',
       placeholder: '写明为什么要抢',

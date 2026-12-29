@@ -1,22 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
-import { createServer as createHttpServer, request } from 'node:http'
-import { connect as netConnect, createServer, type Server, type Socket as NetSocket } from 'node:net'
-import { tmpdir } from 'node:os'
+import { request } from 'node:http'
+import { tmpdir, userInfo } from 'node:os'
 import { join } from 'node:path'
 import { BoardsClient } from '../src/shared/client.ts'
 import { parseArgs } from '../src/cli/main.ts'
 import { openDatabase } from '../src/server/db.ts'
-import { groupEntities, homeAssistant, type HaClient } from '../src/server/ha.ts'
 import { adapterPortName, diffUsb, listSerialAdapters, type SerialAdapter, type UsbDevice } from '../src/server/hardware.ts'
 import { serve } from '../src/server/http.ts'
-import { encodeMessage, FrameDecoder, SerialMux, startAlias, type MuxSession } from '../src/server/serial-mux.ts'
 import { BoardService, type ServiceOptions } from '../src/server/service.ts'
-import { spacemitBmc, usbPathOf } from '../src/server/bmc.ts'
-import { fireflyAbmc } from '../src/server/firefly.ts'
-import { deviceFilter, jumpStage, type LabConfig, type LabDevice, type LabDriver, type Shell } from '../src/server/labs.ts'
+import { slotCapabilities } from '../src/server/slots.ts'
 import { Bench } from './fakes/bench.ts'
+import { freePort } from './helpers/ports.ts'
 
 let dir: string
 let services: BoardService[] = []
@@ -55,12 +51,20 @@ function shipFirmware(purpose: string, content: string, soc = 'k3') {
   return file
 }
 
-/** HA access is entered on the web page and slots come from discovery; tests seed both directly. */
+/** Seed two fake-power slots (0 and 1) and one registered board on slot 1. */
 function service(bench = new Bench([]), now?: () => number, sleep?: (ms: number) => Promise<void>) {
   const db = openDatabase(join(dir, 'boards.sqlite'))
-  const svc = track(new BoardService({ ...bench.options(db, { modulesDir: join(dir, 'modules') }), now, sleep }))
-  db.prepare(`INSERT INTO settings(key, value) VALUES('ha.url', 'http://ha.test:8123'), ('ha.token', 'secret-token-value')`).run()
-  svc.confirmSlots('user:troy', [0, 1].map(slot => ({ slot, resetEntity: `switch.ctrl_001_board_${slot}_reset`, fastbootEntity: `button.ctrl_001_board_${slot}_fastboot_mode` })))
+  const svc = track(new BoardService({ ...bench.options(db, { modulesDir: join(dir, 'modules'), sleep }), now, sleep }))
+  for (const slot of [0, 1]) {
+    svc.saveSlot('user:troy', {
+      slot,
+      module: 'fake-power',
+      config: {
+        resetEntity: `switch.ctrl_001_board_${slot}_reset`,
+        fastbootEntity: `button.ctrl_001_board_${slot}_fastboot_mode`,
+      },
+    })
+  }
   svc.addBoard('user:troy', { name: 'com260', slot: 1, product: 'k3_com260', chips: [{ serialPath: '/dev/ttyUSB1', alias: 'com260', downloadUsbPath: '3-2.3' }] })
   return svc
 }
@@ -68,7 +72,7 @@ function service(bench = new Bench([]), now?: () => number, sleep?: (ms: number)
 describe('inventory', () => {
   it('starts empty: no boards until a scan or a person registers one', () => {
     const svc = new BoardService(new Bench([]).options(openDatabase(join(dir, 'empty.sqlite'))))
-    expect(svc.state('user:troy')).toMatchObject({ boards: [], slots: [], ha: { url: null, hasToken: false } })
+    expect(svc.state('user:troy')).toMatchObject({ boards: [], slots: [] })
   })
 
   it('registers boards by hand and exports TOML', () => {
@@ -92,23 +96,38 @@ describe('inventory', () => {
 })
 
 describe('leases', () => {
+  it('accepts codex agent holders', async () => {
+    const svc = service()
+    const lease = await svc.lock('com260', 'agent:troy:codex/session-1', '调试')
+    expect(lease.lease?.holder).toBe('agent:troy:codex/session-1')
+    svc.unlock('com260', { holder: 'agent:troy:codex/session-1', token: lease.token })
+  })
+
+  it('takes holders only in their full form; the entry points normalize them', async () => {
+    const svc = service()
+    for (const holder of ['codex:session-1', 'gemini:x', 'USER:troy', ' user:troy', 'user:a b']) {
+      await expect(svc.lock('com260', holder, '调试')).rejects.toThrow(/持有人格式不对.*agent:<主人>:<客户端>\/<会话>/)
+    }
+    expect(svc.board('com260').lease).toBeNull()
+  })
+
   it('lets only the holder operate and never expires a lock', async () => {
     let now = Date.parse('2026-10-28T10:00:00Z')
     const bench = new Bench([])
     const svc = service(bench, () => now)
-    const agent = await svc.lock('com260', 'claude:s1', '看启动日志')
-    await expect(svc.lock('com260', 'user:troy', 'x')).rejects.toThrow(/正被 claude:s1 使用/)
-    await expect(svc.reset('com260', { holder: 'claude:s1' })).rejects.toThrow(/正被 claude:s1 使用/)
+    const agent = await svc.lock('com260', 'agent:troy:claude/s1', '看启动日志')
+    await expect(svc.lock('com260', 'user:troy', 'x')).rejects.toThrow(/正被 agent:troy:claude\/s1 使用/)
+    await expect(svc.reset('com260', { holder: 'agent:troy:claude/s1' })).rejects.toThrow(/正被 agent:troy:claude\/s1 使用/)
     await expect(svc.reset('com260', { holder: 'user:troy' })).rejects.toThrow(/正被/)
-    await svc.reset('com260', { holder: 'claude:s1', token: agent.token })
+    await svc.reset('com260', { holder: 'agent:troy:claude/s1', token: agent.token })
     expect(bench.calls).toEqual(['switch.ctrl_001_board_1_reset'])
     now += 30 * 24 * 3_600_000
-    expect(svc.board('com260').lease!.holder).toBe('claude:s1')
+    expect(svc.board('com260').lease!.holder).toBe('agent:troy:claude/s1')
     // Asking again while holding re-issues the token; the old one stops working.
-    const again = await svc.lock('com260', 'claude:s1', '看启动日志')
+    const again = await svc.lock('com260', 'agent:troy:claude/s1', '看启动日志')
     expect(again.lease!.id).toBe(agent.lease!.id)
-    expect(() => svc.authorize('com260', { holder: 'claude:s1', token: agent.token })).toThrow(/正被/)
-    svc.authorize('com260', { holder: 'claude:s1', token: again.token })
+    expect(() => svc.authorize('com260', { holder: 'agent:troy:claude/s1', token: agent.token })).toThrow(/正被/)
+    svc.authorize('com260', { holder: 'agent:troy:claude/s1', token: again.token })
   })
 
   it('queues people first come, first served and hands the lock over on release', async () => {
@@ -149,41 +168,41 @@ describe('leases', () => {
   it('waits in the queue and leaves it when the waiting connection goes away', async () => {
     const svc = service()
     await svc.lock('com260', 'user:troy', '调试')
-    const granted = svc.lock('com260', 'claude:a', '排队', { queue: 'wait' })
+    const granted = svc.lock('com260', 'agent:troy:claude/a', '排队', { queue: 'wait' })
     const abort = new AbortController()
-    const leaving = svc.lock('com260', 'claude:b', '排队', { queue: 'wait', signal: abort.signal })
+    const leaving = svc.lock('com260', 'agent:troy:claude/b', '排队', { queue: 'wait', signal: abort.signal })
     await new Promise(resolve => setTimeout(resolve, 5))
     abort.abort()
     await expect(leaving).rejects.toThrow(/停止排队/)
-    expect(svc.board('com260').waiters.map(waiter => waiter.holder)).toEqual(['claude:a'])
+    expect(svc.board('com260').waiters.map(waiter => waiter.holder)).toEqual(['agent:troy:claude/a'])
     svc.unlock('com260', { holder: 'user:troy' })
     const result = await granted
-    expect(result.lease!.holder).toBe('claude:a')
-    svc.authorize('com260', { holder: 'claude:a', token: result.token })
+    expect(result.lease!.holder).toBe('agent:troy:claude/a')
+    svc.authorize('com260', { holder: 'agent:troy:claude/a', token: result.token })
   })
 
   it('allows only people to steal, with a reason, and tells the previous holder', async () => {
     const svc = service()
     const events: unknown[] = []
     svc.events.on('event', event => events.push(event))
-    const agent = await svc.lock('com260', 'claude:s1', '长任务')
-    expect(() => svc.steal('com260', 'claude:s2', '急用')).toThrow(/只有人/)
+    const agent = await svc.lock('com260', 'agent:troy:claude/s1', '长任务')
+    expect(() => svc.steal('com260', 'agent:troy:claude/s2', '急用')).toThrow(/只有人/)
     expect(() => svc.steal('com260', 'user:troy', ' ')).toThrow(/原因/)
     svc.steal('com260', 'user:troy', '板子卡死，需要手动处理')
     expect(svc.board('com260').lease!.holder).toBe('user:troy')
-    expect(events).toContainEqual({ type: 'lease-stolen', board: 'com260', from: 'claude:s1', by: 'user:troy', reason: '板子卡死，需要手动处理' })
-    expect(() => svc.authorize('com260', { holder: 'claude:s1', token: agent.token })).toThrow(/正被 user:troy/)
+    expect(events).toContainEqual({ type: 'lease-stolen', board: 'com260', from: 'agent:troy:claude/s1', by: 'user:troy', reason: '板子卡死，需要手动处理' })
+    expect(() => svc.authorize('com260', { holder: 'agent:troy:claude/s1', token: agent.token })).toThrow(/正被 user:troy/)
   })
 })
 
-describe('Home Assistant buttons', () => {
+describe('power buttons', () => {
   it('returns from fastboot only after the reset that comes late', async () => {
     const bench = new Bench([])
     const sleeps: Array<{ ms: number, calls: number, done: () => void }> = []
     const svc = service(bench, undefined, ms => new Promise(resolve => { sleeps.push({ ms, calls: bench.calls.length, done: resolve }) }))
-    const lease = await svc.lock('com260', 'claude:s1', '内存启动')
+    const lease = await svc.lock('com260', 'agent:troy:claude/s1', '内存启动')
     let returned = false
-    const pressed = svc.fastboot('com260', { holder: 'claude:s1', token: lease.token }).then(() => { returned = true })
+    const pressed = svc.fastboot('com260', { holder: 'agent:troy:claude/s1', token: lease.token }).then(() => { returned = true })
     while (!sleeps.length) await new Promise(resolve => setTimeout(resolve, 1))
     // The wait comes after the button press, and the board is not in fastboot until it ends.
     expect(sleeps.map(({ ms, calls }) => ({ ms, calls }))).toEqual([{ ms: 6_000, calls: 1 }])
@@ -195,8 +214,11 @@ describe('Home Assistant buttons', () => {
     await pressed
     expect(svc.board('com260').mode).toBe('fastboot')
 
-    await svc.reset('com260', { holder: 'claude:s1', token: lease.token })
+    await svc.reset('com260', { holder: 'agent:troy:claude/s1', token: lease.token })
     expect(sleeps).toHaveLength(1)
+    const actions = svc.history().actions
+    expect(actions.find(a => a.kind === 'fastboot')).toMatchObject({ ok: true, detail: '槽位 1' })
+    expect(actions.find(a => a.kind === 'reset')).toMatchObject({ ok: true, detail: '槽位 1' })
   })
 })
 
@@ -204,16 +226,16 @@ describe('serial gates', () => {
   it('lets only the holder type into a locked board and opens the port again on release', async () => {
     const bench = new Bench([])
     const svc = service(bench)
-    const lock = await svc.lock('com260', 'claude:s1', '调内核')
+    const lock = await svc.lock('com260', 'agent:troy:claude/s1', '调内核')
     await svc.syncGates('com260')
-    expect(bench.gates.get('com260')).toEqual({ token: lock.gateToken, note: 'claude:s1 正在使用 com260（调内核）' })
+    expect(bench.gates.get('com260')).toEqual({ token: lock.gateToken, note: 'agent:troy:claude/s1 正在使用 com260（调内核）' })
     // boardd presents the gate token itself, so the holder's input through boardd passes.
-    await svc.send('com260', { holder: 'claude:s1', token: lock.token }, { text: 'uname -a', timeoutMs: 20 })
+    await svc.send('com260', { holder: 'agent:troy:claude/s1', token: lock.token }, { text: 'uname -a', timeoutMs: 20 })
     expect(bench.sent.map(item => item.data)).toEqual(['uname -a\n'])
     // Asking for the lock again re-issues the lease token but keeps the gate token.
-    const again = await svc.lock('com260', 'claude:s1', '调内核')
+    const again = await svc.lock('com260', 'agent:troy:claude/s1', '调内核')
     expect(again.gateToken).toBe(lock.gateToken)
-    svc.unlock('com260', { holder: 'claude:s1', token: again.token })
+    svc.unlock('com260', { holder: 'agent:troy:claude/s1', token: again.token })
     await svc.syncGates('com260')
     expect(bench.gates.has('com260')).toBe(false)
   })
@@ -233,15 +255,15 @@ describe('serial gates', () => {
     expect(bench.gates.get('com260')).toEqual({ token: carol.gateToken, note: 'user:carol 正在使用 com260（抢锁）' })
   })
 
-  it('reports a serial-mux without the gate instead of leaving input silently open', async () => {
+  it('reports a console backend without the gate instead of leaving input silently open', async () => {
     const bench = new Bench([])
-    bench.oldMux.add('com260')
+    bench.noGateAliases.add('com260')
     const svc = service(bench)
     await svc.lock('com260', 'user:troy', '调试')
     await svc.syncGates('com260')
     expect(svc.board('com260').chips[0]!.gateError).toMatch(/版本太旧，不支持输入闸门/)
     expect(svc.history().actions.find(action => action.kind === 'gate')).toMatchObject({ ok: false, board: 'com260', detail: 'com260' })
-    // A free port with an old serial-mux is open, which is what releasing asks for.
+    // A free port without gate support is open, which is what releasing asks for.
     svc.unlock('com260', { holder: 'user:troy' })
     await svc.syncGates('com260')
     expect(svc.board('com260').chips[0]!.gateError).toBeNull()
@@ -281,56 +303,238 @@ describe('serial gates', () => {
     expect(bench.gates.get('com260')!.token).toMatch(/^[\w-]{32}$/)
     expect((await svc.lock('com260', 'user:troy', '旧锁')).gateToken).toBe(bench.gates.get('com260')!.token)
   })
+
+  it('retires legacy lab boards, their chips, leases, waiters, and lab settings on open', async () => {
+    const { DatabaseSync } = await import('node:sqlite')
+    const file = join(dir, 'v7-with-lab.sqlite')
+    const seeded = openDatabase(file)
+    seeded.close()
+
+    const raw = new DatabaseSync(file)
+    raw.exec(`
+      PRAGMA user_version=7;
+      INSERT INTO boards(name, slot, product, source) VALUES('local-1', 1, 'k3', 'manual');
+      INSERT INTO chips(board, die, serial_path, alias) VALUES('local-1', 'die0', '/dev/ttyUSB0', 'local-1');
+      INSERT INTO leases(id, board, holder, purpose, token_hash, started_at, status)
+        VALUES('lease-local', 'local-1', 'user:troy', 'local', 'h1', '2026-10-29T00:00:00Z', 'held');
+      INSERT INTO boards(name, product, source, lab, lab_device) VALUES('lab1-sub0', 'k3', 'lab', 'lab1', 'sub0');
+      INSERT INTO chips(board, die, serial_path) VALUES('lab1-sub0', 'die0', '/dev/ttyS_0');
+      INSERT INTO leases(id, board, holder, purpose, token_hash, started_at, status)
+        VALUES('lease-lab', 'lab1-sub0', 'user:troy', 'legacy', 'h2', '2026-10-29T00:00:00Z', 'held');
+      INSERT INTO lease_waiters(id, board, holder, purpose, queued_at)
+        VALUES('waiter-lab', 'lab1-sub0', 'claude:a', 'next', '2026-10-29T00:01:00Z');
+      INSERT INTO settings(key, value) VALUES('lab.lab1.enabled', '1');
+      INSERT INTO settings(key, value) VALUES('lab.lab1.url', 'http://example.invalid');
+      INSERT INTO settings(key, value) VALUES('update.channel', 'stable');
+    `)
+    raw.close()
+
+    const db = openDatabase(file)
+    expect(db.prepare('SELECT name FROM boards ORDER BY name').all().map(r => r.name)).toEqual(['local-1'])
+    expect(db.prepare('SELECT board FROM chips ORDER BY board').all().map(r => r.board)).toEqual(['local-1'])
+    expect(db.prepare('SELECT id FROM leases ORDER BY id').all().map(r => r.id)).toEqual(['lease-local'])
+    expect(db.prepare('SELECT id FROM lease_waiters').all()).toEqual([])
+    expect(db.prepare('SELECT key FROM settings ORDER BY key').all().map(r => r.key)).toEqual(['update.channel'])
+
+    const bench = new Bench([])
+    const svc = track(new BoardService(bench.options(db)))
+    expect(svc.boards().map(b => b.name)).toEqual(['local-1'])
+  })
+
+  it('migrates v8 databases (slots, legacy power-* modules, and ha.* settings) cleanly to v9 and preserves across reopen', async () => {
+    const { DatabaseSync } = await import('node:sqlite')
+    const createV8 = (file: string, includeHaModule: boolean) => {
+      const raw = new DatabaseSync(file)
+      raw.exec(`
+        PRAGMA user_version=8;
+        CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE slots (
+          slot INTEGER PRIMARY KEY, reset_entity TEXT, fastboot_entity TEXT, device TEXT, confirmed_at TEXT,
+          kind TEXT NOT NULL DEFAULT 'ha', label TEXT, reset_script TEXT, fastboot_script TEXT
+        );
+        CREATE TABLE boards (
+          name TEXT PRIMARY KEY, slot INTEGER UNIQUE, serial TEXT, product TEXT, base_mac TEXT, soc TEXT,
+          notes TEXT, source TEXT NOT NULL, mode TEXT NOT NULL DEFAULT 'unknown', last_seen_at TEXT, lab TEXT, lab_device TEXT
+        );
+        CREATE TABLE chips (
+          board TEXT NOT NULL, die TEXT NOT NULL, serial_path TEXT, baud INTEGER NOT NULL DEFAULT 115200,
+          alias TEXT, download_usb_path TEXT, usb_id TEXT, last_seen_at TEXT, PRIMARY KEY(board, die)
+        );
+        CREATE TABLE leases (
+          id TEXT PRIMARY KEY, board TEXT NOT NULL, holder TEXT NOT NULL, purpose TEXT NOT NULL,
+          token_hash TEXT NOT NULL, started_at TEXT NOT NULL, status TEXT NOT NULL,
+          ended_at TEXT, end_reason TEXT, gate_token TEXT
+        );
+        CREATE TABLE lease_waiters (
+          id TEXT PRIMARY KEY, board TEXT NOT NULL, holder TEXT NOT NULL, purpose TEXT NOT NULL, queued_at TEXT NOT NULL
+        );
+        CREATE TABLE modules (
+          id TEXT PRIMARY KEY, enabled INTEGER NOT NULL DEFAULT 1, config TEXT NOT NULL DEFAULT '{}',
+          source_id TEXT, install_kind TEXT NOT NULL DEFAULT 'legacy', install_path TEXT,
+          installed_version TEXT, sha256 TEXT
+        );
+        CREATE TABLE module_sources (
+          id TEXT PRIMARY KEY, name TEXT NOT NULL, url TEXT NOT NULL, auth_token TEXT,
+          builtin INTEGER NOT NULL DEFAULT 0, enabled INTEGER NOT NULL DEFAULT 1,
+          insecure_tls INTEGER NOT NULL DEFAULT 0, last_sync_at TEXT, last_error TEXT, created_at TEXT NOT NULL
+        );
+        INSERT INTO slots(slot, kind, reset_entity, fastboot_entity, device, confirmed_at)
+          VALUES(0, 'ha', 'switch.b0_reset', 'button.b0_fastboot_mode', 'ctrl_001', '2026-10-01T00:00:00Z');
+        INSERT INTO slots(slot, kind, label, reset_script, fastboot_script, confirmed_at)
+          VALUES(4, 'script', '米家插座', 'echo reset', '', '2026-10-01T00:00:00Z');
+        INSERT INTO settings(key, value) VALUES('ha.url', 'http://ha.v8:8123');
+        INSERT INTO settings(key, value) VALUES('ha.token', 'v8-secret-token');
+        INSERT INTO settings(key, value) VALUES('ha.verify_ok', '1');
+        INSERT INTO settings(key, value) VALUES('update.channel', 'preview');
+      `)
+      if (includeHaModule) {
+        raw.exec(`
+          INSERT INTO modules(id, enabled, config, install_kind)
+            VALUES('power-home-assistant', 1, '{"url":"http://ha.existing:8123"}', 'registry');
+          INSERT INTO modules(id, enabled, config, install_kind)
+            VALUES('power-custom-slots', 1, '{}', 'registry');
+        `)
+      }
+      raw.close()
+    }
+
+    // Case 1: v8 DB with legacy power-* module rows present.
+    const fileWithMod = join(dir, 'v8-with-mod.sqlite')
+    createV8(fileWithMod, true)
+    const db1 = openDatabase(fileWithMod)
+    expect(Number(db1.prepare('PRAGMA user_version').get()?.user_version)).toBe(9)
+    const slots1 = db1.prepare('SELECT slot, module, label, config, device FROM slots ORDER BY slot').all()
+    expect(slots1).toEqual([
+      {
+        slot: 0,
+        module: 'control-home-assistant',
+        label: null,
+        config: JSON.stringify({ resetEntity: 'switch.b0_reset', fastbootEntity: 'button.b0_fastboot_mode' }),
+        device: 'ctrl_001',
+      },
+      {
+        slot: 4,
+        module: 'control-custom-slots',
+        label: '米家插座',
+        config: JSON.stringify({ resetScript: 'echo reset' }),
+        device: null,
+      },
+    ])
+    const mods1 = db1.prepare('SELECT id, config FROM modules ORDER BY id').all()
+    expect(mods1.map(m => m.id)).toEqual(['control-custom-slots', 'control-home-assistant'])
+    // Existing url is preserved; missing token is merged from ha.token.
+    const haConf1 = JSON.parse(String(mods1.find(m => m.id === 'control-home-assistant')!.config))
+    expect(haConf1).toEqual({ url: 'http://ha.existing:8123', token: 'v8-secret-token' })
+    expect(db1.prepare('SELECT key FROM settings ORDER BY key').all().map(r => r.key)).toEqual(['update.channel'])
+    db1.close()
+
+    // Reopening v9 DB preserves everything without re-running migration.
+    const db1Reopen = openDatabase(fileWithMod)
+    expect(db1Reopen.prepare('SELECT slot, module, config FROM slots ORDER BY slot').all()).toEqual([
+      {
+        slot: 0,
+        module: 'control-home-assistant',
+        config: JSON.stringify({ resetEntity: 'switch.b0_reset', fastbootEntity: 'button.b0_fastboot_mode' }),
+      },
+      {
+        slot: 4,
+        module: 'control-custom-slots',
+        config: JSON.stringify({ resetScript: 'echo reset' }),
+      },
+    ])
+    db1Reopen.close()
+
+    // Case 2: v8 DB without control-home-assistant row in modules.
+    const fileWithoutMod = join(dir, 'v8-no-mod.sqlite')
+    createV8(fileWithoutMod, false)
+    const db2 = openDatabase(fileWithoutMod)
+    expect(Number(db2.prepare('PRAGMA user_version').get()?.user_version)).toBe(9)
+    expect(db2.prepare('SELECT id, config FROM modules').all()).toEqual([
+      { id: 'control-home-assistant', config: JSON.stringify({ url: 'http://ha.v8:8123', token: 'v8-secret-token' }) },
+    ])
+    expect(db2.prepare('SELECT key FROM settings ORDER BY key').all().map(r => r.key)).toEqual(['update.channel'])
+    expect(db2.prepare('SELECT slot, module FROM slots ORDER BY slot').all()).toEqual([
+      { slot: 0, module: 'control-home-assistant' },
+      { slot: 4, module: 'control-custom-slots' },
+    ])
+    db2.close()
+  })
 })
 
-describe('script slots', () => {
-  it('adds a slot run by scripts, which can only reset without a fastboot script', async () => {
+describe('control slots', () => {
+  it('derives slotCapabilities generically from reset* and fastboot* config keys', () => {
+    expect(slotCapabilities({})).toEqual({ canReset: false, canFastboot: false })
+    expect(slotCapabilities({ resetEntity: '  ', fastbootUrl: '' })).toEqual({ canReset: false, canFastboot: false })
+    expect(slotCapabilities({ resetPin: 'gpio12' })).toEqual({ canReset: true, canFastboot: false })
+    expect(slotCapabilities({ resetCmd: 'reboot', fastbootCmd: 'dfu' })).toEqual({ canReset: true, canFastboot: true })
+  })
+
+  it('adds a slot owned by a control module, checks capabilities, and passes full config payload to lab.power@1', async () => {
     const bench = new Bench([])
     const svc = service(bench)
-    const slot = svc.saveScriptSlot('user:troy', { slot: 5, label: '米家插座', resetScript: 'echo plug off-on' })
-    expect(slot).toMatchObject({ slot: 5, kind: 'script', label: '米家插座', canReset: true, canFastboot: false, fastbootScript: null })
-    expect(() => svc.saveScriptSlot('user:troy', { slot: 1, resetScript: 'true' })).toThrow(/属于 Home Assistant/)
-    expect(() => svc.saveScriptSlot('user:troy', { slot: 6, resetScript: '  ' })).toThrow(/复位脚本不能为空/)
+    const slot = svc.saveSlot('user:troy', { slot: 5, module: 'fake-script', label: '米家插座', config: { resetScript: 'echo plug off-on' } })
+    expect(slot).toMatchObject({ slot: 5, module: 'fake-script', label: '米家插座', canReset: true, canFastboot: false, config: { resetScript: 'echo plug off-on' } })
+    expect(() => svc.saveSlot('user:troy', { slot: 1, module: 'fake-script', config: { resetScript: 'true' } })).toThrow(/已被模块 fake-power 占用/)
+    expect(() => svc.saveSlot('user:troy', { slot: 6, module: 'fake-script', config: { resetScript: '  ' } })).toThrow(/槽位必须包含复位配置/)
+    expect(() => svc.saveSlot('user:troy', { slot: 6, module: 'missing-mod', config: { resetScript: 'echo ok' } })).toThrow(/控制模块 missing-mod 没有安装或没有启用/)
 
     await svc.lock('slot:5', 'user:troy', '试插座')
     await svc.reset('slot:5', { holder: 'user:troy' })
     expect(bench.scriptRuns).toEqual([{ script: 'echo plug off-on', env: { BOARDS_SLOT: '5', BOARDS_ACTION: 'reset', BOARDS_BOARD: '' } }])
-    expect(svc.history().actions[0]).toMatchObject({ kind: 'reset', ok: true, detail: '槽位 5 的复位脚本', message: 'plug off-on' })
+    expect(bench.powerCalls.at(-1)).toMatchObject({
+      providerId: 'fake-script',
+      method: 'reset',
+      config: {
+        resetScript: 'echo plug off-on',
+        slot: { slot: 5, label: '米家插座', resetScript: 'echo plug off-on' },
+        board: null,
+        settleMs: 0,
+      },
+    })
+    expect(svc.history().actions[0]).toMatchObject({ kind: 'reset', ok: true, detail: '槽位 5（米家插座）', message: 'plug off-on' })
     await expect(svc.fastboot('slot:5', { holder: 'user:troy' })).rejects.toThrow(/槽位 5 只能复位/)
 
-    // Adding a fastboot script later lets it switch the board too.
-    expect(svc.saveScriptSlot('user:troy', { slot: 5, label: '米家插座', resetScript: 'echo off-on', fastbootScript: 'echo strap' }).canFastboot).toBe(true)
+    // Adding a fastboot key later lets it switch the board too.
+    expect(svc.saveSlot('user:troy', { slot: 5, module: 'fake-script', label: '米家插座', config: { resetScript: 'echo off-on', fastbootScript: 'echo strap' } }).canFastboot).toBe(true)
     await svc.fastboot('slot:5', { holder: 'user:troy' })
     expect(bench.scriptRuns.at(-1)!.env.BOARDS_ACTION).toBe('fastboot')
   })
 
-  it('reports a failing script with its exit code', async () => {
+  it('reports a failing control provider call with its error message', async () => {
     const svc = service(new Bench([]))
-    svc.saveScriptSlot('user:troy', { slot: 6, resetScript: 'echo relay offline\nexit 7' })
+    svc.saveSlot('user:troy', { slot: 6, module: 'fake-script', config: { resetScript: 'echo relay offline\nexit 7' } })
     await svc.lock('slot:6', 'user:troy', '试')
     await expect(svc.reset('slot:6', { holder: 'user:troy' })).rejects.toThrow(/脚本退出码 7：relay offline/)
     expect(svc.history().actions[0]).toMatchObject({ kind: 'reset', ok: false })
   })
 
-  it('leaves script slots alone when Home Assistant slots change', async () => {
+  it('rejects power control when a slot control module is missing or disabled', async () => {
     const bench = new Bench([])
-    const svc = service(bench)
-    svc.saveScriptSlot('user:troy', { slot: 5, resetScript: 'echo x' })
-    // The controller now reports slots 0 and 5; slot 1 keeps its board, slot 5 stays a script slot.
-    bench.ha.discover = async () => ({ devices: [], unassigned: [], slots: [0, 5].map(slot => ({ slot, resetEntity: `switch.ctrl_002_board_${slot}_reset`, fastbootEntity: `button.ctrl_002_board_${slot}_fastboot_mode`, device: 'ctrl_002' })) })
-    await svc.syncSlots()
-    expect(svc.slots().map(slot => [slot.slot, slot.kind, slot.resetEntity])).toEqual([
-      [0, 'ha', 'switch.ctrl_002_board_0_reset'], [1, 'ha', 'switch.ctrl_001_board_1_reset'], [5, 'script', null],
-    ])
-    expect(() => svc.removeScriptSlot('user:troy', 0)).toThrow(/来自 Home Assistant/)
-    svc.removeScriptSlot('user:troy', 5)
+    const db = openDatabase(join(dir, 'disabled-mod.sqlite'))
+    const svc = track(new BoardService(bench.options(db)))
+    svc.saveSlot('user:troy', { slot: 5, module: 'fake-script', config: { resetScript: 'echo ok' } })
+    svc.addBoard('user:troy', { name: 'plug-board', slot: 5 })
+    await svc.lock('plug-board', 'user:troy', '测试禁用控制模块')
+    // Simulate disabling/uninstalling the control provider while the lease is held.
+    svc.kernel.registry.removeProvider('fake-script')
+    await expect(svc.reset('plug-board', { holder: 'user:troy' })).rejects.toThrow(/槽位 5 的控制模块 fake-script 没有安装或没有启用/)
+  })
+
+  it('removes unoccupied unlocked slots and refuses occupied or locked ones', async () => {
+    const svc = service(new Bench([]))
+    svc.saveSlot('user:troy', { slot: 5, module: 'fake-script', config: { resetScript: 'echo x' } })
+    expect(() => svc.removeSlot('user:troy', 1)).toThrow(/还有板子 com260/)
+    await svc.lock('slot:5', 'user:troy', '占用')
+    expect(() => svc.removeSlot('user:troy', 5)).toThrow(/正被使用/)
+    svc.unlock('slot:5', { holder: 'user:troy' })
+    svc.removeSlot('user:troy', 5)
     expect(svc.slots().map(slot => slot.slot)).toEqual([0, 1])
   })
 
   it('finds a reset-only slot\'s serial port by its boot log and registers the board under the name given', async () => {
     const bench = new Bench([{ slot: 5, serial: ['/dev/serial/by-id/plug-uart'], usb: [] }])
     const svc = service(bench)
-    svc.saveScriptSlot('user:troy', { slot: 5, label: '米家插座', resetScript: 'echo off-on' })
+    svc.saveSlot('user:troy', { slot: 5, module: 'fake-script', label: '米家插座', config: { resetScript: 'echo off-on' } })
     const id = (await svc.startScan('user:troy', { slots: [5], confirmed: true })).id
     for (let i = 0; i < 200 && svc.scan(id).status === 'running'; i++) await new Promise(resolve => setTimeout(resolve, 10))
     const scan = svc.scan(id)
@@ -338,7 +542,7 @@ describe('script slots', () => {
     expect(scan.result).toEqual([{ slot: 5, board: null, flags: ['这个槽位只能复位，没有下载口，读不到型号'], chips: [{ die: 'die0', serialPath: '/dev/serial/by-id/plug-uart', downloadUsbPath: null, usbId: null, product: null, pending: true }] }])
     // Two reset rounds and no extra reset at the end: the board is already booting normally.
     expect(bench.scriptRuns.map(run => run.env.BOARDS_ACTION)).toEqual(['reset', 'reset'])
-    expect(bench.calls).toEqual([])
+    expect(bench.calls).toEqual(['fake-script:reset:5', 'fake-script:reset:5'])
 
     const [proposal] = svc.state('user:troy').proposals
     expect(proposal).toMatchObject({ kind: 'new-board', slot: 5, summary: '槽位 5 发现新板子（只能复位，读不到型号，填板名后应用）' })
@@ -360,7 +564,7 @@ describe('script slots', () => {
   it('names each port after its die once a board gains a second chip, in the same batch as other changes', async () => {
     const bench = new Bench([{ slot: 4, serial: ['/dev/serial/by-path/a'], usb: [] }])
     const svc = service(bench)
-    svc.saveScriptSlot('user:troy', { slot: 4, label: '米家插座', resetScript: 'echo off-on' })
+    svc.saveSlot('user:troy', { slot: 4, module: 'fake-script', label: '米家插座', config: { resetScript: 'echo off-on' } })
     await scanSlot(svc, 4)
     const [found] = svc.state('user:troy').proposals
     await svc.resolveProposals('user:troy', [found!.id], 'apply', { [found!.id]: 'gemini' })
@@ -381,7 +585,7 @@ describe('script slots', () => {
   it('keeps a reset-only board\'s dies when a scan hears only some of its ports', async () => {
     const bench = new Bench([{ slot: 4, serial: ['/dev/serial/by-path/b'], usb: [] }])
     const svc = service(bench)
-    svc.saveScriptSlot('user:troy', { slot: 4, resetScript: 'echo off-on' })
+    svc.saveSlot('user:troy', { slot: 4, module: 'fake-script', config: { resetScript: 'echo off-on' } })
     svc.addBoard('user:troy', { name: 'gemini', slot: 4, chips: [{ die: 'die0', serialPath: '/dev/serial/by-path/a' }, { die: 'die1', serialPath: '/dev/serial/by-path/b' }] })
     const scan = await scanSlot(svc, 4)
     // Only die1's port printed this time: it keeps its die, and die0 is reported, not moved.
@@ -393,7 +597,7 @@ describe('script slots', () => {
   it('separates ports that ended up sharing one name when consoles are restored', async () => {
     const bench = new Bench([{ slot: 4, serial: ['/dev/serial/by-path/a', '/dev/serial/by-path/b'], usb: [] }])
     const svc = service(bench)
-    svc.saveScriptSlot('user:troy', { slot: 4, resetScript: 'echo off-on' })
+    svc.saveSlot('user:troy', { slot: 4, module: 'fake-script', config: { resetScript: 'echo off-on' } })
     svc.addBoard('user:troy', { name: 'gemini', slot: 4, chips: [{ die: 'die0', serialPath: '/dev/serial/by-path/a', alias: 'gemini' }, { die: 'die1', serialPath: '/dev/serial/by-path/b', alias: 'gemini' }] })
     await svc.restoreConsoles()
     expect(svc.board('gemini').chips.map(chip => chip.alias)).toEqual(['gemini-die0', 'gemini-die1'])
@@ -406,26 +610,28 @@ describe('script slots', () => {
     const bench = new Bench([{ slot: 4, serial: ['/dev/serial/by-path/a', '/dev/serial/by-path/b'], usb: [] }])
     const db = openDatabase(join(dir, 'boards.sqlite'))
     const base = bench.options(db)
+    const baseConsole = base.console!()!
     const inFlight = new Map<string, number>()
     const maxInFlight = new Map<string, number>()
+    const wrappedConsole = {
+      ...baseConsole,
+      start: async (adapter: SerialAdapter, alias: string) => {
+        const current = (inFlight.get(alias) ?? 0) + 1
+        inFlight.set(alias, current)
+        maxInFlight.set(alias, Math.max(maxInFlight.get(alias) ?? 0, current))
+        try {
+          await new Promise(resolve => setTimeout(resolve, 15))
+          return await baseConsole.start(adapter, alias)
+        } finally {
+          inFlight.set(alias, (inFlight.get(alias) ?? 1) - 1)
+        }
+      },
+    }
     const svc = new BoardService({
       ...base,
-      mux: {
-        ...base.mux,
-        start: async (adapter, alias) => {
-          const current = (inFlight.get(alias) ?? 0) + 1
-          inFlight.set(alias, current)
-          maxInFlight.set(alias, Math.max(maxInFlight.get(alias) ?? 0, current))
-          try {
-            await new Promise(resolve => setTimeout(resolve, 15))
-            return await base.mux.start(adapter, alias)
-          } finally {
-            inFlight.set(alias, (inFlight.get(alias) ?? 1) - 1)
-          }
-        },
-      },
+      console: () => wrappedConsole,
     })
-    svc.saveScriptSlot('user:troy', { slot: 4, resetScript: 'echo off-on' })
+    svc.saveSlot('user:troy', { slot: 4, module: 'fake-script', config: { resetScript: 'echo off-on' } })
     svc.addBoard('user:troy', {
       name: 'gemini',
       slot: 4,
@@ -448,15 +654,6 @@ describe('script slots', () => {
     expect(maxInFlight.get('gemini-die1')).toBe(1)
     expect(inFlight.get('gemini-die0')).toBe(0)
     expect(inFlight.get('gemini-die1')).toBe(0)
-  })
-
-  it('runs scripts with bash or their own interpreter, with the slot in the environment, and stops hung ones', async () => {
-    const { scriptRunner } = await import('../src/server/hardware.ts')
-    expect(await scriptRunner.run('echo "slot $BOARDS_SLOT $BOARDS_ACTION"; echo oops >&2; exit 3', { BOARDS_SLOT: '5', BOARDS_ACTION: 'reset' }, 5000))
-      .toEqual({ code: 3, output: 'slot 5 reset\noops', timedOut: false })
-    expect(await scriptRunner.run('#!/bin/sh\necho "from sh"', {}, 5000)).toEqual({ code: 0, output: 'from sh', timedOut: false })
-    const hung = await scriptRunner.run('echo started; sleep 30', {}, 300)
-    expect(hung).toMatchObject({ timedOut: true, output: 'started' })
   })
 })
 
@@ -504,9 +701,9 @@ describe('console and firmware', () => {
     svc.addBoard('user:troy', { name: 'com260', slot: 1, chips: [{ serialPath: '/dev/ttyUSB1', alias: 'com260', downloadUsbPath: '3-2.3' }] })
     const files = ['FSBL.bin', 'u-boot-opensbi.itb', 'Image.itb'].map(name => { const file = join(dir, name); writeFileSync(file, name); return file })
     const fsbl = shipFirmware('fsbl', 'shipped FSBL')
-    await expect(svc.boot('com260', { holder: 'claude:s1' }, { files })).rejects.toThrow(/请先拿/)
-    const { token } = await svc.lock('com260', 'claude:s1', '内存启动内核')
-    const claude = { holder: 'claude:s1', token }
+    await expect(svc.boot('com260', { holder: 'agent:troy:claude/s1' }, { files })).rejects.toThrow(/请先拿/)
+    const { token } = await svc.lock('com260', 'agent:troy:claude/s1', '内存启动内核')
+    const claude = { holder: 'agent:troy:claude/s1', token }
     await expect(svc.boot('com260', claude, { files: ['FSBL.bin'] })).rejects.toThrow(/绝对路径/)
     const output = await svc.boot('com260', claude, { files })
     expect(order).toEqual(files)
@@ -527,676 +724,93 @@ describe('console and firmware', () => {
   })
 })
 
-/** A remote lab behind a fake BMC: power, consoles, and download ports on its jump host. */
-class FakeLab implements LabDriver {
-  kind = '测试 BMC'
-  calls: string[] = []
-  sent: string[] = []
-  staged: Array<{ usbPath: string, sha256: string }> = []
-  gone = new Set<string>()
-  listed: LabDevice[] = ['sub0-0', 'sub0-1', 'sub1-0'].map((name, index) => ({
-    name, model: 'k3', online: index !== 2, serialPort: `/dev/ttyS_${index}`, serialConnected: index !== 1, downloadUsbPath: `1-2.${index + 1}`, ip: `10.0.0.${index + 10}`,
-  }))
-  defaultJump(url: URL) { return `ubuntu@${url.hostname}` }
-  async verify(config: LabConfig) {
-    if (config.password !== 'lab-password') throw new Error('BMC 拒绝了账号或密码（401）')
-    this.calls.push(`verify ${config.username} ${config.jump}`)
-    return 'BMC 登录正常，3 台设备'
-  }
-  async devices() { return this.listed.map(device => ({ ...device })) }
-  async reset(_config: LabConfig, device: string) { this.calls.push(`reset ${device}`) }
-  /** Set for a lab that learns a board's download port when it appears. */
-  learned: string | null = null
-  async fastboot(_config: LabConfig, device: string) { this.calls.push(`fastboot ${device}`); return this.learned ?? undefined }
-  consoles: Array<{ device: string, history: boolean | undefined }> = []
-  async console(_config: LabConfig, device: string, options: { history?: boolean } = {}): Promise<MuxSession> {
-    this.consoles.push({ device, history: options.history })
-    const listeners = new Set<(data: Buffer) => void>()
-    return {
-      hello: { alias: device, device: null, baud: 115200, transport: 'bmc' }, history: [`[${device}] k3 login:`],
-      send: data => { this.sent.push(`${device}: ${data}`); setTimeout(() => listeners.forEach(fn => fn(Buffer.from(`${data}root@k3:~# `))), 5) },
-      onOutput: fn => { listeners.add(fn); return () => listeners.delete(fn) },
-      onClose: () => {},
-      close: () => listeners.clear(),
-    }
-  }
-  async stage(_config: LabConfig, usbPath: string, file: { path: string, sha256: string }) { this.staged.push({ usbPath, sha256: file.sha256 }); return 'OKAY' }
-  async present(_config: LabConfig, usbPath: string) { return !this.gone.has(usbPath) }
-}
-
-function labService(lab = new FakeLab()) {
-  const bench = new Bench([])
-  const svc = track(new BoardService({ ...bench.options(openDatabase(join(dir, 'lab.sqlite')), { modulesDir: join(dir, 'modules') }), labs: { lab1: lab }, sleep: async () => {}, bootTiming: { firstMs: 0, laterMs: 0, waitMs: 2, pollMs: 1, fastbootSettleMs: 0 } }))
-  svc.addBoard('user:troy', { name: 'com260', slot: 1, chips: [{ serialPath: '/dev/ttyUSB1', alias: 'com260', downloadUsbPath: '3-2.3' }] })
-  return { svc, lab, bench }
-}
-const enable = (svc: BoardService, change: Partial<Parameters<BoardService['configureLab']>[2]> = {}) =>
-  svc.configureLab('user:troy', 'lab1', { enabled: true, url: 'http://bmc.test:8080/dashboard/modules', username: 'admin', password: 'lab-password', devices: 'sub0-*', ...change })
-const sha = (text: string) => createHash('sha256').update(text).digest('hex')
-
-describe('remote labs', () => {
-  it('lists a lab\'s boards in its device range once enabled, and never reports the password', async () => {
-    const { svc, lab } = labService()
-    expect(svc.labSettings()).toMatchObject([{ id: 'lab1', kind: '测试 BMC', enabled: false, hasPassword: false }])
-    await expect(enable(svc, { password: null })).rejects.toThrow(/先填地址、账号和密码/)
-    const settings = await enable(svc)
-    expect(settings).toMatchObject({ enabled: true, url: 'http://bmc.test:8080/dashboard/modules', username: 'admin', hasPassword: true, jump: null, defaultJump: 'ubuntu@bmc.test', devices: 'sub0-*', verifyOk: true, syncOk: true })
-    expect(settings.syncMessage).toBe('列出 2 块（实验室共 3 台，范围 sub0-*）')
-    expect(lab.calls).toEqual(['verify admin ubuntu@bmc.test'])
-    const listed = svc.boards().filter(board => board.lab)
-    expect(listed.map(board => [board.name, board.lab, board.source, board.soc, board.slot])).toEqual([
-      ['lab1-sub0-0', { id: 'lab1', device: 'sub0-0', online: true, ip: '10.0.0.10' }, 'lab', 'k3', null],
-      ['lab1-sub0-1', { id: 'lab1', device: 'sub0-1', online: true, ip: '10.0.0.11' }, 'lab', 'k3', null],
-    ])
-    expect(listed.map(board => board.chips.map(chip => [chip.serialPath, chip.downloadUsbPath, chip.online, chip.alias]))).toEqual([[['/dev/ttyS_0', '1-2.1', true, null]], [['/dev/ttyS_1', '1-2.2', false, null]]])
-    // A board whose system has not reported its model yet keeps the one it had.
-    lab.listed[0]!.model = null
-    await svc.syncLab('lab1')
-    expect(svc.board('lab1-sub0-0')).toMatchObject({ product: 'k3', soc: 'k3' })
-    // The password stays write-only, a wrong one is reported without echoing it, and saving without one keeps it.
-    const bad = await enable(svc, { password: 'wrong-password' })
-    expect(bad).toMatchObject({ verifyOk: false, verifyMessage: 'BMC 拒绝了账号或密码（401）' })
-    expect((await enable(svc, { password: 'lab-password', jump: 'ops@bmc.test:2222' })).verifyOk).toBe(true)
-    expect((await enable(svc, { password: null, jump: 'ops@bmc.test:2222' })).verifyOk).toBe(true)
-    expect(lab.calls.at(-1)).toBe('verify admin ops@bmc.test:2222')
-    expect(JSON.stringify([svc.state('user:troy'), svc.history()])).not.toMatch(/lab-password|wrong-password/)
-    await expect(enable(svc, { jump: 'not a host' })).rejects.toThrow(/跳板机格式不对/)
-    await expect(enable(svc, { devices: 'sub0-0; rm' })).rejects.toThrow(/不合法的名字/)
-    // Lab boards follow the lab: they are not removed by hand, exported, or given a slot.
-    expect(() => svc.removeBoard('user:troy', 'lab1-sub0-0')).toThrow(/跟着实验室/)
-    expect(() => svc.updateBoard('user:troy', 'lab1-sub0-0', { slot: 3 })).toThrow(/没有控制槽位/)
-    expect(svc.exportToml()).not.toContain('lab1')
-  })
-
-  it('takes boards that left the range off the list unless someone holds them, and switches off only when none is held', async () => {
-    const { svc, lab } = labService()
-    await enable(svc, { devices: '' })
-    expect(svc.boards().filter(board => board.lab).map(board => board.name)).toEqual(['lab1-sub0-0', 'lab1-sub0-1', 'lab1-sub1-0'])
-    await svc.lock('lab1-sub0-1', 'claude:s1', '调试')
-    await svc.lock('lab1-sub1-0', 'claude:s2', '调试', { queue: 'join' })
-    await svc.lock('lab1-sub1-0', 'user:troy', '排队', { queue: 'join' })
-    lab.listed = lab.listed.filter(device => device.name !== 'sub0-0')
-    await enable(svc, { devices: 'sub1-*' })
-    expect(svc.boards().filter(board => board.lab).map(board => board.name)).toEqual(['lab1-sub0-1', 'lab1-sub1-0'])
-    expect(svc.labSettings()[0]!.syncMessage).toBe('列出 1 块（实验室共 2 台，范围 sub1-*）；lab1-sub0-1 已经不在范围里，有人在用，先留着')
-    await expect(svc.configureLab('user:troy', 'lab1', { enabled: false })).rejects.toThrow(/lab1-sub\d-\d 正被 claude:s\d 使用/)
-    svc.unlock('lab1-sub0-1', { holder: 'claude:s1', token: (await svc.lock('lab1-sub0-1', 'claude:s1', '调试')).token })
-    svc.unlock('lab1-sub1-0', { holder: 'claude:s2', token: (await svc.lock('lab1-sub1-0', 'claude:s2', '调试')).token })
-    svc.unlock('lab1-sub1-0', { holder: 'user:troy' })
-    const off = await svc.configureLab('user:troy', 'lab1', { enabled: false, url: 'http://bmc.test:8080', username: 'admin' })
-    expect(off).toMatchObject({ enabled: false, hasPassword: true })
-    expect(svc.boards().map(board => board.name)).toEqual(['com260'])
-    await svc.syncLabs()
-    expect(svc.boards().map(board => board.name)).toEqual(['com260'])
-  })
-
-  it('uses only the boards added by hand, by the lab\'s name or their IP, when the lab is set to take them that way', async () => {
-    const { svc, lab } = labService()
-    const names = () => svc.boards().filter(board => board.lab).map(board => [board.name, board.lab!.ip])
-    await enable(svc)
-    await expect(svc.addLabBoard('user:troy', 'lab1', '10.0.0.12')).rejects.toThrow(/按范围列出板子/)
-    await svc.lock('lab1-sub0-1', 'claude:s1', '调试')
-    // The range is kept for switching back; a held board stays until it is released.
-    const manual = await enable(svc, { manual: true })
-    expect(manual).toMatchObject({ manual: true, picked: [], devices: 'sub0-*' })
-    expect(manual.syncMessage).toBe('列出 0 块（实验室共 3 台，手动添加 0 块）；lab1-sub0-1 已经不在手动添加的板子里，有人在用，先留着')
-    expect(names().map(([name]) => name)).toEqual(['lab1-sub0-1'])
-
-    // An IP finds the board and its name is what is kept; a name works as well.
-    expect((await svc.addLabBoard('user:troy', 'lab1', ' 10.0.0.12 ')).picked).toEqual(['sub1-0'])
-    expect((await svc.addLabBoard('user:troy', 'lab1', 'sub0-1')).picked).toEqual(['sub1-0', 'sub0-1'])
-    await expect(svc.addLabBoard('user:troy', 'lab1', '10.0.0.11')).rejects.toThrow('sub0-1（10.0.0.11） 已经加过了')
-    await expect(svc.addLabBoard('user:troy', 'lab1', '10.0.0.99')).rejects.toThrow('实验室 lab1 里没有设备名或 IP 是 10.0.0.99 的板子')
-    expect(names()).toEqual([['lab1-sub0-1', '10.0.0.11'], ['lab1-sub1-0', '10.0.0.12']])
-    expect(svc.labSettings()[0]!.syncMessage).toBe('列出 2 块（实验室共 3 台，手动添加 2 块）')
-
-    // Boards the lab gains are not listed, and one that gets another address stays.
-    lab.listed.push({ name: 'sub2-0', model: 'k3', online: true, serialPort: '/dev/ttyS_3', serialConnected: true, downloadUsbPath: '1-3.1', ip: '10.0.0.13' })
-    lab.listed[2]!.ip = '10.0.0.40'
-    await svc.syncLab('lab1')
-    expect(names()).toEqual([['lab1-sub0-1', '10.0.0.11'], ['lab1-sub1-0', '10.0.0.40']])
-    lab.listed = lab.listed.filter(device => device.name !== 'sub1-0')
-    await svc.syncLab('lab1')
-    expect(svc.labSettings()[0]!.syncMessage).toBe('列出 1 块（实验室共 3 台，手动添加 2 块）；实验室里已经没有：sub1-0')
-
-    // A held board is taken off only once released.
-    expect(() => svc.removeLabBoard('user:troy', 'lab1', 'sub0-1')).toThrow('lab1-sub0-1 正被 claude:s1 使用，放锁以后才能去掉')
-    svc.unlock('lab1-sub0-1', { holder: 'claude:s1', token: (await svc.lock('lab1-sub0-1', 'claude:s1', '调试')).token })
-    expect(svc.removeLabBoard('user:troy', 'lab1', 'sub0-1').picked).toEqual(['sub1-0'])
-    expect(names()).toEqual([])
-    expect(() => svc.removeLabBoard('user:troy', 'lab1', 'sub0-1')).toThrow(/没有手动添加过 sub0-1/)
-    expect(svc.history().actions.filter(action => action.kind.startsWith('lab-') && action.kind !== 'lab-sync' && action.kind !== 'lab-test').map(action => [action.kind, action.detail]))
-      .toEqual([['lab-remove', 'lab1 sub0-1'], ['lab-add', 'lab1 sub0-1（10.0.0.11）'], ['lab-add', 'lab1 sub1-0（10.0.0.12）'], ['lab-config', 'lab1 开启'], ['lab-config', 'lab1 开启']])
-
-    // Back to the range, and what was added by hand waits for the next switch.
-    expect(await enable(svc, { manual: false })).toMatchObject({ manual: false, picked: ['sub1-0'] })
-    expect(names().map(([name]) => name)).toEqual(['lab1-sub0-0', 'lab1-sub0-1'])
-
-    // The page adds and removes through the API.
-    await enable(svc, { manual: true })
-    const port = 38000 + Math.floor(Math.random() * 1000)
-    const running = await serve(svc, { port, socketPath: join(dir, 'lab.sock'), uiDir: null })
-    try {
-      const post = (path: string, body: unknown) => fetch(`http://127.0.0.1:${port}${path}`, { method: 'POST', body: JSON.stringify(body) })
-      expect((await (await post('/api/labs/boards', { id: 'lab1', board: '10.0.0.10' })).json()).picked).toEqual(['sub1-0', 'sub0-0'])
-      expect((await (await post('/api/labs/boards/remove', { id: 'lab1', device: 'sub0-0' })).json()).picked).toEqual(['sub1-0'])
-      expect((await post('/api/labs/boards', { id: 'lab1', board: 'sub9-9' })).status).toBe(404)
-    } finally { await running.close() }
-  })
-
-  it('drives a lab board through its lab under the same lease as a board here', async () => {
-    const { svc, lab } = labService()
-    await enable(svc)
-    await expect(svc.reset('lab1-sub0-0', { holder: 'claude:s1' })).rejects.toThrow(/请先拿/)
-    const { token } = await svc.lock('lab1-sub0-0', 'claude:s1', '内存启动')
-    const claude = { holder: 'claude:s1', token }
-    await svc.fastboot('lab1-sub0-0', claude)
-    expect(svc.board('lab1-sub0-0').mode).toBe('fastboot')
-    await svc.reset('lab1-sub0-0', claude)
-    expect(lab.calls.slice(1)).toEqual(['fastboot sub0-0', 'reset sub0-0'])
-    expect(svc.detail('lab1-sub0-0').actions.filter(action => action.kind === 'reset' || action.kind === 'fastboot').map(action => action.detail)).toEqual(['lab1 sub0-0', 'lab1 sub0-0'])
-
-    expect(await svc.send('lab1-sub0-0', claude, { text: 'uname -a', wait: 'root@k3' })).toMatchObject({ matched: true })
-    expect(lab.sent).toEqual(['sub0-0: uname -a\n'])
-    expect(await svc.log('lab1-sub0-0')).toEqual(['[sub0-0] k3 login:'])
-    // A listing that says the port is down can be a minute old; opening the console asks the lab.
-    expect(svc.board('lab1-sub0-1').chips[0]!.online).toBe(false)
-    expect((await svc.openConsole('lab1-sub0-1')).history).toEqual(['[sub0-1] k3 login:'])
-
-    const fsbl = shipFirmware('fsbl', 'shipped FSBL')
-    const kernel = join(dir, 'Image.itb')
-    writeFileSync(kernel, 'kernel FIT')
-    await svc.stage('lab1-sub0-0', claude, { firmware: 'fsbl' })
-    expect(lab.staged).toEqual([{ usbPath: '1-2.1', sha256: sha('shipped FSBL') }])
-    lab.staged.length = 0
-    const output = await svc.boot('lab1-sub0-0', claude, { files: ['fsbl', kernel] })
-    expect(lab.staged).toEqual([{ usbPath: '1-2.1', sha256: sha('shipped FSBL') }, { usbPath: '1-2.1', sha256: sha('kernel FIT') }])
-    expect(output).toContain(`1. ${fsbl}`)
-    lab.gone.add('1-2.1')
-    await expect(svc.boot('lab1-sub0-0', claude, { files: ['fsbl', kernel] })).rejects.toThrow(/第 2 个文件.*没有重新出现/)
-    // Boards here still go through their slots and the fastboot on this machine.
-    expect(svc.board('com260').lab).toBeNull()
-  })
-
-  it('keeps the download port a lab learned when the board entered download mode, and reads no backlog to send input', async () => {
-    const { svc, lab } = labService()
-    lab.listed = lab.listed.map(device => ({ ...device, downloadUsbPath: null }))
-    await enable(svc)
-    const { token } = await svc.lock('lab1-sub0-0', 'claude:s1', '内存启动')
-    lab.learned = '7-1.4'
-    await svc.fastboot('lab1-sub0-0', { holder: 'claude:s1', token })
-    expect(svc.board('lab1-sub0-0').chips[0]!.downloadUsbPath).toBe('7-1.4')
-    expect(svc.detail('lab1-sub0-0').actions.find(action => action.kind === 'fastboot')?.message).toBe('下载口 7-1.4')
-    await svc.syncLab('lab1')
-    expect(svc.board('lab1-sub0-0').chips[0]!.downloadUsbPath).toBe('7-1.4')
-    await svc.send('lab1-sub0-0', { holder: 'claude:s1', token }, { text: 'uname -a', wait: 'root@k3' })
-    await svc.log('lab1-sub0-0')
-    expect(lab.consoles).toEqual([{ device: 'sub0-0', history: false }, { device: 'sub0-0', history: true }])
-  })
-
-  it('takes device ranges as names or * patterns', () => {
-    const range = deviceFilter('sub0-* sub2-1,sub3.*')
-    expect(['sub0-0', 'sub0-1', 'sub2-1', 'sub2-0', 'sub3.x', 'sub3-0', 'sub10-0'].filter(range)).toEqual(['sub0-0', 'sub0-1', 'sub2-1', 'sub3.x'])
-    expect(deviceFilter('')('anything')).toBe(true)
-    expect(deviceFilter(null)('anything')).toBe(true)
-  })
-})
-
-/** A jump host that answers commands by their beginning and records them. */
-const shell = (answers: Record<string, { code: number, output: string }> = {}) => {
-  const runs: string[] = []
-  const fake: Shell & { runs: string[] } = {
-    runs,
-    run: async (_jump, command) => { runs.push(command); return Object.entries(answers).find(([key]) => command.startsWith(key))?.[1] ?? { code: 0, output: '' } },
-    copy: async (_jump, local, remote) => { runs.push(`copy ${local} ${remote}`); return { code: 0, output: '' } },
-    connect: () => { throw new Error('tests connect to their own servers') },
-  }
-  return fake
-}
-const STAGE = (remote: string) => `f="$(command -v fastboot || echo .cache/troy-boards/bin/fastboot)"; "$f" -s usb:1-2.1 stage ${remote} && "$f" -s usb:1-2.1 continue`
-
-describe('SpacemiT BMC', () => {
-  const config = (url: string, password = 'lab-password'): LabConfig => ({ url, username: 'admin', password, jump: 'ubuntu@bmc.test' })
-  /** The few BMC endpoints boardd uses, answering the way the real one does. */
-  async function fakeBmc() {
-    const seen: string[] = []
-    let flashPolls = 0
-    const devices = [
-      { name: 'sub0-0', model: 'k3', status: 'online', serial_port: '/dev/ttyS_0', fastboot_port: '1-2-1', ip: '192.0.2.72' },
-      { name: 'sub0-1', model: 'k3', status: 'offline', serial_port: '/dev/ttyS_1', fastboot_port: '1-2-2', ip: '' },
-      { name: 'sub11-0', model: 'unknow', status: 'online', serial_port: '', fastboot_port: '', ip: '192.0.2.90' },
-    ]
-    const server = createHttpServer(async (req, res) => {
-      const url = new URL(req.url!, 'http://bmc')
-      let body = ''
-      for await (const chunk of req) body += chunk
-      seen.push(`${req.method} ${url.pathname}${url.search}${body ? ` ${body}` : ''}`)
-      const reply = (status: number, data: unknown) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(data)) }
-      if (req.headers.authorization !== `Basic ${Buffer.from('admin:lab-password').toString('base64')}`) return reply(401, { code: 2006, message: '用户令牌错误', data: {} })
-      const ok = (data: unknown) => reply(200, { code: 0, message: 'success', data })
-      if (url.pathname === '/api/v1/version') return ok({ version: '1.0.8' })
-      if (url.pathname === '/api/v1/user/info') return ok({ username: 'admin' })
-      // Two to a page, whatever page size is asked for.
-      if (url.pathname === '/api/v1/devices') { const page = Number(url.searchParams.get('page')); return ok({ total: devices.length, page, list: devices.slice((page - 1) * 2, page * 2) }) }
-      if (url.pathname === '/api/v1/serial') return reply(200, { serials: [{ connected: true, id: 0, port: '/dev/ttyS_0' }, { connected: false, id: 1, port: '/dev/ttyS_1' }] })
-      if (url.pathname === '/api/v1/devices/flash-mode') return ok({ total: 1, results: [{ device_name: url.searchParams.get('device_names'), fastboot_port: '1-2-1', flash_mode: ++flashPolls >= 3 }] })
-      if (url.pathname.endsWith('/reconnect')) return reply(200, { id: 0, message: 'reconnected successfully' })
-      if (url.pathname.startsWith('/api/v1/openbmc/devices/')) return ok({})
-      reply(404, { code: 404, message: 'not found', data: null })
-    })
-    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
-    const url = `http://127.0.0.1:${(server.address() as { port: number }).port}/dashboard/modules`
-    return { url, seen, close: () => new Promise<void>(resolve => server.close(() => resolve())) }
-  }
-  it('turns the BMC\'s download port names into USB paths', () => {
-    expect(['1-2-1', '3-3-1-4', '1', '', null, 'usb:1-2.1'].map(usbPathOf)).toEqual(['1-2.1', '3-3.1.4', null, null, null, null])
-  })
-
-  it('lists devices page by page, resets and enters download mode, and reopens the serial reader after each', async () => {
-    const bmc = await fakeBmc()
-    try {
-      const driver = spacemitBmc(shell({ 'f=': { code: 0, output: '/usr/local/bin/fastboot' } }), { sleep: async () => {} })
-      expect(await driver.verify(config(bmc.url))).toBe('BMC 1.0.8 登录正常，3 台设备；跳板机 ubuntu@bmc.test 可登录，fastboot 在 /usr/local/bin/fastboot')
-      expect(await driver.devices(config(bmc.url))).toEqual([
-        { name: 'sub0-0', model: 'k3', online: true, serialPort: '/dev/ttyS_0', serialConnected: true, downloadUsbPath: '1-2.1', ip: '192.0.2.72' },
-        { name: 'sub0-1', model: 'k3', online: false, serialPort: '/dev/ttyS_1', serialConnected: false, downloadUsbPath: '1-2.2', ip: null },
-        { name: 'sub11-0', model: null, online: true, serialPort: null, serialConnected: false, downloadUsbPath: null, ip: '192.0.2.90' },
-      ])
-      bmc.seen.length = 0
-      await driver.reset(config(bmc.url), 'sub0-0')
-      await driver.fastboot(config(bmc.url), 'sub0-0')
-      expect(bmc.seen).toEqual([
-        'POST /api/v1/openbmc/devices/sub0-0/reset {"reset_type":"ForceRestart"}', 'POST /api/v1/serial/sub0-0/reconnect',
-        'POST /api/v1/openbmc/devices/sub0-0/firmware-update', 'POST /api/v1/serial/sub0-0/reconnect',
-        ...Array(3).fill('GET /api/v1/devices/flash-mode?device_names=sub0-0'),
-      ])
-      await expect(driver.devices(config(bmc.url, 'wrong'))).rejects.toThrow('BMC 拒绝了账号或密码（401）')
-      const unreachable = spacemitBmc(shell({ 'f=': { code: 255, output: 'Permission denied (publickey)' } }))
-      await expect(unreachable.verify(config(bmc.url))).rejects.toThrow(/跳板机 ubuntu@bmc.test 登录不了.*Permission denied/)
-    } finally { await bmc.close() }
-  })
-
-  it('reads a console over the BMC\'s WebSocket: history first, then output, with input sent as plain text', async () => {
-    const sockets: Array<{ url: string, sent: unknown[], closed: boolean, onopen?: () => void, onmessage?: (event: { data: unknown }) => void, onclose?: (event: { code: number, reason: string }) => void }> = []
-    const driver = spacemitBmc(shell(), {
-      socket: url => { const socket = { url, sent: [] as unknown[], closed: false, binaryType: 'blob', send(data: unknown) { this.sent.push(data) }, close() { this.closed = true } }; sockets.push(socket as never); return socket as never },
-    })
-    const opening = driver.console(config('https://bmc.test:8443/x'), 'sub0-0')
-    const socket = sockets[0]!
-    expect(socket.url).toBe(`wss://bmc.test:8443/api/v1/serial/sub0-0/ws?auth=${encodeURIComponent(Buffer.from('admin:lab-password').toString('base64'))}`)
-    socket.onopen!()
-    socket.onmessage!({ data: JSON.stringify({ id: 0, type: 'history', data: 'U-Boot 2022.10\r\nk3 login: ' }) })
-    const session = await opening
-    expect(session.history).toEqual(['U-Boot 2022.10', 'k3 login: '])
-    const output: string[] = []
-    session.onOutput(data => output.push(data.toString()))
-    const closed: string[] = []
-    session.onClose(reason => closed.push(reason))
-    socket.onmessage!({ data: JSON.stringify({ type: 'data', data: 'root\r\n' }) })
-    socket.onmessage!({ data: new TextEncoder().encode('Password: ').buffer })
-    socket.onmessage!({ data: JSON.stringify({ type: 'status', data: 'ignored' }) })
-    session.send('root\n')
-    expect(output).toEqual(['root\r\n', 'Password: '])
-    expect(socket.sent).toEqual(['root\n'])
-    socket.onclose!({ code: 1006, reason: '' })
-    expect(closed).toEqual(['BMC 串口连接关闭（1006）'])
-    // A refused connection fails the open.
-    const refused = driver.console(config('http://bmc.test:8080'), 'sub0-1')
-    expect(sockets[1]!.url.startsWith('ws://bmc.test:8080/')).toBe(true)
-    sockets[1]!.onclose!({ code: 1006, reason: '' })
-    await expect(refused).rejects.toThrow('sub0-1 的 BMC 串口连接失败（1006）')
-  })
-
-  it('copies a file to the jump host once, checked by its sha256, and stages it with fastboot there', async () => {
-    const file = { path: join(dir, 'FSBL.bin'), sha256: sha('fsbl') }
-    const remote = `.cache/troy-boards/files/${file.sha256}`
-    const missing = shell({ 'test -s': { code: 1, output: '' }, 'f=': { code: 0, output: 'Sending OKAY\nResuming boot OKAY' } })
-    expect(await jumpStage(missing, 'ubuntu@bmc.test', '1-2.1', file)).toBe('Sending OKAY\nResuming boot OKAY')
-    expect(missing.runs).toEqual([
-      `test -s ${remote} && touch ${remote}`,
-      'mkdir -p .cache/troy-boards/files && find .cache/troy-boards/files -type f -mtime +3 -delete',
-      `copy ${file.path} ${remote}.part`,
-      `echo '${file.sha256}  ${remote}.part' | sha256sum -c --quiet && mv ${remote}.part ${remote}`,
-      STAGE(remote),
-    ])
-    const cached = shell()
-    await jumpStage(cached, 'ubuntu@bmc.test', '1-2.1', file)
-    expect(cached.runs).toEqual([`test -s ${remote} && touch ${remote}`, STAGE(remote)])
-    const denied = shell({ 'f=': { code: 1, output: '< waiting for usb:1-2.1>\nno permissions (missing udev rules? user is in the plugdev group)' } })
-    await expect(jumpStage(denied, 'ubuntu@bmc.test', '1-2.1', file)).rejects.toThrow(/打不开下载口 1-2.1（没有 USB 权限）.*udev 规则/)
-    await expect(jumpStage(cached, 'ubuntu@bmc.test', '1-2.1; reboot', file)).rejects.toThrow(/下载口路径不对/)
-  })
-})
-
-describe('Firefly aBMC', () => {
-  const config = (url: string, password = 'lab-password'): LabConfig => ({ url, username: 'admin', password, jump: 'bmc@abmc.test:2222' })
-  /** Server side of a WebSocket: unmask client frames and send plain text ones. */
-  const frames = (socket: NetSocket, onText: (text: string) => void) => {
-    let buffer = Buffer.alloc(0)
-    socket.on('data', chunk => {
-      buffer = Buffer.concat([buffer, chunk])
-      while (buffer.length >= 6) {
-        let length = buffer[1]! & 0x7f, offset = 2
-        if (length === 126) { length = buffer.readUInt16BE(2); offset = 4 }
-        if (buffer.length < offset + 4 + length) return
-        const mask = buffer.subarray(offset, offset + 4)
-        const payload = Buffer.from(buffer.subarray(offset + 4, offset + 4 + length)).map((byte, i) => byte ^ mask[i % 4]!)
-        const opcode = buffer[0]! & 0x0f
-        buffer = buffer.subarray(offset + 4 + length)
-        if (opcode === 0x1) onText(Buffer.from(payload).toString('utf8'))
-        if (opcode === 0x8) socket.end()
-      }
-    })
-    // The client may hang up while the fake still has frames to send.
-    socket.on('error', () => {})
-    return (text: string) => {
-      if (socket.destroyed || socket.writableEnded) return
-      const body = Buffer.from(text)
-      socket.write(Buffer.concat([body.length < 126 ? Buffer.from([0x81, body.length]) : Buffer.from([0x81, 126, body.length >> 8, body.length & 0xff]), body]))
-    }
-  }
-  /** The few aBMC endpoints boardd uses, a jump host whose USB changes when a node enters its loader, and webtty consoles. */
-  async function fakeAbmc() {
-    const resets: string[] = []
-    const inputs: string[] = []
-    let token = 'token-1', logins = 0
-    /** Another port that comes up in download mode together with the node asked for. */
-    let alongside: string | null = null
-    const usb = new Map([['8-1.1', '361c:0008 5'], ['8-1.2', '361c:0008 6'], ['1-1', '1d6b:0002 1']])
-    const nodes: Record<string, any> = {
-      sub01: { PowerState: 'On', Status: { State: '' }, ProcessorSummary: { Model: 'Spacemit(R) X100' } },
-      sub02: { PowerState: 'Off', Status: { State: '' }, ProcessorSummary: { Model: 'Spacemit(R) X100' } },
-      sub04: { PowerState: 'On', Status: { State: 'Absent' }, ProcessorSummary: {} },
-    }
-    const server = createHttpServer(async (req, res) => {
-      let body = ''
-      for await (const chunk of req) body += chunk
-      const reply = (status: number, data: unknown) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(data)) }
-      const path = req.url!
-      if (req.method === 'POST' && path === '/redfish/v1/SessionService/Sessions') {
-        const { username, password } = JSON.parse(body)
-        if (username !== 'admin' || password !== 'lab-password') return reply(401, { error: { message: 'unauthorized' } })
-        logins++
-        return reply(200, { Oem: { Firefly: { 'X-Xsrf-Token': token, UserAccount: 'admin' } } })
-      }
-      if (req.headers['x-xsrf-token'] !== token) return reply(401, { code: 401, msg: 'unauthorized' })
-      if (path === '/redfish/v1/Systems') return reply(200, { Members: ['bmc', 'sub01', 'sub02', 'sub04'].map(id => ({ '@odata.id': `/redfish/v1/Systems/${id}` })) })
-      if (path === '/redfish/v1/Chassis/bmc/Oem/Firefly/Board') return reply(200, { info: { ProductName: 'CSB1-N10-K3' } })
-      if (path === '/redfish/v1/Oem/PrometheusServices/NodeConfig') return reply(200, { sub01: { SerialCollectStatus: 'enabled/running' }, sub02: { SerialCollectStatus: 'disabled' } })
-      const node = path.match(/^\/redfish\/v1\/Systems\/(sub\d+)$/)?.[1]
-      if (node && nodes[node]) return reply(200, { Id: node, ...nodes[node] })
-      const action = path.match(/^\/redfish\/v1\/Systems\/(sub\d+)\/Actions\/ComputerSystem\.Reset$/)?.[1]
-      if (action) {
-        const type = JSON.parse(body).ResetType
-        resets.push(`${action} ${type}`)
-        if (type === 'LoaderByHardware') { usb.set('8-1.1', '361c:1001 9'); if (alongside) usb.set(alongside, '361c:1001 11') }
-        return reply(200, {})
-      }
-      reply(404, { error: { message: 'not found' } })
-    })
-    server.on('upgrade', (req, socket: NetSocket) => {
-      const board = req.url!.match(/^\/redfish\/v1\/Managers\/(sub\d+)\/Oem\/Firefly\/Terminal\/Webtty$/)?.[1]
-      if (!board || req.headers['sec-websocket-protocol'] !== 'webtty') return socket.end('HTTP/1.1 404 Not Found\r\n\r\n')
-      const accept = createHash('sha1').update(`${req.headers['sec-websocket-key']}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64')
-      socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\nSec-WebSocket-Protocol: webtty\r\n\r\n`)
-      let type = ''
-      const send = frames(socket, text => {
-        if (!type) {
-          type = JSON.parse(text).Type
-          send(`3${board} ${type}`)
-          send('61024')
-          if (type === 'SerialHistoryLog') {
-            for (const line of ['U-Boot 2022.10', 'k3 login: root (automatic login)', 'root@k3:~# ']) send(`1${Buffer.from(`Nov 03 19:45:08 bmc abmc-serial[1873]: ${line}\r\n`).toString('base64')}`)
-            socket.end()
-          }
+describe('generic module discovery & write-only secrets', () => {
+  it('syncs discovered slots, reports conflicts with other modules, and prunes absent unoccupied slots', async () => {
+    const modDir = join(dir, 'modules', 'ctrl-discovery')
+    mkdirSync(modDir, { recursive: true })
+    const stateFile = join(dir, 'discover-slots.json')
+    writeFileSync(stateFile, JSON.stringify([
+      { slot: 0, resetEntity: 'switch.b0_reset', fastbootEntity: 'button.b0_fastboot', device: 'ctrl-a' },
+      { slot: 1, resetEntity: 'switch.b1_reset', device: 'ctrl-a' },
+      { slot: 5, resetEntity: 'switch.b5_reset', device: 'ctrl-a' },
+    ]))
+    writeFileSync(join(modDir, 'manifest.json'), JSON.stringify({
+      id: 'ctrl-discovery',
+      name: 'Discovery Control',
+      category: 'control',
+      version: '0.1.0',
+      entry: `${process.execPath} index.mjs`,
+      contracts: ['lab.power@1'],
+      ui: {
+        title: 'Discovery',
+        fields: [
+          { key: 'url', label: 'URL', type: 'string', required: true },
+          { key: 'apiKey', label: 'API Key', type: 'password' },
+        ],
+        actions: [
+          { id: 'discover', label: 'Discover' },
+          { id: 'echo-secret', label: 'Echo' },
+        ],
+      },
+    }))
+    writeFileSync(join(modDir, 'index.mjs'), `
+      import { readFileSync } from 'node:fs'
+      import { createInterface } from 'node:readline'
+      const rl = createInterface({ input: process.stdin })
+      rl.on('line', line => {
+        if (!line.trim()) return
+        const msg = JSON.parse(line)
+        if (msg.method === 'action/discover') {
+          const slots = JSON.parse(readFileSync(${JSON.stringify(stateFile)}, 'utf8'))
+          process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { ok: true, slots } }) + '\\n')
           return
         }
-        if (text[0] === '1') {
-          const input = Buffer.from(text.slice(1), 'base64').toString('utf8')
-          inputs.push(input)
-          send(`1${Buffer.from(`${input}root@k3:~# `).toString('base64')}`)
+        if (msg.method === 'action/echo-secret') {
+          const cfg = msg.params?.config || {}
+          process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { ok: true, seenUrl: cfg.url, hasKey: cfg.apiKey === 'top-secret-key' } }) + '\\n')
+          return
         }
+        process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { message: null } }) + '\\n')
       })
-    })
-    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
-    const port = (server.address() as { port: number }).port
-    return {
-      url: `https://abmc.test/#/login`, port, resets, inputs, usb, logins: () => logins, alongside: (path: string) => { alongside = path },
-      expire: () => { token = `token-${Math.random()}` },
-      close: () => new Promise<void>(resolve => { server.closeAllConnections(); server.close(() => resolve()) }),
-    }
-  }
-  const driverFor = (abmc: Awaited<ReturnType<typeof fakeAbmc>>, extra: Record<string, { code: number, output: string }> = {}) => {
-    const jump = shell(extra)
-    const run = jump.run
-    jump.run = async (target, command, timeoutMs) => command.startsWith('for d in /sys/bus/usb/devices')
-      ? (jump.runs.push('usb'), { code: 0, output: [...abmc.usb].map(([path, state]) => `${path} ${state}`).join('\n') })
-      : run(target, command, timeoutMs)
-    return { jump, driver: fireflyAbmc(jump, { sleep: async () => {}, connect: () => netConnect(abmc.port, '127.0.0.1') }) }
-  }
+    `)
 
-  it('logs in once and again when the session expires, lists present nodes, and refuses a wrong password', async () => {
-    const abmc = await fakeAbmc()
-    try {
-      const { driver } = driverFor(abmc, { 'f=': { code: 0, output: '.cache/troy-boards/bin/fastboot' } })
-      expect(driver.defaultJump(new URL('https://192.0.2.46/'))).toBe('bmc@192.0.2.46:2222')
-      expect(await driver.verify(config(abmc.url))).toBe('aBMC 登录正常，CSB1-N10-K3，3 个节点；跳板机 bmc@abmc.test:2222 可登录，fastboot 在 .cache/troy-boards/bin/fastboot')
-      expect(await driver.devices(config(abmc.url))).toEqual([
-        { name: 'sub01', model: 'k3', online: true, serialPort: '/dev/ttydebug_sub01', serialConnected: true, downloadUsbPath: null, ip: null },
-        { name: 'sub02', model: 'k3', online: false, serialPort: '/dev/ttydebug_sub02', serialConnected: false, downloadUsbPath: null, ip: null },
-      ])
-      expect(abmc.logins()).toBe(1)
-      abmc.expire()
-      await driver.reset(config(abmc.url), 'sub01')
-      expect(abmc.logins()).toBe(2)
-      expect(abmc.resets).toEqual(['sub01 PowerCycle'])
-      // Checking the access logs in afresh, so a changed password shows at once.
-      await expect(driver.verify(config(abmc.url, 'wrong'))).rejects.toThrow('aBMC 拒绝了账号或密码（401）')
-    } finally { await abmc.close() }
-  })
-
-  it('learns the download port that appears when a node enters its loader', async () => {
-    const abmc = await fakeAbmc()
-    try {
-      const { driver } = driverFor(abmc)
-      expect(await driver.fastboot(config(abmc.url), 'sub01')).toBe('8-1.1')
-      expect(abmc.resets).toEqual(['sub01 LoaderByHardware'])
-      expect((await driver.devices(config(abmc.url)))[0]!.downloadUsbPath).toBe('8-1.1')
-      // A port that was already in download mode and did not re-enumerate is not taken for this node.
-      await expect(driver.fastboot(config(abmc.url), 'sub02')).rejects.toThrow(/30 秒内跳板机上没有出现新的下载口/)
-      // Two ports appearing at once could be either node.
-      abmc.usb.set('8-1.1', '361c:0008 10')
-      abmc.alongside('8-1.2')
-      await expect(driver.fastboot(config(abmc.url), 'sub01')).rejects.toThrow(/同时出现了几个下载口（8-1.1, 8-1.2），认不出哪个是 sub01/)
-    } finally { await abmc.close() }
-  })
-
-  it('reads a console over webtty: the collected log first, then live output, with input in base64 frames', async () => {
-    const abmc = await fakeAbmc()
-    try {
-      const { driver } = driverFor(abmc)
-      const session = await driver.console(config(abmc.url), 'sub01')
-      expect(session.history).toEqual(['U-Boot 2022.10', 'k3 login: root (automatic login)', 'root@k3:~# ', ''])
-      const output: string[] = []
-      session.onOutput(data => output.push(data.toString()))
-      session.send('uname -a\n')
-      await new Promise(resolve => setTimeout(resolve, 50))
-      expect(abmc.inputs).toEqual(['uname -a\n'])
-      expect(output.join('')).toBe('uname -a\nroot@k3:~# ')
-      session.close()
-      const quick = await driver.console(config(abmc.url), 'sub01', { history: false })
-      expect(quick.history).toEqual([])
-      quick.close()
-    } finally { await abmc.close() }
-  })
-})
-
-describe('Home Assistant setup', () => {
-  it('groups controller entities into slots', () => {
-    const found = groupEntities([
-      { entity_id: 'switch.ctrl_board_1_reset', device_id: 'd' },
-      { entity_id: 'button.ctrl_board_1_fastboot_mode', device_id: 'd' },
-      { entity_id: 'switch.ctrl_board_0_reset', device_id: 'd' },
-      { entity_id: 'switch.ctrl_status_led', device_id: 'd' },
-      { entity_id: 'sensor.ctrl_uptime', device_id: 'd' },
-    ], new Map([['d', 'wanlong-board-ctrl-001']]))
-    expect(found.slots).toEqual([
-      { slot: 0, resetEntity: 'switch.ctrl_board_0_reset', fastbootEntity: null, device: 'wanlong-board-ctrl-001' },
-      { slot: 1, resetEntity: 'switch.ctrl_board_1_reset', fastbootEntity: 'button.ctrl_board_1_fastboot_mode', device: 'wanlong-board-ctrl-001' },
-    ])
-    expect(found.unassigned).toEqual(['switch.ctrl_status_led'])
-  })
-
-  it('calls HA services on a fresh connection and reports rejected tokens without echoing them', async () => {
-    const seen: Array<{ method: string, url: string, auth: string, connection: string, body: string }> = []
-    const server = createHttpServer((req, res) => {
-      let body = ''
-      req.on('data', chunk => { body += chunk })
-      req.on('end', () => {
-        seen.push({ method: req.method!, url: req.url!, auth: req.headers.authorization!, connection: String(req.headers.connection), body })
-        if (req.headers.authorization !== 'Bearer good') { res.writeHead(401); return res.end('{}') }
-        res.setHeader('Content-Type', 'application/json')
-        res.end(req.url === '/api/config' ? '{"location_name":"Lab","version":"2026.5.2"}' : req.url === '/api/' ? '{"message":"API running."}' : '[]')
-      })
-    })
-    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
-    const url = `http://127.0.0.1:${(server.address() as { port: number }).port}`
-    try {
-      expect(await homeAssistant.verify({ url, token: 'good' })).toBe('API running.；Lab 2026.5.2')
-      await homeAssistant.call({ url, token: 'good' }, 'switch.ctrl_board_1_reset')
-      expect(seen.at(-1)).toMatchObject({ method: 'POST', url: '/api/services/switch/turn_on', connection: 'close', body: '{"entity_id":"switch.ctrl_board_1_reset"}' })
-      const error = await homeAssistant.call({ url, token: 'bad-secret' }, 'button.ctrl_board_1_fastboot_mode').then(() => null, (e: Error) => e)
-      expect(error?.message).toBe('Home Assistant 拒绝了令牌（401）')
-    } finally { server.close() }
-  })
-
-  it('retries a request whose connection never opened, but never resends one that reached HA', async () => {
-    // Nothing listens yet: the first attempt is refused and a later one connects.
-    const probe = createServer()
-    await new Promise<void>(resolve => probe.listen(0, '127.0.0.1', resolve))
-    const port = (probe.address() as { port: number }).port
-    await new Promise<void>(resolve => probe.close(() => resolve()))
-    const requests: string[] = []
-    const server = createHttpServer((req, res) => {
-      requests.push(req.url!)
-      if (req.url!.includes('button')) return req.socket.destroy()
-      res.setHeader('Content-Type', 'application/json'); res.end('[]')
-    })
-    setTimeout(() => server.listen(port, '127.0.0.1'), 150)
-    const url = `http://127.0.0.1:${port}`
-    try {
-      await homeAssistant.call({ url, token: 't' }, 'switch.ctrl_board_1_reset')
-      await expect(homeAssistant.call({ url, token: 't' }, 'button.ctrl_board_1_fastboot_mode')).rejects.toThrow(/无法连接/)
-      expect(requests).toEqual(['/api/services/switch/turn_on', '/api/services/button/press'])
-    } finally { server.close() }
-  })
-
-  it('keeps slots in step with Home Assistant on its own, without asking anyone', async () => {
     const bench = new Bench([])
-    let reported = [0, 1, 2].map(slot => ({ slot, resetEntity: `switch.ctrl_board_${slot}_reset`, fastbootEntity: `button.ctrl_board_${slot}_fastboot_mode`, device: 'ctrl' }))
-    bench.ha.discover = async () => ({ devices: [], slots: reported, unassigned: [] })
-    const svc = service(bench)
-    await svc.testHa('user:troy')
-    expect(svc.slots().map(slot => [slot.slot, slot.resetEntity])).toEqual([[0, 'switch.ctrl_board_0_reset'], [1, 'switch.ctrl_board_1_reset'], [2, 'switch.ctrl_board_2_reset']])
-    // Slot 0 disappears from HA and is dropped; slot 1 vanishes too but com260 sits there, so it stays.
-    reported = reported.filter(slot => slot.slot === 2)
-    await svc.startScan('user:troy', { slots: [2], confirmed: true }).catch(() => null)
-    expect(svc.slots().map(slot => slot.slot)).toEqual([1, 2])
-    // An empty answer changes nothing.
-    reported = []
-    await svc.testHa('user:troy')
-    expect(svc.slots().map(slot => slot.slot)).toEqual([1, 2])
-  })
+    const db = openDatabase(join(dir, 'discover.sqlite'))
+    const svc = track(new BoardService(bench.options(db, { modulesDir: join(dir, 'modules') })))
+    // Slot 5 is already owned by another control provider.
+    svc.saveSlot('user:troy', { slot: 5, module: 'fake-script', config: { resetScript: 'echo keep' } })
 
-  it('keeps the stored token when only the address changes and never reports it', async () => {
-    const svc = service()
-    const settings = await svc.configureHa('user:troy', { url: 'http://ha.test:8123/' })
-    expect(settings).toMatchObject({ url: 'http://ha.test:8123', hasToken: true, verifyOk: true })
-    const bad = await svc.configureHa('user:troy', { url: 'http://ha.test:8123', token: 'wrong' })
-    expect(bad).toMatchObject({ verifyOk: false, verifyMessage: 'Home Assistant 拒绝了令牌（401）' })
-    expect(JSON.stringify(svc.history())).not.toMatch(/secret-token-value|wrong/)
-  })
+    // Write-only password field: saved, omitted from POST and GET responses, listed in secretsSet, preserved on empty update.
+    const saved = svc.saveModuleConfig('user:troy', 'ctrl-discovery', { url: 'http://ctrl.local', apiKey: 'top-secret-key' })
+    expect(saved).toEqual({ id: 'ctrl-discovery', config: { url: 'http://ctrl.local' }, secretsSet: ['apiKey'] })
+    expect(svc.moduleConfig('ctrl-discovery')).toEqual({ id: 'ctrl-discovery', config: { url: 'http://ctrl.local' }, secretsSet: ['apiKey'] })
 
-  it('filters discovered entities by what GET /api/states returns', async () => {
-    const sendWs = (socket: NetSocket, payload: unknown) => {
-      const data = Buffer.from(JSON.stringify(payload))
-      const header = data.length < 126
-        ? Buffer.from([0x81, data.length])
-        : (() => { const h = Buffer.alloc(4); h[0] = 0x81; h[1] = 126; h.writeUInt16BE(data.length, 2); return h })()
-      socket.write(Buffer.concat([header, data]))
-    }
-    const server = createHttpServer((req, res) => {
-      if (req.headers.authorization !== 'Bearer good') { res.writeHead(401); return res.end('{}') }
-      if (req.url === '/api/states') {
-        res.setHeader('Content-Type', 'application/json')
-        res.end(JSON.stringify([
-          { entity_id: 'switch.troy_board_0_reset' },
-          { entity_id: 'button.troy_board_0_fastboot_mode' },
-        ]))
-        return
-      }
-      res.writeHead(404); res.end()
-    })
-    server.on('upgrade', (req, socket) => {
-      const accept = createHash('sha1').update(`${req.headers['sec-websocket-key']}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest('base64')
-      socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`)
-      sendWs(socket as NetSocket, { type: 'auth_required' })
-      let buf = Buffer.alloc(0)
-      socket.on('data', (chunk: Buffer) => {
-        buf = Buffer.concat([buf, chunk])
-        while (buf.length >= 2) {
-          const opcode = buf[0]! & 0x0f
-          const masked = (buf[1]! & 0x80) !== 0
-          let len = buf[1]! & 0x7f, offset = 2
-          if (len === 126) { if (buf.length < 4) break; len = buf.readUInt16BE(2); offset = 4 }
-          const need = offset + (masked ? 4 : 0) + len
-          if (buf.length < need) break
-          const payload = Buffer.alloc(len)
-          if (masked) {
-            const mask = buf.subarray(offset, offset + 4)
-            for (let i = 0; i < len; i++) payload[i] = buf[offset + 4 + i]! ^ mask[i % 4]!
-          } else {
-            buf.copy(payload, 0, offset, offset + len)
-          }
-          buf = buf.subarray(need)
-          if (opcode === 0x8) { socket.end(); return }
-          if (opcode !== 0x1) continue
-          const msg = JSON.parse(payload.toString('utf8'))
-          if (msg.type === 'auth') sendWs(socket as NetSocket, { type: 'auth_ok' })
-          else if (msg.type === 'config/device_registry/list') {
-            sendWs(socket as NetSocket, {
-              id: msg.id, type: 'result', success: true,
-              result: [
-                { id: 'dev-troy', name: 'Troy Board Ctrl 001' },
-                { id: 'dev-other', name: 'Other Board Ctrl 001' },
-              ],
-            })
-          } else if (msg.type === 'config/entity_registry/list') {
-            sendWs(socket as NetSocket, {
-              id: msg.id, type: 'result', success: true,
-              result: [
-                { entity_id: 'switch.troy_board_0_reset', device_id: 'dev-troy', platform: 'esphome' },
-                { entity_id: 'button.troy_board_0_fastboot_mode', device_id: 'dev-troy', platform: 'esphome' },
-                { entity_id: 'switch.other_board_0_reset', device_id: 'dev-other', platform: 'esphome' },
-                { entity_id: 'button.other_board_0_fastboot_mode', device_id: 'dev-other', platform: 'esphome' },
-              ],
-            })
-          }
-        }
-      })
-    })
-    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
-    const url = `http://127.0.0.1:${(server.address() as { port: number }).port}`
-    try {
-      const found = await homeAssistant.discover({ url, token: 'good' })
-      expect(found).toEqual({
-        devices: [{ id: 'dev-troy', name: 'Troy Board Ctrl 001' }],
-        slots: [{ slot: 0, resetEntity: 'switch.troy_board_0_reset', fastbootEntity: 'button.troy_board_0_fastboot_mode', device: 'Troy Board Ctrl 001' }],
-        unassigned: [],
-      })
-    } finally { server.close() }
-  })
+    const updated = svc.saveModuleConfig('user:troy', 'ctrl-discovery', { url: 'http://ctrl-v2.local', apiKey: '' })
+    expect(updated).toEqual({ id: 'ctrl-discovery', config: { url: 'http://ctrl-v2.local' }, secretsSet: ['apiKey'] })
+    const echo = await svc.runModuleAction('user:troy', 'ctrl-discovery', 'echo-secret') as { seenUrl: string, hasKey: boolean }
+    expect(echo).toEqual({ ok: true, seenUrl: 'http://ctrl-v2.local', hasKey: true })
 
+    // Discover upserts slots 0 and 1, leaves slot 5 alone, and reports slot 5 in conflicts.
+    const disc1 = await svc.runModuleAction('user:troy', 'ctrl-discovery', 'discover') as { conflicts?: number[] }
+    expect(disc1.conflicts).toEqual([5])
+    expect(svc.slots().map(s => [s.slot, s.module, s.canReset, s.canFastboot])).toEqual([
+      [0, 'ctrl-discovery', true, true],
+      [1, 'ctrl-discovery', true, false],
+      [5, 'fake-script', true, false],
+    ])
+
+    // Register a board on slot 1, then remove both 0 and 1 from discovery: slot 0 is pruned, slot 1 is kept.
+    svc.addBoard('user:troy', { name: 'board-on-1', slot: 1 })
+    writeFileSync(stateFile, JSON.stringify([
+      { slot: 2, resetEntity: 'switch.b2_reset', device: 'ctrl-a' },
+    ]))
+    await svc.runModuleAction('user:troy', 'ctrl-discovery', 'discover')
+    expect(svc.slots().map(s => [s.slot, s.module])).toEqual([
+      [1, 'ctrl-discovery'],
+      [2, 'ctrl-discovery'],
+      [5, 'fake-script'],
+    ])
+  })
 })
 
 describe('scan', () => {
@@ -1213,15 +827,15 @@ describe('scan', () => {
   it('needs confirmation and every lease up front', async () => {
     const svc = service(new Bench(wiring))
     await expect(svc.startScan('user:troy', { confirmed: false })).rejects.toThrow(/确认/)
-    await svc.lock('com260', 'claude:x', '忙')
-    await expect(svc.startScan('user:troy', { confirmed: true })).rejects.toThrow(/com260 正被 claude:x/)
+    await svc.lock('com260', 'agent:troy:claude/x', '忙')
+    await expect(svc.startScan('user:troy', { confirmed: true })).rejects.toThrow(/com260 正被 agent:troy:claude\/x/)
   })
 
   it('does not start while any board is held, even outside its scope or by the scanner', async () => {
     const svc = service(new Bench(wiring))
-    const agent = await svc.lock('com260', 'claude:x', '忙')
-    await expect(svc.startScan('user:troy', { slots: [0], confirmed: true })).rejects.toThrow(/com260 正被 claude:x 使用，扫描未开始/)
-    svc.unlock('com260', { holder: 'claude:x', token: agent.token })
+    const agent = await svc.lock('com260', 'agent:troy:claude/x', '忙')
+    await expect(svc.startScan('user:troy', { slots: [0], confirmed: true })).rejects.toThrow(/com260 正被 agent:troy:claude\/x 使用，扫描未开始/)
+    svc.unlock('com260', { holder: 'agent:troy:claude/x', token: agent.token })
     await svc.lock('com260', 'user:troy', '自己拿着')
     await expect(svc.startScan('user:troy', { slots: [0], confirmed: true })).rejects.toThrow(/com260 正被 user:troy/)
   })
@@ -1335,7 +949,7 @@ describe('scan', () => {
     expect(bench.names.get('/dev/serial/by-id/ftdi-A')).toBe('k3-pico-itx-slot0')
   })
 
-  it('gives every registered board its serial-mux daemon back when a scan ends', async () => {
+  it('gives every registered board its console daemon back when a scan ends', async () => {
     const bench = new Bench(wiring)
     const svc = service(bench)
     shipFirmware('minor-board-info', 'minor')
@@ -1398,90 +1012,22 @@ describe('scan', () => {
   })
 })
 
-describe('serial-mux protocol', () => {
-  let server: Server
-  afterEach(() => new Promise<void>(resolve => server ? server.close(() => resolve()) : resolve()))
-
-  it('handshakes, replays history, streams output and sends base64 input', async () => {
-    const home = join(dir, 'mux')
-    const { mkdirSync } = await import('node:fs')
-    mkdirSync(join(home, 'sock'), { recursive: true })
-    const received: unknown[] = []
-    server = createServer(socket => {
-      const decoder = new FrameDecoder()
-      socket.on('data', chunk => {
-        for (const message of decoder.push(chunk)) {
-          received.push(message)
-          if (message.type === 'hello') {
-            const ack = encodeMessage({ type: 'hello_ack', alias: 'com260', device: '/dev/ttyUSB1', baud: 115200, transport: 'serial', terminal_owner: false })
-            const history = encodeMessage({ type: 'history', lines: ['[2026-10-28 10:00:00] login:'] })
-            // Split frames across writes to exercise the decoder.
-            const both = Buffer.concat([ack, history])
-            socket.write(both.subarray(0, 7)); socket.write(both.subarray(7))
-          }
-          if (message.type === 'input') socket.write(encodeMessage({ type: 'output', data: Buffer.from('echo:' + Buffer.from(String(message.data), 'base64')).toString('base64') }))
-        }
-      })
+describe('console without backend module', () => {
+  it('marks consoles offline and fails opening or binding when no console backend is active', async () => {
+    const bench = new Bench([{ slot: 1, serial: ['/dev/serial/by-id/com260-uart'], usb: [] }])
+    const db = openDatabase(join(dir, 'no-console.sqlite'))
+    const svc = track(new BoardService({ ...bench.options(db), console: () => null }))
+    svc.addBoard('user:troy', {
+      name: 'com260',
+      slot: 1,
+      chips: [{ die: 'die0', serialPath: '/dev/serial/by-id/com260-uart', alias: 'com260' }],
     })
-    await new Promise<void>(resolve => server.listen(join(home, 'sock', 'com260.sock'), resolve))
-    const session = await new SerialMux(home).open('com260')
-    expect(session.hello).toEqual({ alias: 'com260', device: '/dev/ttyUSB1', baud: 115200, transport: 'serial' })
-    expect(session.history).toEqual(['[2026-10-28 10:00:00] login:'])
-    const output = new Promise<string>(resolve => session.onOutput(data => resolve(data.toString())))
-    session.send('ls\n')
-    expect(await output).toBe('echo:ls\n')
-    expect(received[0]).toEqual({ type: 'hello', interactive: false })
-    session.close()
-  })
-})
 
-describe('serial-mux input gate', () => {
-  let server: Server
-  afterEach(() => new Promise<void>(resolve => server ? server.close(() => resolve()) : resolve()))
-
-  /** A daemon that answers the handshake, offering the gate or not, and records what it was sent. */
-  async function daemon(capabilities: string[] | undefined) {
-    const home = join(dir, 'mux')
-    const { mkdirSync } = await import('node:fs')
-    mkdirSync(join(home, 'sock'), { recursive: true })
-    const received: Array<Record<string, unknown>> = []
-    server = createServer(socket => {
-      const decoder = new FrameDecoder()
-      socket.on('data', chunk => {
-        for (const message of decoder.push(chunk)) {
-          received.push(message)
-          if (message.type === 'hello') {
-            socket.write(encodeMessage({ type: 'hello_ack', alias: 'com260', device: '/dev/ttyUSB1', baud: 115200, transport: 'serial', ...(capabilities ? { capabilities } : {}) }))
-            socket.write(encodeMessage({ type: 'history', lines: [] }))
-          }
-          if (message.type === 'gate_set') socket.write(encodeMessage({ type: 'gate_ack', enabled: true, note: message.note }))
-          if (message.type === 'gate_clear') socket.write(encodeMessage({ type: 'gate_ack', enabled: false, note: null }))
-        }
-      })
-    })
-    await new Promise<void>(resolve => server.listen(join(home, 'sock', 'com260.sock'), resolve))
-    return { mux: new SerialMux(home), received }
-  }
-
-  it('sets and clears the gate, and presents the token when opening a session', async () => {
-    const { mux, received } = await daemon(['input-gate'])
-    await mux.gate('com260', { token: 't0k', note: 'user:troy 正在使用 com260（调试）' })
-    await mux.gate('com260', null)
-    const session = await mux.open('com260', { token: 't0k' })
-    session.close()
-    expect(received.filter(message => message.type !== 'hello')).toEqual([
-      { type: 'gate_set', token: 't0k', note: 'user:troy 正在使用 com260（调试）' },
-      { type: 'gate_clear' },
-    ])
-    expect(received.filter(message => message.type === 'hello').at(-1)).toEqual({ type: 'hello', interactive: false, token: 't0k' })
-  })
-
-  it('refuses to gate through an older serial-mux, which would leave input open', async () => {
-    const { mux, received } = await daemon(undefined)
-    await expect(mux.gate('com260', { token: 't0k', note: 'x' })).rejects.toThrow(/版本太旧，不支持输入闸门/)
-    // Turning the gate off needs nothing from a daemon that has none.
-    await mux.gate('com260', null)
-    expect(received.map(message => message.type)).toEqual(['hello', 'hello'])
+    expect(svc.board('com260').chips[0]!.online).toBe(false)
+    await expect(svc.openConsole('com260')).rejects.toThrow('没有启用的控制台模块，请先在「模块」中安装并启用控制台模块')
+    const failures = await svc.restoreConsoles()
+    expect(failures).toHaveLength(1)
+    expect(failures[0]).toContain('没有启用的控制台模块，请先在「模块」中安装并启用控制台模块')
   })
 })
 
@@ -1489,12 +1035,12 @@ describe('boardd API', () => {
   it('serves the CLI over the Unix socket, listens on opted-in hosts and refuses foreign ones', async () => {
     const svc = service()
     const socketPath = join(dir, 'boardd.sock')
-    const port = 38000 + Math.floor(Math.random() * 1000)
+    const port = await freePort()
     const running = await serve(svc, { port, hosts: ['127.0.0.2'], socketPath, uiDir: null })
     try {
       const agent = new BoardsClient(socketPath, 'claude:s9')
       const lock = await agent.lock('com260', '读日志')
-      expect(lock.lease!.holder).toBe('claude:s9')
+      expect(lock.lease!.holder).toBe(`agent:${userInfo().username}:claude/s9`)
       await expect(new BoardsClient(socketPath, 'claude:other').reset('com260')).rejects.toMatchObject({ status: 423 })
       await agent.unlock('com260', lock.token)
       const ok = await fetch(`http://127.0.0.1:${port}/api/state`)
@@ -1547,7 +1093,7 @@ describe('history', () => {
     expect(small.actions.some(a => a.kind === 'send' && a.detail?.includes('old-lease'))).toBe(true)
     expect(small.actions.filter(a => a.kind === 'send' && a.detail?.includes('cmd-'))).toHaveLength(15)
     expect(small.actions.some(a => a.kind === 'edit' && a.board === 'com260')).toBe(true)
-    // There are > 2 standalone actions from setup (confirmSlots, addBoard, updateBoard), so hasMore is true.
+    // There are > 2 standalone actions from setup (saveSlot, addBoard, updateBoard), so hasMore is true.
     expect(small.hasMore).toBe(true)
 
     const all = svc.history(50)
@@ -1605,64 +1151,6 @@ describe('multi-port serial adapters', () => {
     // Only the adapter whose ports share one USB port needs the interface in its name.
     expect(adapters.map(adapter => adapterPortName(adapter, adapters))).toEqual(['1-2.1', '1-2.3-1.0', '1-2.3-1.1', '1-2.3-1.2', '1-2.3-1.3'])
   })
-
-  it('starts a daemon for each port, not one for the whole adapter', async () => {
-    const home = join(dir, 'mux')
-    mkdirSync(join(home, 'run'), { recursive: true })
-    mkdirSync(join(home, 'sock'), { recursive: true })
-    const mux = new SerialMux(home)
-    const calls: string[][] = []
-    const run = async (args: string[]) => {
-      calls.push(args)
-      if (args[0] === 'stop') { rmSync(mux.socketPath(args[1]!), { force: true }); rmSync(join(home, 'run', `${args[1]}.json`), { force: true }) }
-      if (args[0] !== 'start') return
-      const alias = args[2]!, link = args[5]!
-      const iface = link.match(/usb-0:([\d.]+:\d+\.\d+)-port0$/)![1]
-      writeFileSync(mux.socketPath(alias), '')
-      writeFileSync(join(home, 'run', `${alias}.json`), JSON.stringify({ alias, device: link, baud: 115200, pid: 1, socket: mux.socketPath(alias), usb_port: `pci0000:00/0000:00:14.0/usb/usb-1/usb-${iface.split(':')[0]}/usb-${iface}` }))
-    }
-    const adapter = (iface: string): SerialAdapter => ({ link: `/dev/serial/by-path/${byPath('1-2.3', iface)}`, device: `/dev/ttyUSB${5 + Number(iface.split('.')[1])}`, usbPath: '1-2.3', usbInterface: `1-2.3:${iface}` })
-    for (const iface of ['1.0', '1.1', '1.2', '1.3']) await startAlias(mux, adapter(iface), `port-1-2.3-${iface}`, 115200, run)
-    // Each port got its own daemon, and none stopped another port's daemon of the same adapter.
-    expect(calls.map(args => args.slice(0, 3))).toEqual(['1.0', '1.1', '1.2', '1.3'].map(iface => ['start', '--alias', `port-1-2.3-${iface}`]))
-    expect(mux.daemons().map(daemon => daemon.alias).sort()).toEqual(['port-1-2.3-1.0', 'port-1-2.3-1.1', 'port-1-2.3-1.2', 'port-1-2.3-1.3'])
-    // A port already under the name it asks for is left running; a new name for a held port replaces the old one.
-    calls.length = 0
-    await startAlias(mux, adapter('1.2'), 'port-1-2.3-1.2', 115200, run)
-    expect(calls).toEqual([])
-    await startAlias(mux, adapter('1.2'), 'gemini-die0', 115200, run)
-    expect(calls.map(args => args.slice(0, 3))).toEqual([['stop', 'port-1-2.3-1.2'], ['start', '--alias', 'gemini-die0']])
-  })
-
-  it('starts a daemon again after a reboot left its record and socket behind', async () => {
-    const home = join(dir, 'mux')
-    mkdirSync(join(home, 'run'), { recursive: true })
-    mkdirSync(join(home, 'sock'), { recursive: true })
-    const mux = new SerialMux(home, () => 'boot-now')
-    const usb: Record<string, string> = { pico: '1-2.1', com260: '1-2.2', evb: '1-2.4' }
-    const linkOf = (alias: string) => `/dev/serial/by-path/${byPath(usb[alias]!, '1.0')}`
-    const record = (alias: string, pid: number, bootId: string | undefined) => {
-      const port = usb[alias]!.slice(2)
-      writeFileSync(mux.socketPath(alias), '')
-      writeFileSync(join(home, 'run', `${alias}.json`), JSON.stringify({ alias, device: linkOf(alias), baud: 115200, pid, socket: mux.socketPath(alias), usb_port: `pci0000:00/0000:00:14.0/usb/usb-1/usb-1.${port}/usb-1.${port}:1.0`, ...(bootId ? { boot_id: bootId } : {}) }))
-    }
-    // From the last boot, even with a pid that happens to be alive now; from this boot but its process is gone; one running now.
-    record('pico', process.pid, 'boot-before')
-    record('com260', 2 ** 22 + 7, 'boot-now')
-    record('evb', process.pid, 'boot-now')
-    expect(mux.daemons().map(daemon => daemon.alias)).toEqual(['evb'])
-    expect(mux.records().map(daemon => daemon.alias).sort()).toEqual(['com260', 'evb', 'pico'])
-    const calls: string[][] = []
-    const run = async (args: string[]) => {
-      calls.push(args)
-      if (args[0] === 'stop') { rmSync(mux.socketPath(args[1]!), { force: true }); rmSync(join(home, 'run', `${args[1]}.json`), { force: true }) }
-      if (args[0] === 'start') record(args[2]!, process.pid, 'boot-now')
-    }
-    rmSync(join(home, 'run', 'evb.json')); rmSync(mux.socketPath('evb'))
-    await startAlias(mux, { link: linkOf('pico'), device: '/dev/ttyUSB1', usbPath: '1-2.1', usbInterface: null }, 'pico', 115200, run)
-    expect(calls.map(args => args.slice(0, 3))).toEqual([['stop', 'pico'], ['start', '--alias', 'pico']])
-    expect(mux.daemons().map(daemon => daemon.alias)).toEqual(['pico'])
-  })
 })
 
 describe('kernel wiring', () => {
@@ -1670,7 +1158,7 @@ describe('kernel wiring', () => {
     const bench = new Bench([])
     const svc = service(bench)
     expect(svc.kernel.registry.findByName('com260')?.scope).toBe('local')
-    expect(svc.kernel.registry.resolve('com260', 'lab.power@1')?.provider.id).toBe('local')
+    expect(svc.kernel.registry.resolve('com260', 'lab.power@1')?.provider.id).toBe('fake-power')
     expect(svc.kernel.registry.resolve('com260', 'lab.download@1')?.provider.id).toBe('local')
     const lease = await svc.lock('com260', 'user:troy', '测试内核')
     await svc.reset('com260', { holder: 'user:troy', token: lease.token })
@@ -1695,7 +1183,7 @@ describe('kernel wiring', () => {
     const detail = await svc.target('com260')
     expect(detail).toMatchObject({ id: 'com260', kind: 'board', scope: 'local' })
     expect(detail.bindings).toEqual(expect.arrayContaining([
-      expect.objectContaining({ contract: 'lab.power@1', provider: 'local' }),
+      expect.objectContaining({ contract: 'lab.power@1', provider: 'fake-power' }),
       expect.objectContaining({ contract: 'lab.download@1', provider: 'local' }),
     ]))
     expect(await svc.leaseState('com260')).toBeNull()
@@ -1709,7 +1197,9 @@ describe('kernel wiring', () => {
     const bench = new Bench([])
     const db = openDatabase(join(dir, 'restart.sqlite'))
     const svc1 = new BoardService(bench.options(db))
-    svc1.confirmSlots('user:troy', [0, 1].map(slot => ({ slot, resetEntity: `switch.ctrl_001_board_${slot}_reset`, fastbootEntity: `button.ctrl_001_board_${slot}_fastboot_mode` })))
+    for (const slot of [0, 1]) {
+      svc1.saveSlot('user:troy', { slot, module: 'fake-power', config: { resetEntity: `switch.ctrl_001_board_${slot}_reset`, fastbootEntity: `button.ctrl_001_board_${slot}_fastboot_mode` } })
+    }
     svc1.addBoard('user:troy', { name: 'com260', slot: 1, product: 'k3_com260', chips: [{ serialPath: '/dev/ttyUSB1', alias: 'com260', downloadUsbPath: '3-2.3' }] })
 
     const svc2 = new BoardService(bench.options(db))
@@ -1720,7 +1210,7 @@ describe('kernel wiring', () => {
     const svc3 = new BoardService(bench.options(db))
     const detail = await svc3.target('com260')
     expect(detail.bindings).toEqual(expect.arrayContaining([
-      expect.objectContaining({ contract: 'lab.power@1', provider: 'local' }),
+      expect.objectContaining({ contract: 'lab.power@1', provider: 'fake-power' }),
     ]))
     await expect(svc3.target('nope')).rejects.toThrow(/没有目标/)
     expect(await svc3.leaseState('com260')).toBeNull()
@@ -1731,7 +1221,7 @@ describe('kernel runs API', () => {
   it('lists runs, targets and leases and answers 404 for unknown ones', async () => {
     const svc = service()
     const socketPath = join(dir, 'runs.sock')
-    const port = 39000 + Math.floor(Math.random() * 1000)
+    const port = await freePort()
     const running = await serve(svc, { port, socketPath, uiDir: null })
     try {
       const client = new BoardsClient(socketPath, 'user:troy')
@@ -1739,7 +1229,7 @@ describe('kernel runs API', () => {
       await expect(client.run('nope')).rejects.toMatchObject({ status: 404 })
       expect((await client.targets()).targets.map(target => target.id)).toContain('com260')
       expect((await client.target('com260')).bindings).toEqual(expect.arrayContaining([
-        expect.objectContaining({ contract: 'lab.power@1', provider: 'local' }),
+        expect.objectContaining({ contract: 'lab.power@1', provider: 'fake-power' }),
       ]))
       await expect(client.target('nope')).rejects.toMatchObject({ status: 404 })
       expect((await client.lease('com260')).lease).toBeNull()

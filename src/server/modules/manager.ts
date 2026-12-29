@@ -10,6 +10,9 @@ import {
 import { basename, dirname, extname, join, resolve } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import type { Registry } from '../../kernel/registry.ts'
+import { contractFor } from '../../contracts/index.ts'
+import { validate } from '../../contracts/schema.ts'
+import { compatible } from '../../contracts/version.ts'
 import type {
   Board,
   BoardEvent,
@@ -18,10 +21,13 @@ import type {
   ModuleSource,
   ModuleUiFileState,
 } from '../../shared/types.ts'
+import type { ConsoleBackend } from '../console.ts'
 import { ConsoleBackendBridge } from './console-bridge.ts'
 import { ExternalBoardBridge } from './external-bridge.ts'
 import { ModuleMarketplace, validateManifest } from './marketplace.ts'
 import { ProcessProvider } from './process-provider.ts'
+import { ModuleStateStore, MODULE_STATE_CONTRACT } from './state-store.ts'
+import { MODULE_EVENTS_CONTRACT, MODULE_EVENT_TYPES, moduleEventEnvelope, type ModuleEventType } from './events.ts'
 import type { ModuleInfo, ModuleManifest, ModuleMcpTool, ModuleUiAction } from './types.ts'
 
 /** Exclusive resource groups a module belongs to. At most one enabled module may hold each group. */
@@ -34,11 +40,6 @@ export function moduleExclusiveGroups(manifest: Pick<ModuleManifest, 'capabiliti
     groups.add(manifest.exclusiveGroup.trim())
   }
   return [...groups]
-}
-
-const LEGACY_MODULE_ID_MAP: Record<string, string> = {
-  'power-home-assistant': 'control-home-assistant',
-  'power-custom-slots': 'control-custom-slots',
 }
 
 interface ManagedModuleRecord {
@@ -82,6 +83,7 @@ export class ModuleManager {
   private readonly consoleBridges = new Map<string, ConsoleBackendBridge>()
   private readonly dynamicActions = new Map<string, ModuleUiAction[]>()
   private readonly dynamicMcpTools = new Map<string, ModuleMcpTool[]>()
+  private readonly eventSubscriptions = new Map<string, Set<ModuleEventType>>()
   private readonly enabledSet = new Set<string>()
   private readonly shaCache = new Map<string, { mtimeMs: number, size: number, sha256: string }>()
   private readonly managedRoot: string | null
@@ -91,6 +93,7 @@ export class ModuleManager {
   private readonly onConsoleBackendReady?: (moduleId: string) => void
   private readonly installedDir: string | null
   readonly marketplace: ModuleMarketplace | null
+  readonly state: ModuleStateStore
 
   constructor(
     private readonly modulesRoot: string,
@@ -104,6 +107,7 @@ export class ModuleManager {
     this.onExternalEvent = options.onExternalEvent
     this.onConsoleBackendReady = options.onConsoleBackendReady
     this.installedDir = this.managedRoot ? join(this.managedRoot, 'installed') : null
+    this.state = new ModuleStateStore(db)
     if (this.managedRoot && this.installedDir) {
       mkdirSync(this.installedDir, { recursive: true })
       this.marketplace = new ModuleMarketplace(db, this.managedRoot, modulesRoot || null)
@@ -111,7 +115,6 @@ export class ModuleManager {
       this.marketplace = null
     }
     this.initDb()
-    this.migrateRenamedModules()
     this.migrateLegacyModules()
     this.scanAndLoad()
   }
@@ -143,12 +146,41 @@ export class ModuleManager {
     env.BOARDS_MODULE_CONFIG = JSON.stringify(this.getConfig(manifest.id))
     return new ProcessProvider(manifest, dir, env, {
       onNotification: (method, params) => this.handleModuleNotification(manifest.id, method, params),
+      onRequest: (method, params) => this.handleModuleRequest(manifest.id, method, params),
+      onExit: () => this.eventSubscriptions.delete(manifest.id),
     })
+  }
+
+  private handleModuleRequest(id: string, method: string, params: Record<string, unknown>): unknown {
+    const rec = this.modules.get(id)
+    if (!rec || !this.enabledSet.has(id) || !rec.manifest.contracts.some(contract => compatible(MODULE_STATE_CONTRACT, contract))) {
+      throw new Error(`module ${id} is not authorized to use ${MODULE_STATE_CONTRACT}`)
+    }
+    const [contract, action] = method.split('/')
+    if (contract !== MODULE_STATE_CONTRACT || !['get', 'put', 'delete'].includes(action ?? '')) throw new Error(`unsupported module request: ${method}`)
+    const input = params.input && typeof params.input === 'object' ? params.input as Record<string, unknown> : {}
+    const errors = validate(contractFor(MODULE_STATE_CONTRACT).methods[action!]!.input!, input)
+    if (errors.length) throw new Error(errors.map(error => `${error.path} ${error.message}`).join('，'))
+    if (action === 'get') return this.state.get(id, String(input.key))
+    if (action === 'put') {
+      this.state.put(id, String(input.key ?? ''), input.value, input.secret === true)
+      return { ok: true }
+    }
+    return { deleted: this.state.delete(id, String(input.key ?? '')) }
   }
 
   private handleModuleNotification(id: string, method: string, params: Record<string, unknown>): void {
     if (!this.enabledSet.has(id)) return
-    if (method === '$/ipcReady' && typeof params.ipcSocket === 'string' && params.ipcSocket) {
+    if (method === '$/subscribeEvents') {
+      const rec = this.modules.get(id)
+      if (!rec?.manifest.contracts.some(offered => compatible(MODULE_EVENTS_CONTRACT, offered))) return
+      const input = { types: params.types }
+      const errors = validate(contractFor(MODULE_EVENTS_CONTRACT).methods.subscribe!.input!, input)
+      if (errors.length || !Array.isArray(params.types) || params.types.length > MODULE_EVENT_TYPES.length) return
+      const types = [...new Set(params.types)] as ModuleEventType[]
+      this.eventSubscriptions.set(id, new Set(types))
+      rec.provider?.notify('$/moduleEventSubscription', { contract: MODULE_EVENTS_CONTRACT, types })
+    } else if (method === '$/ipcReady' && typeof params.ipcSocket === 'string' && params.ipcSocket) {
       this.attachBridge(id, params.ipcSocket)
     } else if (method === '$/uiActions' && Array.isArray(params.actions)) {
       const actions = params.actions
@@ -180,16 +212,24 @@ export class ModuleManager {
     }
   }
 
+  publishEvent(event: BoardEvent): void {
+    const envelope = moduleEventEnvelope(event)
+    for (const [id, types] of this.eventSubscriptions) {
+      if (!this.enabledSet.has(id) || !types.has(event.type)) continue
+      this.modules.get(id)?.provider?.notifyBestEffort('$/moduleEvent', { ...envelope })
+    }
+  }
+
   private attachBridge(id: string, ipcSocket: string): void {
     const rec = this.modules.get(id)
     const caps = rec?.manifest.capabilities ?? []
     if (caps.includes('console-backend')) {
       const existingConsole = this.consoleBridges.get(id)
       if (!existingConsole || existingConsole.socketPath !== ipcSocket) {
-        existingConsole?.stop()
+        existingConsole?.close()
         const bridge = new ConsoleBackendBridge(id, ipcSocket, event => this.onExternalEvent?.(event))
         this.consoleBridges.set(id, bridge)
-        bridge.start()
+        bridge.connect()
         this.onConsoleBackendReady?.(id)
       }
     }
@@ -205,6 +245,7 @@ export class ModuleManager {
   }
 
   private detachBridge(id: string): void {
+    this.eventSubscriptions.delete(id)
     this.dynamicActions.delete(id)
     this.dynamicMcpTools.delete(id)
     const bridge = this.bridges.get(id)
@@ -215,7 +256,7 @@ export class ModuleManager {
     const consoleBridge = this.consoleBridges.get(id)
     if (consoleBridge) {
       this.consoleBridges.delete(id)
-      consoleBridge.stop()
+      consoleBridge.close()
     }
   }
 
@@ -238,7 +279,7 @@ export class ModuleManager {
     return null
   }
 
-  activeConsoleBackend(): ConsoleBackendBridge | null {
+  activeConsoleBackend(): ConsoleBackend | null {
     for (const [id, rec] of this.modules.entries()) {
       if (this.enabledSet.has(id) && rec.manifest.capabilities?.includes('console-backend')) {
         return this.consoleBridges.get(id) ?? null
@@ -265,7 +306,7 @@ export class ModuleManager {
     if (prevConsole && provider) {
       const stopTimer = setTimeout(() => { provider.stop() }, 500)
       stopTimer.unref()
-      void prevConsole.stopAllAliases().catch(() => {}).finally(() => {
+      void prevConsole.stopAll().catch(() => {}).finally(() => {
         clearTimeout(stopTimer)
         provider.stop()
       })
@@ -340,64 +381,6 @@ export class ModuleManager {
     const rows = this.db.prepare('SELECT id, enabled FROM modules').all() as Array<{ id: string, enabled: number }>
     for (const r of rows) {
       if (r.enabled === 1) this.enabledSet.add(r.id)
-    }
-  }
-
-  /** Migrate renamed module IDs (power-* -> control-*) in SQLite and installed/ links. */
-  private migrateRenamedModules(): void {
-    const discoveredById = new Map<string, string>()
-    if (this.modulesRoot && existsSync(this.modulesRoot)) {
-      for (const dir of this.discoverDirs(this.modulesRoot)) {
-        try {
-          const m = validateManifest(JSON.parse(readFileSync(join(dir, 'manifest.json'), 'utf8')), dir)
-          discoveredById.set(m.id, resolve(dir))
-        } catch {}
-      }
-    }
-
-    for (const [oldId, newId] of Object.entries(LEGACY_MODULE_ID_MAP)) {
-      const oldRow = this.db.prepare('SELECT * FROM modules WHERE id=?').get(oldId) as DbModuleRow | undefined
-      const newRow = this.db.prepare('SELECT * FROM modules WHERE id=?').get(newId) as DbModuleRow | undefined
-      const newDir = discoveredById.get(newId) ?? null
-      const hasOldOnDisk = this.installedDir ? (() => { try { lstatSync(join(this.installedDir!, oldId)); return true } catch { return false } })() : false
-
-      // Only migrate if the new module exists in modulesRoot or old link is broken / new row already exists.
-      const oldLinkBroken = this.installedDir && hasOldOnDisk && !existsSync(join(this.installedDir, oldId))
-      if (!newDir && !newRow && !oldLinkBroken) continue
-
-      if (oldRow && !newRow) {
-        this.db.prepare(`
-          INSERT INTO modules(id, enabled, config, source_id, install_kind, install_path, installed_version, sha256)
-          VALUES(?, ?, ?, ?, ?, ?, ?, ?)
-        `).run(
-          newId,
-          oldRow.enabled,
-          oldRow.config,
-          oldRow.source_id ?? null,
-          oldRow.install_kind ?? 'local-link',
-          newDir ?? oldRow.install_path ?? null,
-          oldRow.installed_version ?? null,
-          oldRow.sha256 ?? null,
-        )
-        this.db.prepare('DELETE FROM modules WHERE id=?').run(oldId)
-        this.enabledSet.delete(oldId)
-        if (oldRow.enabled === 1) this.enabledSet.add(newId)
-      } else if (oldRow && newRow) {
-        if ((newRow.config === '{}' || !newRow.config) && oldRow.config && oldRow.config !== '{}') {
-          this.db.prepare('UPDATE modules SET config=? WHERE id=?').run(oldRow.config, newId)
-        }
-        this.db.prepare('DELETE FROM modules WHERE id=?').run(oldId)
-        this.enabledSet.delete(oldId)
-      }
-
-      if (this.installedDir && hasOldOnDisk) {
-        const oldDest = join(this.installedDir, oldId)
-        const newDest = join(this.installedDir, newId)
-        rmSync(oldDest, { recursive: true, force: true })
-        if (newDir && !existsSync(newDest)) {
-          try { symlinkSync(newDir, newDest, 'dir') } catch {}
-        }
-      }
     }
   }
 
@@ -721,6 +704,7 @@ export class ModuleManager {
       this.disableConflictingModules(item.manifest, id)
       this.enabledSet.add(id)
       this.db.prepare('UPDATE modules SET enabled=1 WHERE id=?').run(id)
+      this.eventSubscriptions.delete(id)
       item.provider?.stop()
       item.provider = this.createProvider(item.manifest, item.dir)
       this.registry.removeProvider(id)
@@ -729,7 +713,10 @@ export class ModuleManager {
     } else {
       this.enabledSet.delete(id)
       this.db.prepare('UPDATE modules SET enabled=0 WHERE id=?').run(id)
-      this.stopConsoleBackendAndProvider(id, item.provider)
+      const provider = item.provider
+      item.provider = null
+      this.registry.removeProvider(id)
+      this.stopConsoleBackendAndProvider(id, provider)
     }
     return target
   }
@@ -931,6 +918,7 @@ export class ModuleManager {
     }
     this.modules.delete(id)
     this.enabledSet.delete(id)
+    this.state.deleteModule(id)
     const dest = join(this.installedDir!, id)
     if (existsSync(dest) || (() => { try { lstatSync(dest); return true } catch { return false } })()) {
       // rmSync on a symlink removes only the symlink, preserving the developer's source directory.

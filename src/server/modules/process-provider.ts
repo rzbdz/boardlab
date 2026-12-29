@@ -17,17 +17,21 @@ export class ProcessProvider implements Provider {
   private pending = new Map<string | number, { resolve: (res: unknown) => void, reject: (err: Error) => void, timer: NodeJS.Timeout }>()
   private stopped = false
   private readonly onNotification?: (method: string, params: Record<string, unknown>) => void
+  private readonly onRequest?: (method: string, params: Record<string, unknown>) => Promise<unknown> | unknown
+  private readonly onExit?: () => void
 
   constructor(
     readonly manifest: ModuleManifest,
     private readonly dir: string,
     private readonly env: Record<string, string> = {},
-    options: { onNotification?: (method: string, params: Record<string, unknown>) => void } = {},
+    options: { onNotification?: (method: string, params: Record<string, unknown>) => void, onRequest?: (method: string, params: Record<string, unknown>) => Promise<unknown> | unknown, onExit?: () => void } = {},
   ) {
     this.id = manifest.id
     this.title = manifest.name
     this.contracts = [...manifest.contracts]
     this.onNotification = options.onNotification
+    this.onRequest = options.onRequest
+    this.onExit = options.onExit
   }
 
   get running(): boolean {
@@ -51,6 +55,9 @@ export class ProcessProvider implements Provider {
       stdio: ['pipe', 'pipe', 'pipe'],
     })
 
+    // Each write reports its own failure, so consume stream errors here.
+    child.stdin?.on('error', () => {})
+
     this.process = child
 
     const readline = createInterface({ input: child.stdout! })
@@ -60,7 +67,9 @@ export class ProcessProvider implements Provider {
       if (!trimmed) return
       try {
         const msg = JSON.parse(trimmed) as JsonRpcResponse & { method?: string, params?: Record<string, unknown> }
-        if (msg.jsonrpc === '2.0' && msg.id !== undefined) {
+        if (msg.jsonrpc === '2.0' && msg.id !== undefined && typeof msg.method === 'string') {
+          void this.handleRequest(child, msg.id, msg.method, msg.params ?? {})
+        } else if (msg.jsonrpc === '2.0' && msg.id !== undefined) {
           const handler = this.pending.get(msg.id)
           if (handler) {
             clearTimeout(handler.timer)
@@ -92,6 +101,7 @@ export class ProcessProvider implements Provider {
         req.reject(err)
       }
       this.pending.clear()
+      this.onExit?.()
     })
 
     child.on('error', (err) => {
@@ -102,6 +112,16 @@ export class ProcessProvider implements Provider {
       }
       this.pending.clear()
     })
+  }
+
+  private async handleRequest(child: ChildProcess, id: string | number, method: string, params: Record<string, unknown>): Promise<void> {
+    try {
+      if (!this.onRequest) throw new Error(`module request is not supported: ${method}`)
+      const result = await this.onRequest(method, params)
+      child.stdin?.write(JSON.stringify({ jsonrpc: '2.0', id, result }) + '\n')
+    } catch (error) {
+      child.stdin?.write(JSON.stringify({ jsonrpc: '2.0', id, error: { code: -32000, message: error instanceof Error ? error.message : String(error) } }) + '\n')
+    }
   }
 
   stop(): void {
@@ -165,13 +185,7 @@ export class ProcessProvider implements Provider {
       }
 
       this.pending.set(id, { resolve, reject, timer })
-      try {
-        this.process!.stdin!.write(JSON.stringify(request) + '\n')
-      } catch (err) {
-        clearTimeout(timer)
-        this.pending.delete(id)
-        reject(err)
-      }
+      this.writeRequest(id, request)
     })
   }
 
@@ -193,13 +207,7 @@ export class ProcessProvider implements Provider {
         reject(new KernelError('failed', `模块动作 ${action} 超时`))
       }, 30_000)
       this.pending.set(id, { resolve, reject, timer })
-      try {
-        this.process!.stdin!.write(JSON.stringify(request) + '\n')
-      } catch (err) {
-        clearTimeout(timer)
-        this.pending.delete(id)
-        reject(err)
-      }
+      this.writeRequest(id, request)
     })
   }
 
@@ -229,13 +237,7 @@ export class ProcessProvider implements Provider {
         reject(new KernelError('failed', `模块 MCP 工具 ${name} 调用超时`))
       }, 30_000)
       this.pending.set(id, { resolve, reject, timer })
-      try {
-        this.process!.stdin!.write(JSON.stringify(request) + '\n')
-      } catch (err) {
-        clearTimeout(timer)
-        this.pending.delete(id)
-        reject(err)
-      }
+      this.writeRequest(id, request)
     })
   }
 
@@ -243,10 +245,42 @@ export class ProcessProvider implements Provider {
     this.sendNotification(method, params)
   }
 
+  notifyBestEffort(method: string, params: Record<string, unknown>, maxBytes = 64 * 1024): boolean {
+    if (!this.running) return false
+    const message = JSON.stringify({ jsonrpc: '2.0', method, params }) + '\n'
+    const bytes = Buffer.byteLength(message)
+    const stream = this.process?.stdin
+    if (!stream || stream.destroyed || bytes > maxBytes || stream.writableLength + bytes > maxBytes * 4) return false
+    try { return stream.write(message) } catch { return false }
+  }
+
   private sendNotification(method: string, params: Record<string, unknown>): void {
     if (!this.running) return
+    this.write({ jsonrpc: '2.0', method, params })
+  }
+
+  private writeRequest(id: number, request: JsonRpcRequest): void {
+    this.write(request, err => {
+      const pending = this.pending.get(id)
+      if (!pending) return
+      clearTimeout(pending.timer)
+      this.pending.delete(id)
+      pending.reject(new KernelError('failed', `向模块 ${this.id} 发送请求失败：${err.message}`))
+    })
+  }
+
+  private write(message: JsonRpcRequest | { jsonrpc: '2.0', method: string, params?: Record<string, unknown> }, onFailure?: (error: Error) => void): void {
+    const stdin = this.process?.stdin
+    if (!stdin) {
+      onFailure?.(new Error('模块进程未运行'))
+      return
+    }
     try {
-      this.process!.stdin!.write(JSON.stringify({ jsonrpc: '2.0', method, params }) + '\n')
-    } catch {}
+      stdin.write(JSON.stringify(message) + '\n', error => {
+        if (error) onFailure?.(error)
+      })
+    } catch (error) {
+      onFailure?.(error instanceof Error ? error : new Error(String(error)))
+    }
   }
 }

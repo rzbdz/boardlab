@@ -1,6 +1,6 @@
 /** Shared history types, action labels, plain-word detail formatters and date helpers. */
 import type { Action, Lease, Scan } from '../../../shared/types.ts'
-import { displayHolder, isAgentHolder, shortHolder, shortenLinks, type KvItem } from '../../components/index.ts'
+import { displayHolder, shortenLinks, type KvItem } from '../../components/index.ts'
 
 export interface HistoryStep {
   key: string
@@ -57,8 +57,6 @@ export const ACTION_LABELS: Record<string, string> = {
   'scan-cancel': '取消扫描',
   'proposal-apply': '登记建议',
   'proposal-reject': '忽略建议',
-  'ha-config': '配置 Home Assistant',
-  'ha-test': '验证 Home Assistant',
   'slots-confirm': '确认槽位',
   'slots-sync': '同步槽位',
   'slot-save': '保存自定义槽位',
@@ -66,11 +64,6 @@ export const ACTION_LABELS: Record<string, string> = {
   add: '登记板子',
   remove: '移除板子',
   edit: '编辑板子',
-  'lab-config': '配置实验室',
-  'lab-test': '验证实验室',
-  'lab-sync': '同步实验室板子',
-  'lab-add': '添加实验室板子',
-  'lab-remove': '移除实验室板子',
   'module-config': '配置模块',
   'module-toggle': '切换模块',
   'module-enable': '启用模块',
@@ -123,13 +116,6 @@ export function spacedName(label: string): string {
   return /^[A-Za-z0-9]/.test(label) ? ` ${label} ` : label
 }
 
-export function normalizeActorKey(actor: string): string {
-  if (actor.startsWith('claude:')) return 'claude'
-  if (actor.startsWith('mcp:')) return 'mcp'
-  if (actor.startsWith('agent:')) return 'agent'
-  return actor
-}
-
 export function actorMeta(actor: string, you: string): {
   actorKey: string
   actorLabel: string
@@ -141,10 +127,10 @@ export function actorMeta(actor: string, you: string): {
   }
   const info = displayHolder(actor, you)
   return {
-    actorKey: normalizeActorKey(actor),
+    actorKey: info.key,
     actorLabel: info.label,
     avatarKind: info.isAgent ? 'agent' : 'human',
-    avatarName: info.isAgent ? 'C' : shortHolder(actor),
+    avatarName: info.name,
   }
 }
 
@@ -190,10 +176,6 @@ export function formatActionDetail(action: Action): string {
 
   if (action.kind === 'slots-confirm' && /^\d+(?:,\s*\d+)*$/.test(raw)) {
     return `槽位 ${raw.split(',').map(s => s.trim()).join('、')}`
-  }
-
-  if (action.kind === 'ha-config') {
-    return '已更新连接设置'
   }
 
   const cleaned = shortenLinks(raw).replace(RAW_URL_RE, '').replace(/\(\s*\)/g, '').replace(/\s+/g, ' ').trim()

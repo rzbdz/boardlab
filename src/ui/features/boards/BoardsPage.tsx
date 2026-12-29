@@ -1,4 +1,4 @@
-/** Boards page: segmented tabs (local / remote labs / empty slots), grouped list, board sheet and dialogs. */
+/** Boards page: segmented tabs (local / remote / empty slots), grouped list, board sheet and dialogs. */
 import { useMemo, useState } from 'react'
 import type { Board } from '../../../shared/types.ts'
 import { api } from '../../api.ts'
@@ -8,20 +8,20 @@ import {
   EmptyState,
   GroupedList,
   IconMore,
+  inChinese,
   Menu,
   Panel,
   Row,
   Segmented,
   SlotGlyph,
   StatusDot,
-  displayHolder,
   type SegmentedOption,
 } from '../../components/index.ts'
 import { findActiveConsoleModules } from '../modules/moduleHelpers.tsx'
 import { buildBoardMenu } from './boardMenu.ts'
 import { BoardPromptDialog, type BoardPrompt } from './BoardPromptDialog.tsx'
 import { BoardSheet, type BoardSheetTab } from './BoardSheet.tsx'
-import { getBoardRowMeta } from './boardState.ts'
+import { getBoardRowMeta, holderOn } from './boardState.ts'
 
 export function BoardsPage() {
   const { state, modules, you, busy, subRoute, run, confirm, navigate } = useShell()
@@ -32,7 +32,7 @@ export function BoardsPage() {
   const [prompt, setPrompt] = useState<BoardPrompt | null>(null)
 
   const localBoards = useMemo(
-    () => state.boards.filter(b => !b.lab && !b.remote).sort((a, b) => (a.slot ?? Infinity) - (b.slot ?? Infinity)),
+    () => state.boards.filter(b => !b.remote).sort((a, b) => (a.slot ?? Infinity) - (b.slot ?? Infinity)),
     [state.boards],
   )
   const remoteBoards = useMemo(
@@ -45,10 +45,6 @@ export function BoardsPage() {
       ),
     [state.boards],
   )
-  const labs = useMemo(
-    () => state.labs.filter(lab => lab.enabled || state.boards.some(b => b.lab?.id === lab.id)),
-    [state.labs, state.boards],
-  )
   const emptySlots = useMemo(
     () => state.slots.filter(slot => !localBoards.some(b => b.slot === slot.slot)).sort((a, b) => a.slot - b.slot),
     [state.slots, localBoards],
@@ -57,11 +53,6 @@ export function BoardsPage() {
   const tabOptions: Array<SegmentedOption<string>> = [
     { key: 'local', label: '本地槽位', count: localBoards.length },
     ...(remoteBoards.length > 0 ? [{ key: 'remote', label: '远端插槽', count: remoteBoards.length }] : []),
-    ...labs.map(lab => ({
-      key: `lab:${lab.id}`,
-      label: `实验室 ${lab.id}`,
-      count: state.boards.filter(b => b.lab?.id === lab.id).length,
-    })),
     ...(emptySlots.length > 0 ? [{ key: 'empty', label: '空槽位', count: emptySlots.length }] : []),
   ]
 
@@ -73,11 +64,7 @@ export function BoardsPage() {
     navigate('boards', next === 'local' ? '' : next)
   }
 
-  const shownBoards = activeView === 'remote'
-    ? remoteBoards
-    : activeView.startsWith('lab:')
-      ? state.boards.filter(b => b.lab?.id === activeView.slice(4))
-      : localBoards
+  const shownBoards = activeView === 'remote' ? remoteBoards : localBoards
 
   const freeCount = state.boards.filter(b => !b.lease).length
   const mineCount = state.boards.filter(b => b.lease?.holder === you).length
@@ -143,7 +130,7 @@ export function BoardsPage() {
               {shownBoards.map(board => {
                 const meta = getBoardRowMeta(board, state.slots, you)
                 const nextWaiter = board.waiters[0]
-                const nextLabel = nextWaiter ? displayHolder(nextWaiter.holder, you).label : null
+                const nextLabel = nextWaiter ? holderOn(board, nextWaiter.holder, you).label : null
                 return (
                   <Row
                     key={board.name}
@@ -175,9 +162,9 @@ export function BoardsPage() {
                         ) : (
                           <Button
                             disabled={busy || !meta.canControl}
-                            onClick={() => void run(nextLabel ? `已放锁，已交给 ${nextLabel}` : '已放锁', () => api.unlock(board.name))}
+                            onClick={() => void run(nextLabel ? `已放锁，已交给${inChinese(nextLabel)}`.trimEnd() : '已放锁', () => api.unlock(board.name))}
                           >
-                            {nextLabel ? `放锁给 ${nextLabel}` : '放锁'}
+                            {nextLabel ? `放锁给${inChinese(nextLabel)}`.trimEnd() : '放锁'}
                           </Button>
                         )
                       ) : board.lease ? (
@@ -218,7 +205,7 @@ export function BoardsPage() {
         ) : (
           <Panel>
             <EmptyState
-              description={activeView === 'local' ? '还没有发现本地板子。' : '这个实验室里还没有板子。'}
+              description={activeView === 'local' ? '还没有发现本地板子。' : '还没有远端板子。'}
               action={
                 <Button variant="primary" onClick={() => navigate(activeView === 'local' ? 'scan' : 'modules')}>
                   {activeView === 'local' ? '去扫描' : '去模块'}
@@ -236,9 +223,11 @@ export function BoardsPage() {
                 <div className="board-main">
                   <div className="board-name">槽位 {slot.slot} 空着</div>
                   <div className="board-meta">
-                    {slot.kind === 'script'
-                      ? `${slot.label ?? '自定义'}${slot.canFastboot ? '' : '，只能复位'}；接上板子后扫描即可登记`
-                      : '接上板子后扫描即可登记'}
+                    {slot.label
+                      ? `${slot.label}${slot.canFastboot ? '' : '，只能复位'}；接上板子后扫描即可登记`
+                      : slot.canFastboot
+                        ? '接上板子后扫描即可登记'
+                        : '只能复位；接上板子后扫描即可登记'}
                   </div>
                 </div>
                 <div className="board-actions">

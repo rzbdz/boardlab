@@ -4,6 +4,7 @@ import { chmodSync, createWriteStream, existsSync, mkdtempSync, readFileSync, re
 import { tmpdir, userInfo } from 'node:os'
 import { basename, extname, join, resolve, sep } from 'node:path'
 import { pipeline } from 'node:stream/promises'
+import { HolderError, isHolder, normalizeHolder } from '../shared/holder.ts'
 import type { BoardEvent } from '../shared/types.ts'
 import { BoardMcpServer } from './mcp/http-transport.ts'
 import type { BoardMcpServerOptions } from './mcp/types.ts'
@@ -28,6 +29,7 @@ export interface ServeOptions {
   hosts?: string[]
   socketPath: string
   uiDir: string | null
+  frontend?: string
   mcpToken?: string
   mcpOptions?: BoardMcpServerOptions
   /** Optional extra API handler (used only by offline preview server for /api/preview/debug/*). */
@@ -99,16 +101,13 @@ export function createApi(service: BoardService): (request: IncomingMessage, res
     'POST /api/scan': ({ body, caller }) => service.startScan(caller.holder, { slots: body.slots, boards: body.boards, confirmed: body.confirmed === true }),
     'POST /api/scan/cancel': ({ body, caller }) => { service.cancelScan(caller.holder, required(body.id, 'id')); return { ok: true } },
     'POST /api/proposals': async ({ body, caller }) => { await service.resolveProposals(caller.holder, body.ids ?? [], body.decision === 'apply' ? 'apply' : 'reject', body.names && typeof body.names === 'object' ? body.names : {}); return { ok: true } },
-    'POST /api/slots/script': ({ body, caller }) => service.saveScriptSlot(caller.holder, { slot: Number(body.slot), label: typeof body.label === 'string' ? body.label : null, resetScript: String(body.resetScript ?? ''), fastbootScript: typeof body.fastbootScript === 'string' ? body.fastbootScript : null }),
-    'POST /api/slots/script/remove': ({ body, caller }) => { service.removeScriptSlot(caller.holder, Number(body.slot)); return { ok: true } },
-    'POST /api/ha': ({ body, caller }) => service.configureHa(caller.holder, { url: required(body.url, 'url'), token: body.token }),
-    'POST /api/ha/test': ({ caller }) => service.testHa(caller.holder),
-    'POST /api/labs': ({ body, caller }) => service.configureLab(caller.holder, required(body.id, 'id'), {
-      enabled: body.enabled === true, url: optional(body.url), username: optional(body.username), password: optional(body.password), jump: optional(body.jump), devices: optional(body.devices), manual: body.manual === true,
+    'POST /api/slots': ({ body, caller }) => service.saveSlot(caller.holder, {
+      slot: Number(body.slot),
+      module: required(body.module, 'module'),
+      label: typeof body.label === 'string' ? body.label : null,
+      config: body.config && typeof body.config === 'object' ? body.config : {},
     }),
-    'POST /api/labs/test': ({ body, caller }) => service.testLab(caller.holder, required(body.id, 'id')),
-    'POST /api/labs/boards': ({ body, caller }) => service.addLabBoard(caller.holder, required(body.id, 'id'), required(body.board, 'board')),
-    'POST /api/labs/boards/remove': ({ body, caller }) => service.removeLabBoard(caller.holder, required(body.id, 'id'), required(body.device, 'device')),
+    'POST /api/slots/remove': ({ body, caller }) => { service.removeSlot(caller.holder, Number(body.slot)); return { ok: true } },
     'POST /api/boards/add': ({ body, caller }) => { service.addBoard(caller.holder, body); return { ok: true } },
     'POST /api/boards/remove': ({ body, caller }) => { service.removeBoard(caller.holder, required(body.name, 'name')); return { ok: true } },
     'POST /api/board': ({ body, caller }) => { service.updateBoard(caller.holder, required(body.name, 'name'), { notes: body.notes, slot: body.slot }); return { ok: true } },
@@ -212,10 +211,6 @@ function required(value: unknown, name: string): string {
   return value
 }
 
-function optional(value: unknown): string | null {
-  return typeof value === 'string' ? value : null
-}
-
 function send(response: ServerResponse, status: number, body: unknown): void {
   if (response.headersSent) { response.end(); return }
   response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' })
@@ -275,6 +270,15 @@ function serveStatic(uiDir: string, pathname: string, response: ServerResponse) 
   }
   response.writeHead(200, { 'Content-Type': MIME[extname(target)] ?? 'application/octet-stream', 'Cache-Control': 'no-store' })
   response.end(readFileSync(target))
+}
+
+function frontendEntryExists(dir: string, entry: string): boolean {
+  try {
+    const moduleRoot = realpathSync(dir)
+    const uiRoot = realpathSync(join(moduleRoot, 'ui'))
+    const file = realpathSync(join(uiRoot, entry))
+    return uiRoot.startsWith(moduleRoot + sep) && file.startsWith(uiRoot + sep) && statSync(file).isFile()
+  } catch { return false }
 }
 
 function serveModuleUi(service: BoardService, modId: string, relPath: string, response: ServerResponse) {
@@ -340,10 +344,42 @@ export async function serve(service: BoardService, options: ServeOptions): Promi
     ...options.mcpOptions,
     mcpToken: options.mcpToken ?? options.mcpOptions?.mcpToken,
   })
-  const human = `user:${userInfo().username}`
+  const osUser = userInfo().username
+  const human = `user:${osUser}`
   const hosts = [...new Set(['127.0.0.1', ...(options.hosts ?? [])])]
   const allowed = new Set([...hosts, 'localhost'].map(host => `${host}:${options.port}`))
   const isLoopbackHost = (host: string) => host === '127.0.0.1' || host === '::1' || host === 'localhost'
+
+  const bundled = (() => {
+    if (!options.uiDir) return null
+    try {
+      const descriptor = JSON.parse(readFileSync(join(options.uiDir, '..', 'manifest.json'), 'utf8'))
+      const entry = descriptor.ui?.frontend
+      if (typeof descriptor.id === 'string' && descriptor.id && typeof descriptor.name === 'string'
+        && entry?.version === 1 && entry.entry === 'index.html') return { id: descriptor.id as string, name: descriptor.name as string, builtin: true }
+    } catch {
+      // Older builds may only include the web assets.
+    }
+    return null
+  })()
+
+  const workbench = (id: string): string | null => {
+    if (id === bundled?.id) return null
+    const mod = service.modulesManager.get(id)
+    const frontend = mod?.manifest.ui?.frontend
+    const root = mod?.enabled && service.modulesManager.getModuleDir(id)
+    return root && frontend?.version === 1 && frontendEntryExists(root, frontend.entry)
+      ? `./api/modules/${encodeURIComponent(id)}/ui/${frontend.entry}`
+      : null
+  }
+
+  const frontendList = () => [
+    ...(options.uiDir && existsSync(join(options.uiDir, 'index.html'))
+      ? [bundled ?? { id: '', name: 'SimpleUI', builtin: true }] : []),
+    ...service.modulesManager.list().filter(mod => workbench(mod.manifest.id)).map(mod => ({
+      id: mod.manifest.id, name: mod.manifest.name, builtin: false,
+    })),
+  ]
 
   const handleFor = (listener: 'loopback' | 'network') => (request: IncomingMessage, response: ServerResponse) => {
     // Refuse rebinding hosts and cross-site writes.
@@ -352,10 +388,17 @@ export async function serve(service: BoardService, options: ServeOptions): Promi
     if (request.method !== 'GET' && origin && !allowed.has(origin.replace(/^https?:\/\//, ''))) return send(response, 403, { error: '拒绝跨站请求' })
     const pathname = new URL(request.url ?? '/', 'http://boardd').pathname
     // People on the page name themselves so several of them can queue for one board; the default is the local user.
-    const name = String(request.headers[USER_HEADER] ?? '')
-    const holder = /^[A-Za-z0-9_.@-]{1,40}$/.test(name) ? `user:${name}` : human
+    const given = String(request.headers[USER_HEADER] ?? '')
+    const name = /^[A-Za-z0-9_.@-]{1,40}$/.test(given) && isHolder(`user:${given}`) ? given : null
+    const holder = name ? `user:${name}` : human
     if (pathname === '/mcp') {
-      return void mcp.handleHttp(request, response, { holder, local: false, listener }).catch(err => send(response, 500, { error: (err as Error).message }))
+      // An agent's owner is the person it names; only loopback may assume the user running boardd.
+      const owner = name ?? (listener === 'loopback' ? osUser : undefined)
+      return void mcp.handleHttp(request, response, { holder, owner, local: false, listener }).catch(err => send(response, 500, { error: (err as Error).message }))
+    }
+    if (request.method === 'GET' && pathname === '/api/frontends') {
+      response.setHeader('Cache-Control', 'no-store')
+      return send(response, 200, { frontends: frontendList() })
     }
     if (pathname.startsWith('/api/')) {
       if (options.extraHandler) {
@@ -366,14 +409,31 @@ export async function serve(service: BoardService, options: ServeOptions): Promi
       }
       return void api(request, response, { holder, local: false })
     }
+    if (request.method === 'GET' && pathname === '/') {
+      const { searchParams } = new URL(request.url ?? '/', 'http://boardd')
+      const selection = searchParams.get('frontend') ?? options.frontend
+      const selected = selection ? workbench(selection) : null
+      if (selected) {
+        response.writeHead(302, { Location: selected, 'Cache-Control': 'no-store' })
+        response.end()
+        return
+      }
+    }
     if (!options.uiDir) return send(response, 404, { error: '网页没有构建' })
     serveStatic(options.uiDir, pathname, response)
   }
   const unix = createServer((request, response) => {
-    const holder = String(request.headers[HOLDER_HEADER] ?? human)
+    const given = request.headers[HOLDER_HEADER]
+    let holder = human
+    try {
+      if (typeof given === 'string') holder = normalizeHolder(given, osUser)
+    } catch (error) {
+      if (error instanceof HolderError) return send(response, 400, { error: error.message, code: 'invalid' })
+      throw error
+    }
     const pathname = new URL(request.url ?? '/', 'http://boardd').pathname
     if (pathname === '/mcp') {
-      return void mcp.handleHttp(request, response, { holder, local: true, listener: 'unix' }).catch(err => send(response, 500, { error: (err as Error).message }))
+      return void mcp.handleHttp(request, response, { holder, owner: osUser, local: true, listener: 'unix' }).catch(err => send(response, 500, { error: (err as Error).message }))
     }
     void api(request, response, { holder, local: true })
   })

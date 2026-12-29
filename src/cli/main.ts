@@ -1,11 +1,12 @@
 /** boards CLI. Talks to boardd over its Unix socket; `boards serve` runs boardd itself. */
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { request } from 'node:http'
 import { dirname, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline/promises'
 import { fileURLToPath } from 'node:url'
 import { BoardsApiError, BoardsClient, DEFAULT_PORT, defaultStateDir, socketPathFor } from '../shared/client.ts'
-import type { Board, Scan, State } from '../shared/types.ts'
+import type { Scan, State } from '../shared/types.ts'
+import { actorText, cliHolder, leaseText, TokenStore } from './holder.ts'
 
 const USAGE = `用法：boards <命令> [参数] [--json] [--as <持有人>]
 
@@ -27,9 +28,8 @@ const USAGE = `用法：boards <命令> [参数] [--json] [--as <持有人>]
   flash <board>[.<die>] <分区> <文件> [--reboot]   使用 fastboot 刷写分区（本地/远端通用）
   scan [--boards a,b] [--slots 0,1] [--yes]
   proposals [apply|reject] [<id>...|--all] [--name <板名>]   只能复位的槽位上的新板子要用 --name 起名
-  ha set <url> [--token-stdin] | ha test   验证通过后自动从 HA 同步槽位
-  slot set <n> --reset-script <文件|-> [--fastboot-script <文件>] [--label <名称>]
-                                       自定义槽位；没有 fastboot 脚本就只能复位
+  slot set <n> --module <模块ID> [--label <名称>] [--config k=v ...] [--config-file k=<文件|-> ...]
+               [--reset-script <文件|->] [--fastboot-script <文件>]
   slot remove <n>
   firmware                             列出已启用模块提供的固件
   module list | sources | market [--refresh]
@@ -40,27 +40,34 @@ const USAGE = `用法：boards <命令> [参数] [--json] [--as <持有人>]
   mcp [--as <持有人>] [--state-dir <dir>]   启动 MCP stdio 服务（供 Agent 接入）
   mcp config [--port ${DEFAULT_PORT}]            打印 MCP 客户端接入配置（stdio 与 HTTP）
   remove <board> | export
-  serve [--port ${DEFAULT_PORT}] [--host <额外监听地址,…>] [--state-dir <dir>]
+  serve [--port ${DEFAULT_PORT}] [--host <额外监听地址,…>] [--state-dir <dir>] [--frontend <模块 ID>]
 
-持有人默认是 user:$USER；agent 用 --as claude:<会话> 或环境变量 BOARDS_HOLDER。`
+持有人默认是 user:$USER；agent 用 --as agent:<客户端>/<会话>（主人默认是 $USER，例如 --as agent:codex/s1）
+或环境变量 BOARDS_HOLDER。旧写法 claude:<会话> 等同于 agent:$USER:claude/<会话>。`
 
-interface Args { positional: string[], flags: Map<string, string | true> }
+interface Args { positional: string[], flags: Map<string, string | true>, multi: Map<string, string[]> }
 
 export function parseArgs(argv: string[]): Args {
   const positional: string[] = []
   const flags = new Map<string, string | true>()
-  const booleans = new Set(['json', 'wait', 'yes', 'raw', 'all', 'confirm', 'token-stdin', 'help', 'reboot'])
+  const multi = new Map<string, string[]>()
+  const booleans = new Set(['json', 'wait', 'yes', 'raw', 'all', 'confirm', 'help', 'reboot'])
+  const pushMulti = (name: string, value: string) => {
+    const list = multi.get(name) ?? []
+    list.push(value)
+    multi.set(name, list)
+  }
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!
     if (!arg.startsWith('--')) { positional.push(arg); continue }
     const [name, inline] = arg.slice(2).split(/=(.*)/s, 2) as [string, string | undefined]
     // `lock --wait` is a switch; `send --wait <pattern>` takes the pattern.
     const isSwitch = booleans.has(name) && !(name === 'wait' && positional[0] === 'send')
-    if (inline !== undefined) flags.set(name, inline)
+    if (inline !== undefined) { flags.set(name, inline); pushMulti(name, inline) }
     else if (isSwitch || i + 1 >= argv.length) flags.set(name, true)
-    else flags.set(name, argv[++i]!)
+    else { const val = argv[++i]!; flags.set(name, val); pushMulti(name, val) }
   }
-  return { positional, flags }
+  return { positional, flags, multi }
 }
 
 export function parseDuration(text: string): number {
@@ -71,43 +78,20 @@ export function parseDuration(text: string): number {
 
 const splitTarget = (target: string) => { const [board, die] = target.split('.', 2) as [string, string | undefined]; return { board, die } }
 
-/** Lease tokens this user's CLI obtained, so later commands of the same holder can prove the lease. */
-class TokenStore {
-  constructor(private readonly file: string) {}
-  private read(): Record<string, string> { try { return JSON.parse(readFileSync(this.file, 'utf8')) } catch { return {} } }
-  private write(data: Record<string, string>) {
-    mkdirSync(dirname(this.file), { recursive: true, mode: 0o700 })
-    writeFileSync(this.file, JSON.stringify(data, null, 2), { mode: 0o600 })
-    chmodSync(this.file, 0o600)
-  }
-  get(holder: string, board: string) { return this.read()[`${holder} ${board}`] ?? null }
-  set(holder: string, board: string, token: string | null) {
-    const data = this.read()
-    if (token) data[`${holder} ${board}`] = token; else delete data[`${holder} ${board}`]
-    this.write(data)
-  }
-}
-
-/** While the lock is held only this token gets input past the board's serial-mux gate. */
+/** While the lock is held only this token gets input past the board's console input gate. */
 function gateHint(gateToken: string | null) {
-  if (gateToken) console.log(`直接用 smtty 输入时带上 --token ${gateToken}（或设 SERIAL_MUX_TOKEN）；不带的只能看输出`)
+  if (gateToken) console.log(`直接连接串口守护进程输入时带上令牌 ${gateToken}；不带令牌只能看输出`)
 }
 
-function leaseText(board: Board) {
-  const queue = board.waiters.length ? `；排队：${board.waiters.map((waiter, index) => `${index + 1}. ${waiter.holder}`).join(' ')}` : ''
-  return board.lease ? `${board.lease.holder} 使用中（${board.lease.purpose}）${queue}` : `空闲${queue}`
-}
-
-function printState(state: State) {
+function printState(state: State, you: string) {
   for (const board of state.boards) {
     const place = board.remote
       ? `[远端 ${board.remote.peerLabel}${board.remote.remoteSlot !== null ? ` 槽位${board.remote.remoteSlot}` : ''}]`
-      : board.lab ? `[实验室 ${board.lab.id} ${board.lab.device}]` : board.slot === null ? '  -' : `[${board.slot}]`
-    console.log(`${place} ${board.name}  ${board.product ?? '型号未知'}  ${leaseText(board)}`)
+      : board.slot === null ? '  -' : `[${board.slot}]`
+    console.log(`${place} ${board.name}  ${board.product ?? '型号未知'}  ${leaseText(board, you)}`)
     for (const chip of board.chips) {
       if (board.remote) { console.log(`      ${chip.die}: 远端串口（${chip.online ? '在线' : '离线'}）  下载口 ${chip.downloadUsbPath ?? '-'}`); continue }
-      if (board.lab) { console.log(`      ${chip.die}: 串口 BMC ${chip.serialPath ?? '-'}（${chip.online ? '在线' : '没有连上'}）  下载口 跳板机 ${chip.downloadUsbPath ?? '-'}`); continue }
-      console.log(`      ${chip.die}: 串口 ${chip.serialPath ?? '-'}${chip.alias ? `（serial-mux ${chip.alias}${chip.online ? '' : '，未绑定设备'}）` : ''}  下载口 ${chip.downloadUsbPath ?? '-'}${chip.usbId ? ` (${chip.usbId})` : ''}`)
+      console.log(`      ${chip.die}: 串口 ${chip.serialPath ?? '-'}${chip.alias ? `（${chip.alias}${chip.online ? '' : '，未绑定设备'}）` : ''}  下载口 ${chip.downloadUsbPath ?? '-'}${chip.usbId ? ` (${chip.usbId})` : ''}`)
     }
   }
   const empty = state.slots.filter(slot => !state.boards.some(board => board.slot === slot.slot))
@@ -167,7 +151,7 @@ function streamConsole(client: BoardsClient, board: string, die?: string): Promi
 }
 
 export async function main(argv: string[]) {
-  const { positional, flags } = parseArgs(argv)
+  const { positional, flags, multi } = parseArgs(argv)
   const [command, ...rest] = positional
   const json = flags.has('json')
   const flag = (name: string) => { const value = flags.get(name); return typeof value === 'string' ? value : undefined }
@@ -178,9 +162,9 @@ export async function main(argv: string[]) {
   if (command === 'serve') {
     const { startBoardd } = await import('../server/main.ts')
     const here = dirname(fileURLToPath(import.meta.url))
-    const uiDir = [join(here, 'ui'), join(here, '../../dist/ui')].find(dir => existsSync(join(dir, 'index.html'))) ?? null
+    const uiDir = [join(here, 'builtin/simple-ui/ui'), join(here, '../../dist/builtin/simple-ui/ui'), join(here, 'ui'), join(here, '../../dist/ui')].find(dir => existsSync(join(dir, 'index.html'))) ?? null
     const hosts = (flag('host') ?? process.env.BOARDS_HOSTS)?.split(',').map(host => host.trim()).filter(Boolean)
-    const boardd = await startBoardd({ stateDir, port: flag('port') ? Number(flag('port')) : undefined, hosts, uiDir })
+    const boardd = await startBoardd({ stateDir, port: flag('port') ? Number(flag('port')) : undefined, hosts, uiDir, frontend: flag('frontend') })
     console.log(`boardd 已启动：${boardd.hosts.map(host => `http://${host}:${boardd.port}/`).join('  ')}  socket ${socketPathFor(stateDir)}${uiDir ? '' : '（网页未构建）'}`)
     const stop = async () => { await boardd.close(); process.exit(0) }
     process.on('SIGINT', stop); process.on('SIGTERM', stop)
@@ -225,7 +209,7 @@ export async function main(argv: string[]) {
     return
   }
 
-  const holder = flag('as') ?? process.env.BOARDS_HOLDER ?? `user:${process.env.USER ?? 'unknown'}`
+  const holder = cliHolder(flag('as'), process.env)
   const client = new BoardsClient(socketPathFor(stateDir), holder)
   const tokens = new TokenStore(join(stateDir, 'cli-tokens.json'))
   const target = rest[0] ? splitTarget(rest[0]) : null
@@ -233,14 +217,14 @@ export async function main(argv: string[]) {
   const token = () => tokens.get(holder, need().board)
 
   switch (command) {
-    case 'list': { const state = await client.state(); return out(state, () => printState(state)) }
+    case 'list': { const state = await client.state(); return out(state, () => printState(state, holder)) }
     case 'show': {
       const detail = await client.board(need().board)
       return out(detail, () => {
-        printState({ boards: [detail.board], slots: [], proposals: [], now: new Date().toISOString() } as unknown as State)
+        printState({ boards: [detail.board], slots: [], proposals: [], now: new Date().toISOString() } as unknown as State, holder)
         if (detail.board.notes) console.log(`\n备注：\n${detail.board.notes}`)
         console.log('\n最近操作：')
-        for (const action of detail.actions.slice(0, 15)) console.log(`  ${action.at}  ${action.actor}  ${action.kind}${action.detail ? ` ${action.detail}` : ''}${action.ok ? '' : `  失败：${action.message}`}`)
+        for (const action of detail.actions.slice(0, 15)) console.log(`  ${action.at}  ${actorText(action.actor, holder)}  ${action.kind}${action.detail ? ` ${action.detail}` : ''}${action.ok ? '' : `  失败：${action.message}`}`)
       })
     }
     case 'lock': {
@@ -362,26 +346,32 @@ export async function main(argv: string[]) {
       await client.resolveProposals(ids, decision, name ? { [ids[0]!]: name } : undefined)
       return out({ ok: true }, () => console.log(`已${decision === 'apply' ? '应用' : '拒绝'} ${ids.length} 条建议`))
     }
-    case 'ha': {
-      const sub = rest[0]
-      if (sub === 'set') {
-        if (!rest[1]) throw new Error('缺少 Home Assistant 地址')
-        const secret = flags.has('token-stdin') ? readFileSync(0, 'utf8').trim() : undefined
-        const result = await client.configureHa(rest[1], secret)
-        return out(result, () => console.log(result.verifyOk ? `已连接：${result.verifyMessage}` : `保存了，但验证失败：${result.verifyMessage}`))
-      }
-      if (sub === 'test') { const result = await client.testHa(); return out(result, () => console.log(result.verifyOk ? `正常：${result.verifyMessage}` : `失败：${result.verifyMessage}`)) }
-      throw new Error('ha 子命令：set、test')
-    }
     case 'slot': {
       const sub = rest[0]
       const slot = Number(rest[1])
-      if ((sub !== 'set' && sub !== 'remove') || !Number.isInteger(slot)) throw new Error('slot 子命令：set <n> --reset-script <文件>、remove <n>')
-      if (sub === 'remove') { await client.removeScriptSlot(slot); return out({ ok: true }, () => console.log(`已删除槽位 ${slot}`)) }
-      const script = (path: string | undefined) => path === undefined ? null : readFileSync(path === '-' ? 0 : path, 'utf8')
-      const resetScript = script(flag('reset-script'))
-      if (!resetScript) throw new Error('请用 --reset-script 给出复位脚本（- 表示从标准输入读）')
-      const saved = await client.saveScriptSlot({ slot, label: flag('label') ?? null, resetScript, fastbootScript: script(flag('fastboot-script')) })
+      if ((sub !== 'set' && sub !== 'remove') || !Number.isInteger(slot)) {
+        throw new Error('slot 子命令：set <n> --module <模块ID> [--config k=v] [--config-file k=<文件>]、remove <n>')
+      }
+      if (sub === 'remove') { await client.removeSlot(slot); return out({ ok: true }, () => console.log(`已删除槽位 ${slot}`)) }
+      const moduleId = flag('module')
+      if (!moduleId) throw new Error('请用 --module 指定控制模块 ID')
+      const config: Record<string, string> = {}
+      const readContent = (path: string) => readFileSync(path === '-' ? 0 : path, 'utf8')
+      for (const item of multi.get('config') ?? []) {
+        const eq = item.indexOf('=')
+        if (eq <= 0) throw new Error(`--config 格式应为 key=value：${item}`)
+        config[item.slice(0, eq)] = item.slice(eq + 1)
+      }
+      for (const item of multi.get('config-file') ?? []) {
+        const eq = item.indexOf('=')
+        if (eq <= 0) throw new Error(`--config-file 格式应为 key=path：${item}`)
+        config[item.slice(0, eq)] = readContent(item.slice(eq + 1))
+      }
+      const resetScriptPath = flag('reset-script')
+      if (resetScriptPath) config.resetScript = readContent(resetScriptPath)
+      const fastbootScriptPath = flag('fastboot-script')
+      if (fastbootScriptPath) config.fastbootScript = readContent(fastbootScriptPath)
+      const saved = await client.saveSlot({ slot, module: moduleId, label: flag('label') ?? null, config })
       return out(saved, () => console.log(`已保存槽位 ${slot}${saved.canFastboot ? '' : '（只能复位）'}`))
     }
     case 'firmware': {

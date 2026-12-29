@@ -1,4 +1,5 @@
 /** Shared pure display formatting helpers. */
+import { describeHolder, holderLabels, type HolderContext } from '../../shared/holder.ts'
 
 const pad = (n: number) => String(n).padStart(2, '0')
 
@@ -69,24 +70,42 @@ export function shortenLinks(text: string): string {
   return text.replace(/\/dev\/serial\/by-path\/\S+/g, link => shortLink(link))
 }
 
-export function isAgentHolder(holder: string): boolean {
-  return holder.startsWith('claude:') || holder.startsWith('mcp:') || holder.startsWith('agent:')
+export interface HolderDisplay {
+  label: string
+  /** The full holder string. */
+  tooltip: string
+  /** The same actor, whatever session it runs in. */
+  key: string
+  isAgent: boolean
+  isYou: boolean
+  /** An agent working for the viewer. */
+  isYours: boolean
+  /** The person's name or the agent's client, for an avatar letter. */
+  name: string
 }
 
-/** Display name for a holder: "你" when it matches the viewer, friendly agent label for claude/mcp/agent, stripped user: otherwise. */
-export function displayHolder(holder: string, you?: string): { label: string, tooltip?: string, isAgent: boolean, isYou: boolean } {
-  if (you && holder === you) return { label: '你', isAgent: false, isYou: true }
-  if (holder.startsWith('claude:')) return { label: 'Claude', tooltip: holder, isAgent: true, isYou: false }
-  if (holder.startsWith('mcp:')) return { label: 'MCP', tooltip: holder, isAgent: true, isYou: false }
-  if (holder.startsWith('agent:')) return { label: 'Agent', tooltip: holder, isAgent: true, isYou: false }
-  if (holder.startsWith('user:')) return { label: holder.slice(5), isAgent: false, isYou: false }
-  return { label: holder, isAgent: false, isYou: false }
+/**
+ * How a holder reads to the viewer `you`: 你, a person's name, 你的 codex, a 的 codex（lab-b）. Pass the other holders
+ * shown next to it (one board's lease and queue) so two runs of one client get their session tag, and `remote` for a
+ * board another host owns.
+ */
+export function displayHolder(holder: string, you?: string, together: string[] = [], context: HolderContext = {}): HolderDisplay {
+  const info = describeHolder(holder, you, context)
+  const label = together.length ? holderLabels([holder, ...together], you, context).get(holder) ?? info.label : info.label
+  return { label, tooltip: info.tooltip, key: info.key, isAgent: info.isAgent, isYou: info.isYou, isYours: info.isYours, name: info.name ?? holder }
 }
 
-/** Raw short name without "你" substitution (useful for the topbar user button). */
+/** The holder's own words without "你" (the top bar's user button). */
 export function shortHolder(holder: string): string {
-  if (holder.startsWith('claude:')) return 'Claude'
-  if (holder.startsWith('mcp:')) return 'MCP'
-  if (holder.startsWith('agent:')) return 'Agent'
-  return holder.startsWith('user:') ? holder.slice(5) : holder
+  return describeHolder(holder).label
+}
+
+/** A label followed by Chinese text: a space only after Latin ("codex 在用", "你在用", "a（lab-b）在用"). */
+export function beforeChinese(label: string): string {
+  return /[A-Za-z0-9]$/.test(label) ? `${label} ` : label
+}
+
+/** A label inside a Chinese sentence: spaces only next to Latin ("由 troy 在用", "由你的 codex 在用"). */
+export function inChinese(label: string): string {
+  return `${/^[A-Za-z0-9]/.test(label) ? ' ' : ''}${beforeChinese(label)}`
 }

@@ -1,11 +1,11 @@
 /**
  * Generic IPC bridge for out-of-process `console-backend` modules (e.g. console-serial-mux or third-party serial daemons).
- * Communicates over a module-owned Unix domain socket with HTTP JSON + SSE streaming, exposing BoardLab's Mux interface.
+ * Communicates over a module-owned Unix domain socket with HTTP JSON + SSE streaming, exposing BoardLab's ConsoleBackend interface.
  */
 import { request as httpRequest, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { BoardEvent } from '../../shared/types.ts'
+import type { ConsoleBackend, ConsoleSession } from '../console.ts'
 import type { SerialAdapter } from '../hardware.ts'
-import type { MuxSession } from '../serial-mux.ts'
 
 export class ConsoleBridgeError extends Error {
   constructor(readonly status: number, message: string, readonly code?: string) {
@@ -13,7 +13,7 @@ export class ConsoleBridgeError extends Error {
   }
 }
 
-export class ConsoleBackendBridge {
+export class ConsoleBackendBridge implements ConsoleBackend {
   private onlineAliases = new Set<string>()
   private stopped = false
   private eventReq: ReturnType<typeof httpRequest> | null = null
@@ -25,12 +25,12 @@ export class ConsoleBackendBridge {
     private readonly onEvent: (event: BoardEvent) => void,
   ) {}
 
-  start(): void {
+  connect(): void {
     this.stopped = false
     this.connectEvents()
   }
 
-  stop(): void {
+  close(): void {
     this.stopped = true
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer)
@@ -137,19 +137,19 @@ export class ConsoleBackendBridge {
     })
   }
 
-  async startAlias(adapter: SerialAdapter, alias: string): Promise<string> {
+  async start(adapter: SerialAdapter, alias: string): Promise<string> {
     const res = await this.requestJson<{ alias?: string }>('POST', '/console/start', { adapter, alias })
     const out = res.alias || alias
     this.onlineAliases.add(out)
     return out
   }
 
-  async stopAlias(alias: string): Promise<void> {
+  async stop(alias: string): Promise<void> {
     await this.requestJson('POST', '/console/stop', { alias })
     this.onlineAliases.delete(alias)
   }
 
-  async stopAllAliases(): Promise<string[]> {
+  async stopAll(): Promise<string[]> {
     const res = await this.requestJson<{ stopped?: string[] }>('POST', '/console/stop-all', {})
     this.onlineAliases.clear()
     return Array.isArray(res.stopped) ? res.stopped.map(String) : []
@@ -159,7 +159,7 @@ export class ConsoleBackendBridge {
     await this.requestJson('POST', '/console/gate', { alias, gate })
   }
 
-  open(alias: string, token?: string | null): Promise<MuxSession> {
+  open(alias: string, token?: string | null): Promise<ConsoleSession> {
     return new Promise((resolve, reject) => {
       const outputs = new Set<(data: Buffer) => void>()
       const closes = new Set<(reason: string) => void>()
@@ -189,7 +189,7 @@ export class ConsoleBackendBridge {
           return
         }
 
-        const session: MuxSession = {
+        const session: ConsoleSession = {
           get hello() { return hello },
           get history() { return history },
           send: (data: string | Uint8Array) => {

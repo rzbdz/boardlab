@@ -6,8 +6,10 @@ import { openDatabase } from '../src/server/db.ts'
 import { Registry } from '../src/kernel/registry.ts'
 import { ProcessProvider } from '../src/server/modules/process-provider.ts'
 import { ModuleManager } from '../src/server/modules/manager.ts'
+import { KernelError } from '../src/kernel/errors.ts'
 import type { ModuleManifest } from '../src/server/modules/types.ts'
 import { HUB_DIR, hubModule } from './helpers/hub.ts'
+import { freePort } from './helpers/ports.ts'
 
 const CUSTOM_SLOTS_HUB_DIR = hubModule('control/custom-slots')
 const CONSOLE_SERIAL_MUX_HUB_DIR = hubModule('console/serial-mux')
@@ -25,6 +27,54 @@ afterEach(() => {
 })
 
 describe('ProcessProvider', () => {
+  const manifestFor = (id: string, entry: string, contracts: string[] = ['lab.power@1']): ModuleManifest => ({
+    id,
+    name: id,
+    category: 'power',
+    version: '0.1.0',
+    entry,
+    contracts,
+  })
+
+  const callFor = (provider: ProcessProvider): Promise<unknown> => provider.call({
+    target: 'board1',
+    contract: 'lab.power@1',
+    method: 'reset',
+    input: {},
+    caller: { holder: 'user:troy' },
+    config: {},
+    lease: null,
+    signal: new AbortController().signal,
+  })
+
+  const expectWriteFailure = async (promise: Promise<unknown>, id: string): Promise<void> => {
+    const error = await promise.then(() => null, reason => reason)
+    expect(error).toBeInstanceOf(KernelError)
+    expect(error).toMatchObject({ code: 'failed' })
+    expect(error?.message).toMatch(new RegExp(`^向模块 ${id} 发送请求失败：`))
+  }
+
+  const closedStdinProvider = (id: string): { provider: ProcessProvider, announced: Promise<void> } => {
+    const modDir = join(tempDir, `${id}-module`)
+    mkdirSync(modDir, { recursive: true })
+    writeFileSync(join(modDir, 'index.mjs'), `
+import { closeSync } from 'node:fs';
+closeSync(0);
+process.stdout.write(JSON.stringify({ jsonrpc: '2.0', method: '$/stdinClosed', params: {} }) + '\\n');
+setInterval(() => {}, 1000);
+`)
+
+    let announcedResolve!: () => void
+    const announced = new Promise<void>(resolve => { announcedResolve = resolve })
+    const provider = new ProcessProvider(
+      manifestFor(id, `${process.execPath} index.mjs`),
+      modDir,
+      {},
+      { onNotification: method => { if (method === '$/stdinClosed') announcedResolve() } },
+    )
+    return { provider, announced }
+  }
+
   it('spawns child process, handles JSON-RPC 2.0 calls, and handles SIGTERM cleanly', async () => {
     const modDir = join(tempDir, 'dummy-module')
     mkdirSync(modDir, { recursive: true })
@@ -122,6 +172,119 @@ rl.on('line', () => {
       provider.stop()
     }
   })
+
+  it('swallows closed-stdin errors while dropping best-effort notifications', async () => {
+    const { provider, announced } = closedStdinProvider('closed-stdin')
+    const uncaught: unknown[] = []
+    const onUncaught = (error: unknown) => { uncaught.push(error) }
+    process.on('uncaughtException', onUncaught)
+    try {
+      provider.start()
+      await announced
+      provider.notify('$/configChanged', { value: 1 })
+      provider.notify('$/configChanged', { value: 2 })
+      provider.notify('$/configChanged', { value: 3 })
+      await expectWriteFailure(provider.customAction('after-close'), 'closed-stdin')
+      expect(uncaught).toEqual([])
+    } finally {
+      process.off('uncaughtException', onUncaught)
+      provider.stop()
+    }
+  }, 15000)
+
+  it('fails every request write promptly after a module closes stdin', async () => {
+    const { provider, announced } = closedStdinProvider('failed-writes')
+    try {
+      provider.start()
+      await announced
+      await expectWriteFailure(callFor(provider), 'failed-writes')
+      await expectWriteFailure(provider.customAction('ping'), 'failed-writes')
+      await expectWriteFailure(provider.callMcpTool('ping', {
+        arguments: {},
+        caller: { holder: 'user:troy' },
+        config: {},
+        lease: null,
+      }), 'failed-writes')
+    } finally {
+      provider.stop()
+    }
+  }, 15000)
+
+  it('keeps an earlier request pending when a later write fails', async () => {
+    const modDir = join(tempDir, 'pending-request-module')
+    mkdirSync(modDir, { recursive: true })
+    const triggerFile = join(modDir, 'answer.trigger')
+    writeFileSync(join(modDir, 'index.mjs'), `
+import { closeSync, existsSync } from 'node:fs';
+import { createInterface } from 'node:readline';
+const trigger = process.env.TRIGGER_FILE;
+createInterface({ input: process.stdin }).on('line', line => {
+  const msg = JSON.parse(line);
+  if (msg.id === undefined) return;
+  process.stdin.destroy();
+  closeSync(0);
+  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', method: '$/stdinClosed', params: {} }) + '\\n');
+  const timer = setInterval(() => {
+    if (!existsSync(trigger)) return;
+    clearInterval(timer);
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { answer: 'A' } }) + '\\n');
+  }, 5);
+});
+`)
+
+    let announcedResolve!: () => void
+    const announced = new Promise<void>(resolve => { announcedResolve = resolve })
+    const provider = new ProcessProvider(
+      manifestFor('pending-request', `${process.execPath} index.mjs`),
+      modDir,
+      { TRIGGER_FILE: triggerFile },
+      { onNotification: method => { if (method === '$/stdinClosed') announcedResolve() } },
+    )
+    try {
+      provider.start()
+      const requestA = callFor(provider)
+      await announced
+      await expectWriteFailure(provider.customAction('after-close'), 'pending-request')
+      writeFileSync(triggerFile, 'answer')
+      await expect(requestA).resolves.toEqual({ answer: 'A' })
+    } finally {
+      provider.stop()
+    }
+  }, 15000)
+
+  it('restarts a gone child on the next call', async () => {
+    const modDir = join(tempDir, 'restart-module')
+    mkdirSync(modDir, { recursive: true })
+    const markerFile = join(modDir, 'started.marker')
+    writeFileSync(join(modDir, 'index.mjs'), `
+import { existsSync, writeFileSync } from 'node:fs';
+import { createInterface } from 'node:readline';
+const marker = process.env.MARKER_FILE;
+const first = !existsSync(marker);
+if (first) writeFileSync(marker, 'started');
+createInterface({ input: process.stdin }).on('line', line => {
+  const msg = JSON.parse(line);
+  if (first) process.exit(1);
+  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { restarted: true } }) + '\\n');
+});
+`)
+
+    const provider = new ProcessProvider(
+      manifestFor('restart-module', `${process.execPath} index.mjs`),
+      modDir,
+      { MARKER_FILE: markerFile },
+    )
+    try {
+      provider.start()
+      const firstPid = provider.pid
+      await expect(callFor(provider)).rejects.toThrow(/模块进程已退出/)
+      const result = await callFor(provider)
+      expect(result).toEqual({ restarted: true })
+      expect(provider.pid).not.toBe(firstPid)
+    } finally {
+      provider.stop()
+    }
+  }, 15000)
 })
 
 describe('ModuleManager', () => {
@@ -143,9 +306,9 @@ rl.on('line', (line) => {
     writeFileSync(join(haDir, 'index.mjs'), script)
 
     const manifest: ModuleManifest = {
-      id: 'power-home-assistant',
+      id: 'control-home-assistant',
       name: 'Home Assistant 电源控制',
-      category: 'power',
+      category: 'control',
       version: '0.1.0',
       entry: 'node index.mjs',
       contracts: ['lab.power@1'],
@@ -164,25 +327,25 @@ rl.on('line', (line) => {
     try {
       const list = manager.list()
       expect(list.length).toBe(1)
-      expect(list[0]?.manifest.id).toBe('power-home-assistant')
+      expect(list[0]?.manifest.id).toBe('control-home-assistant')
       expect(list[0]?.enabled).toBe(true)
       expect(list[0]?.running).toBe(true)
 
       // Test action
-      const actionRes = await manager.runAction('power-home-assistant', 'test')
+      const actionRes = await manager.runAction('control-home-assistant', 'test')
       expect(actionRes).toEqual({ ok: true, message: 'connected' })
 
       // Save and retrieve config
-      manager.saveConfig('power-home-assistant', { url: 'http://ha.local:8123' })
-      expect(manager.getConfig('power-home-assistant')).toEqual({ url: 'http://ha.local:8123' })
+      manager.saveConfig('control-home-assistant', { url: 'http://ha.local:8123' })
+      expect(manager.getConfig('control-home-assistant')).toEqual({ url: 'http://ha.local:8123' })
 
       // Toggle off
-      expect(manager.toggle('power-home-assistant', false)).toBe(false)
+      expect(manager.toggle('control-home-assistant', false)).toBe(false)
       expect(manager.list()[0]?.enabled).toBe(false)
       expect(manager.list()[0]?.running).toBe(false)
 
       // Toggle on
-      expect(manager.toggle('power-home-assistant', true)).toBe(true)
+      expect(manager.toggle('control-home-assistant', true)).toBe(true)
       expect(manager.list()[0]?.enabled).toBe(true)
       expect(manager.list()[0]?.running).toBe(true)
     } finally {
@@ -193,7 +356,7 @@ rl.on('line', (line) => {
 
   it('routes target power invocation through out-of-process provider when explicitly bound', async () => {
     const modulesRoot = join(tempDir, 'modules-route')
-    const haDir = join(modulesRoot, 'power', 'home-assistant')
+    const haDir = join(modulesRoot, 'control', 'home-assistant')
     mkdirSync(haDir, { recursive: true })
 
     const script = `
@@ -209,9 +372,9 @@ rl.on('line', (line) => {
     writeFileSync(join(haDir, 'index.mjs'), script)
 
     const manifest: ModuleManifest = {
-      id: 'power-home-assistant',
+      id: 'control-home-assistant',
       name: 'Home Assistant 电源控制',
-      category: 'power',
+      category: 'control',
       version: '0.1.0',
       entry: 'node index.mjs',
       contracts: ['lab.power@1'],
@@ -224,10 +387,10 @@ rl.on('line', (line) => {
 
     try {
       registry.addTarget({ id: 'board-mod', kind: 'board', names: ['board-mod'], scope: 'local' })
-      registry.bind('board-mod', 'lab.power@1', 'power-home-assistant')
+      registry.bind('board-mod', 'lab.power@1', 'control-home-assistant')
 
       const provider = registry.resolve('board-mod', 'lab.power@1')?.provider
-      expect(provider?.id).toBe('power-home-assistant')
+      expect(provider?.id).toBe('control-home-assistant')
 
       const res = await provider?.call({
         target: 'board-mod',
@@ -246,9 +409,9 @@ rl.on('line', (line) => {
     }
   })
 
-  it('disabling power-home-assistant hides HA slots, boards, and targets while leaving custom slots working', async () => {
+  it('disabling a control module hides its slots, boards, and targets while leaving other control modules working', async () => {
     const modulesRoot = join(tempDir, 'modules-ha-disable')
-    const haDir = join(modulesRoot, 'power', 'home-assistant')
+    const haDir = join(modulesRoot, 'control', 'home-assistant')
     mkdirSync(haDir, { recursive: true })
     writeFileSync(join(haDir, 'index.mjs'), `
 import { createInterface } from 'node:readline';
@@ -263,9 +426,9 @@ rl.on('line', (line) => {
 });
 `)
     writeFileSync(join(haDir, 'manifest.json'), JSON.stringify({
-      id: 'power-home-assistant',
+      id: 'control-home-assistant',
       name: 'Home Assistant 电源控制',
-      category: 'power',
+      category: 'control',
       version: '0.1.0',
       entry: 'node index.mjs',
       contracts: ['lab.power@1'],
@@ -273,52 +436,52 @@ rl.on('line', (line) => {
 
     const { BoardService } = await import('../src/server/service.ts')
     const db = openDatabase(join(tempDir, 'ha-disable.sqlite'))
-    let resetCount = 0
     const svc = new BoardService({
       db,
       modulesDir: modulesRoot,
-      ha: {
-        verify: async () => 'ok',
-        call: async () => { resetCount++ },
-        discover: async () => ({ devices: [], slots: [], unassigned: [] }),
-      },
-      mux: {
-        open: async () => { throw new Error('unused') },
-        gate: async () => {},
-        online: () => false,
-        stopAll: async () => [],
-        start: async (_a, alias) => alias,
-        stop: async () => {},
-      },
+      providers: [{
+        id: 'fake-custom',
+        title: 'Fake Custom',
+        contracts: ['lab.power@1'],
+        call: async () => ({ message: 'script ok' }),
+      }],
       hardware: {
         usb: () => [],
         serialAdapters: () => [],
         fastboot: { run: async () => '' },
-        scripts: { run: async () => ({ code: 0, output: 'script ok', timedOut: false }) },
       },
     })
 
     try {
-      db.prepare(`INSERT INTO settings(key, value) VALUES('ha.url', 'http://ha.test:8123'), ('ha.token', 'tok')`).run()
-      svc.confirmSlots('user:troy', [
-        { slot: 0, resetEntity: 'switch.board_0_reset', fastbootEntity: 'button.board_0_fastboot_mode' },
-        { slot: 1, resetEntity: 'switch.board_1_reset', fastbootEntity: 'button.board_1_fastboot_mode' },
-      ])
-      svc.saveScriptSlot('user:troy', { slot: 4, label: '米家插座-gemini', resetScript: '#!/bin/sh\necho ok' })
+      svc.saveSlot('user:troy', {
+        slot: 0,
+        module: 'control-home-assistant',
+        config: { resetEntity: 'switch.board_0_reset', fastbootEntity: 'button.board_0_fastboot_mode' },
+      })
+      svc.saveSlot('user:troy', {
+        slot: 1,
+        module: 'control-home-assistant',
+        config: { resetEntity: 'switch.board_1_reset', fastbootEntity: 'button.board_1_fastboot_mode' },
+      })
+      svc.saveSlot('user:troy', {
+        slot: 4,
+        module: 'fake-custom',
+        label: '米家插座-gemini',
+        config: { resetScript: '#!/bin/sh\necho ok' },
+      })
       svc.addBoard('user:troy', { name: 'ha-board', slot: 1 })
       svc.addBoard('user:troy', { name: 'script-board', slot: 4 })
 
       await svc.lock('ha-board', 'user:troy', 'test')
       await svc.lock('script-board', 'user:troy', 'test')
 
-      // Enabled: both HA slots (including empty slot 0) and custom slot 4 are visible
+      // Enabled: both control-home-assistant slots (0, 1) and fake-custom slot 4 are visible
       expect(svc.slots().map(s => s.slot)).toEqual([0, 1, 4])
       expect(svc.boards().map(b => b.name)).toEqual(['ha-board', 'script-board'])
       await svc.reset('ha-board', { holder: 'user:troy' })
-      expect(resetCount).toBe(0)
 
-      // Disable HA module: HA slots (0, 1) and HA board completely disappear, only custom slot 4 & script-board remain
-      const disabled = svc.toggleModule('user:troy', 'power-home-assistant', false)
+      // Disable control-home-assistant: its slots (0, 1) and board disappear, only slot 4 & script-board remain
+      const disabled = svc.toggleModule('user:troy', 'control-home-assistant', false)
       expect(disabled.enabled).toBe(false)
       expect(disabled.running).toBe(false)
       expect(svc.slots().map(s => s.slot)).toEqual([4])
@@ -328,19 +491,19 @@ rl.on('line', (line) => {
       expect((await svc.targets()).map(t => t.id)).not.toContain('ha-board')
       expect((await svc.targets()).map(t => t.id)).not.toContain('slot:0')
       await expect(svc.target('ha-board')).rejects.toThrow(/没有/)
-      await expect(svc.reset('ha-board', { holder: 'user:troy' })).rejects.toThrow(/没有这块板/)
+      await expect(svc.reset('ha-board', { holder: 'user:troy' })).rejects.toThrow(/槽位 1 的控制模块 control-home-assistant 没有安装或没有启用/)
       await svc.reset('script-board', { holder: 'user:troy' })
 
-      // Re-enable HA module: HA slots and board reappear and work again
-      const enabled = svc.toggleModule('user:troy', 'power-home-assistant', true)
+      // Re-enable control-home-assistant: its slots and board reappear and work again
+      const enabled = svc.toggleModule('user:troy', 'control-home-assistant', true)
       expect(enabled.enabled).toBe(true)
       expect(svc.slots().map(s => s.slot)).toEqual([0, 1, 4])
       expect(svc.boards().map(b => b.name)).toEqual(['ha-board', 'script-board'])
       await svc.reset('ha-board', { holder: 'user:troy' })
 
       const actions = svc.history(10).actions
-      expect(actions.some(a => a.kind === 'module-disable' && a.detail === 'power-home-assistant')).toBe(true)
-      expect(actions.some(a => a.kind === 'module-enable' && a.detail === 'power-home-assistant')).toBe(true)
+      expect(actions.some(a => a.kind === 'module-disable' && a.detail === 'control-home-assistant')).toBe(true)
+      expect(actions.some(a => a.kind === 'module-enable' && a.detail === 'control-home-assistant')).toBe(true)
     } finally {
       svc.modulesManager.stopAll()
       db.close()
@@ -349,33 +512,18 @@ rl.on('line', (line) => {
 
   it.skipIf(!HAS_CUSTOM_SLOTS_HUB)(
     HAS_CUSTOM_SLOTS_HUB
-      ? 'runs custom-slots out-of-process module, syncs config, and hides custom slots when disabled'
-      : `runs custom-slots out-of-process module, syncs config, and hides custom slots when disabled (skipped: ${join(HUB_DIR, 'control', 'custom-slots')} not found; set BOARDS_TEST_HUB)`,
+      ? 'runs custom-slots out-of-process module and hides custom slots when disabled'
+      : `runs custom-slots out-of-process module and hides custom slots when disabled (skipped: ${join(HUB_DIR, 'control', 'custom-slots')} not found; set BOARDS_TEST_HUB)`,
     async () => {
     const { BoardService } = await import('../src/server/service.ts')
     const db = openDatabase(join(tempDir, 'custom-slots.sqlite'))
-    let inProcessScriptCalls = 0
     const svc = new BoardService({
       db,
       modulesDir: HUB_DIR,
-      ha: {
-        verify: async () => 'ok',
-        call: async () => {},
-        discover: async () => ({ devices: [], slots: [], unassigned: [] }),
-      },
-      mux: {
-        open: async () => { throw new Error('unused') },
-        gate: async () => {},
-        online: () => false,
-        stopAll: async () => [],
-        start: async (_a, alias) => alias,
-        stop: async () => {},
-      },
       hardware: {
         usb: () => [],
         serialAdapters: () => [],
         fastboot: { run: async () => '' },
-        scripts: { run: async () => { inProcessScriptCalls++; return { code: 0, output: 'in-process', timedOut: false } } },
       },
     })
 
@@ -384,46 +532,42 @@ rl.on('line', (line) => {
       expect(mods.map(m => m.manifest.id)).toContain('control-custom-slots')
       expect(mods.find(m => m.manifest.id === 'control-custom-slots')?.running).toBe(true)
 
-      svc.saveScriptSlot('user:troy', {
+      svc.saveSlot('user:troy', {
         slot: 4,
+        module: 'control-custom-slots',
         label: '米家插座-gemini',
-        resetScript: '#!/bin/sh\necho "reset:$BOARDS_SLOT:$BOARDS_ACTION:$BOARDS_BOARD"',
-        fastbootScript: '#!/bin/sh\necho "fb:$BOARDS_SLOT:$BOARDS_ACTION:$BOARDS_BOARD"',
+        config: {
+          resetScript: '#!/bin/sh\necho "reset:$BOARDS_SLOT:$BOARDS_ACTION:$BOARDS_BOARD"',
+          fastbootScript: '#!/bin/sh\necho "fb:$BOARDS_SLOT:$BOARDS_ACTION:$BOARDS_BOARD"',
+        },
       })
       svc.addBoard('user:troy', { name: 'gemini', slot: 4 })
       await svc.lock('gemini', 'user:troy', 'test custom module')
 
-      // Module config reflects saved custom slot
-      const cfg = svc.moduleConfig('control-custom-slots')
-      expect(cfg.config.slots).toEqual([
-        expect.objectContaining({ slot: 4, label: '米家插座-gemini' }),
-      ])
-
-      // Reset and fastboot execute through out-of-process control-custom-slots module (not in-process runner)
+      // Reset and fastboot execute through out-of-process control-custom-slots module
       await svc.reset('gemini', { holder: 'user:troy' })
       await svc.fastboot('gemini', { holder: 'user:troy' })
-      expect(inProcessScriptCalls).toBe(0)
       const recent = svc.history(10).actions
       expect(recent.find(a => a.kind === 'reset' && a.board === 'gemini')?.message).toBe('reset:4:reset:gemini')
       expect(recent.find(a => a.kind === 'fastboot' && a.board === 'gemini')?.message).toBe('fb:4:fastboot:gemini')
 
       // Non-zero exit code from script surfaces as hardware error
-      svc.saveScriptSlot('user:troy', {
+      svc.saveSlot('user:troy', {
         slot: 5,
+        module: 'control-custom-slots',
         label: 'failing-slot',
-        resetScript: '#!/bin/sh\necho boom\nexit 2',
+        config: { resetScript: '#!/bin/sh\necho boom\nexit 2' },
       })
       svc.addBoard('user:troy', { name: 'bad-board', slot: 5 })
       await svc.lock('bad-board', 'user:troy', 'test fail')
       await expect(svc.reset('bad-board', { holder: 'user:troy' })).rejects.toThrow(/脚本退出码 2：boom/)
 
-      // Disable control-custom-slots: custom slots and boards disappear, saving/removing custom slots is rejected
+      // Disable control-custom-slots: custom slots and boards disappear, saving slots under it is rejected
       const off = svc.toggleModule('user:troy', 'control-custom-slots', false)
       expect(off.enabled).toBe(false)
       expect(svc.slots()).toEqual([])
       expect(svc.boards()).toEqual([])
-      expect(() => svc.saveScriptSlot('user:troy', { slot: 6, resetScript: '#!/bin/sh\necho x' })).toThrow(/自定义槽位模块已禁用/)
-      expect(() => svc.removeScriptSlot('user:troy', 4)).toThrow(/自定义槽位模块已禁用/)
+      expect(() => svc.saveSlot('user:troy', { slot: 6, module: 'control-custom-slots', config: { resetScript: '#!/bin/sh\necho x' } })).toThrow(/控制模块 control-custom-slots 没有安装或没有启用/)
 
       // Re-enable control-custom-slots: slots & boards return
       const on = svc.toggleModule('user:troy', 'control-custom-slots', true)
@@ -437,9 +581,9 @@ rl.on('line', (line) => {
     }
   })
 
-  it('exposes module list, config, action, and toggle endpoints over HTTP/Unix socket via BoardsClient', async () => {
+  it('exposes module list, config (with redacted passwords), action, and toggle endpoints over HTTP/Unix socket via BoardsClient', async () => {
     const modulesRoot = join(tempDir, 'modules-http')
-    const haDir = join(modulesRoot, 'power', 'home-assistant')
+    const haDir = join(modulesRoot, 'control', 'home-assistant')
     mkdirSync(haDir, { recursive: true })
     writeFileSync(join(haDir, 'index.mjs'), `
 import { createInterface } from 'node:readline';
@@ -449,19 +593,27 @@ rl.on('line', (line) => {
   if (!trimmed) return;
   const msg = JSON.parse(trimmed);
   if (msg.method === 'action/test') {
-    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { ok: true, url: msg.params?.config?.url } }) + '\\n');
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { ok: true, url: msg.params?.config?.url, hasTok: msg.params?.config?.token === 'secret-tok' } }) + '\\n');
   } else if (msg.id !== undefined) {
     process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { message: 'ok' } }) + '\\n');
   }
 });
 `)
     writeFileSync(join(haDir, 'manifest.json'), JSON.stringify({
-      id: 'power-home-assistant',
+      id: 'control-home-assistant',
       name: 'Home Assistant 电源控制',
-      category: 'power',
+      category: 'control',
       version: '0.1.0',
       entry: 'node index.mjs',
       contracts: ['lab.power@1'],
+      ui: {
+        title: 'HA 设置',
+        fields: [
+          { key: 'url', label: 'URL', type: 'string' },
+          { key: 'token', label: 'Token', type: 'password' },
+        ],
+        actions: [{ id: 'test', label: '测试连接' }],
+      },
     }))
 
     const { BoardService } = await import('../src/server/service.ts')
@@ -472,61 +624,54 @@ rl.on('line', (line) => {
     const svc = new BoardService({
       db,
       modulesDir: modulesRoot,
-      ha: {
-        verify: async () => 'ok',
-        call: async () => {},
-        discover: async () => ({ devices: [], slots: [], unassigned: [] }),
-      },
-      mux: {
-        open: async () => { throw new Error('unused') },
-        gate: async () => {},
-        online: () => false,
-        stopAll: async () => [],
-        start: async (_a, alias) => alias,
-        stop: async () => {},
-      },
+      providers: [{
+        id: 'fake-custom',
+        title: 'Fake Custom',
+        contracts: ['lab.power@1'],
+        call: async () => ({ message: null }),
+      }],
       hardware: {
         usb: () => [],
         serialAdapters: () => [],
         fastboot: { run: async () => '' },
-        scripts: { run: async () => ({ code: 0, output: '', timedOut: false }) },
       },
     })
     const server = await serve(svc, { port: 0, socketPath: sock, uiDir: null })
     const client = new BoardsClient(sock, 'user:troy')
 
     try {
-      svc.confirmSlots('user:troy', [{ slot: 0, resetEntity: 'switch.board_0_reset', fastbootEntity: null }])
-      svc.saveScriptSlot('user:troy', { slot: 4, label: '米家', resetScript: '#!/bin/sh\necho ok' })
+      svc.saveSlot('user:troy', { slot: 0, module: 'control-home-assistant', config: { resetEntity: 'switch.board_0_reset' } })
+      svc.saveSlot('user:troy', { slot: 4, module: 'fake-custom', label: '米家', config: { resetScript: '#!/bin/sh\necho ok' } })
       svc.addBoard('user:troy', { name: 'gemini', slot: 4 })
 
       const list = await client.modules()
       expect(list.modules).toHaveLength(1)
-      expect(list.modules[0]?.manifest.id).toBe('power-home-assistant')
+      expect(list.modules[0]?.manifest.id).toBe('control-home-assistant')
 
-      const single = await client.module('power-home-assistant')
+      const single = await client.module('control-home-assistant')
       expect(single.enabled).toBe(true)
 
-      await client.saveModuleConfig('power-home-assistant', { url: 'http://ha.local:8123', token: 'secret-tok' })
-      const cfg = await client.moduleConfig('power-home-assistant')
-      expect(cfg.config.url).toBe('http://ha.local:8123')
+      const savedCfg = await client.saveModuleConfig('control-home-assistant', { url: 'http://ha.local:8123', token: 'secret-tok' })
+      expect(savedCfg).toEqual({ id: 'control-home-assistant', config: { url: 'http://ha.local:8123' }, secretsSet: ['token'] })
+      const cfg = await client.moduleConfig('control-home-assistant')
+      expect(cfg).toEqual({ id: 'control-home-assistant', config: { url: 'http://ha.local:8123' }, secretsSet: ['token'] })
 
-      const actionRes = await client.runModuleAction('power-home-assistant', 'test')
-      expect(actionRes).toEqual({ ok: true, url: 'http://ha.local:8123' })
+      const actionRes = await client.runModuleAction('control-home-assistant', 'test')
+      expect(actionRes).toEqual({ ok: true, url: 'http://ha.local:8123', hasTok: true })
 
       // Before disable: slot 0 (empty) + slot 4 (gemini)
       const before = await client.state()
       expect(before.slots.map(s => s.slot)).toEqual([0, 4])
 
       // Disable HA via HTTP API: slot 0 disappears, only slot 4 remains
-      const disabled = await client.toggleModule('power-home-assistant', false)
+      const disabled = await client.toggleModule('control-home-assistant', false)
       expect(disabled.enabled).toBe(false)
       const afterDisable = await client.state()
       expect(afterDisable.slots.map(s => s.slot)).toEqual([4])
       expect(afterDisable.boards.map(b => b.name)).toEqual(['gemini'])
 
       // Re-enable HA via HTTP API: slot 0 reappears
-      const enabled = await client.toggleModule('power-home-assistant', true)
+      const enabled = await client.toggleModule('control-home-assistant', true)
       expect(enabled.enabled).toBe(true)
       const afterEnable = await client.state()
       expect(afterEnable.slots.map(s => s.slot)).toEqual([0, 4])
@@ -549,9 +694,7 @@ rl.on('line', (line) => {
       db,
       modulesDir: null,
       managedModulesDir: managedDir,
-      ha: { verify: async () => 'ok', call: async () => {}, discover: async () => ({ devices: [], slots: [], unassigned: [] }) },
-      mux: { open: async () => { throw new Error('unused') }, gate: async () => {}, online: () => false, stopAll: async () => [], start: async (_a, a) => a, stop: async () => {} },
-      hardware: { usb: () => [], serialAdapters: () => [], fastboot: { run: async () => '' }, scripts: { run: async () => ({ code: 0, output: '', timedOut: false }) } },
+      hardware: { usb: () => [], serialAdapters: () => [], fastboot: { run: async () => '' } },
     })
     const server = await serve(svc, { port: 0, socketPath: sock, uiDir: null })
     const client = new BoardsClient(sock, 'user:troy')
@@ -573,12 +716,12 @@ rl.on('line', (line) => {
     const { client } = harness
 
     try {
-      // 1. Built-in official source points to real GitLab :8443 and cannot be deleted or edited
+      // 1. Built-in official source points to the GitHub hub, verifies TLS, and cannot be deleted or edited
       const initialSources = (await client.moduleSources()).sources
       const official = initialSources.find(s => s.id === 'official' && s.builtin)
       expect(official).toBeDefined()
-      expect(official?.url).toBe('https://gitlab.dc.com:8443/troy/boardlab-hub/-/raw/main/dist/registry.json')
-      expect(official?.insecureTls).toBe(true)
+      expect(official?.url).toBe('https://raw.githubusercontent.com/troy-mitchell/boardlab-hub/main/dist/registry.json')
+      expect(official?.insecureTls).toBe(false)
       await expect(client.removeModuleSource('official')).rejects.toThrow(/内置官方源不可删除/)
       await expect(client.saveModuleSource({ id: 'official', name: 'Modified Official', url: 'https://gitlab.dc.com:8443/troy/boardlab-hub.git' })).rejects.toThrow(/内置官方源不可编辑/)
 
@@ -659,30 +802,29 @@ createInterface({ input: process.stdin }).on('line', (l) => {
 
   it.skipIf(process.env.BOARDS_TEST_NETWORK !== '1')(
     process.env.BOARDS_TEST_NETWORK === '1'
-      ? 'syncs and installs real modules from GitLab hub and aggregates multi-source packages'
-      : 'syncs and installs real modules from GitLab hub and aggregates multi-source packages (skipped: set BOARDS_TEST_NETWORK=1)',
+      ? 'syncs and installs real modules from the GitHub hub and aggregates multi-source packages'
+      : 'syncs and installs real modules from the GitHub hub and aggregates multi-source packages (skipped: set BOARDS_TEST_NETWORK=1)',
     async () => {
       const harness = await startMarketHarness('market-network')
       const { client } = harness
 
       try {
-        // 1. Sync built-in official source directly from real GitLab (modulesDir is null, so no local fallback)
+        // 1. Sync built-in official source directly from GitHub (modulesDir is null, so no local fallback)
         const officialSync = await client.syncModuleSources('official') as { source: { lastError: string | null }, moduleCount: number }
         expect(officialSync.source.lastError).toBeNull()
         expect(officialSync.moduleCount).toBeGreaterThanOrEqual(4)
 
-        // 2. Add a custom mirror source and sync it from real GitLab
+        // 2. Add a custom mirror source and sync it from GitHub
         await client.saveModuleSource({
-          id: 'gitlab-mirror',
-          name: 'GitLab Custom Mirror',
-          url: 'https://gitlab.dc.com:8443/troy/boardlab-hub.git',
-          insecureTls: true,
+          id: 'github-mirror',
+          name: 'GitHub Custom Mirror',
+          url: 'https://raw.githubusercontent.com/troy-mitchell/boardlab-hub/main/dist/registry.json',
         })
-        const mirrorSync = await client.syncModuleSources('gitlab-mirror') as { source: { lastError: string | null }, moduleCount: number }
+        const mirrorSync = await client.syncModuleSources('github-mirror') as { source: { lastError: string | null }, moduleCount: number }
         expect(mirrorSync.source.lastError).toBeNull()
         expect(mirrorSync.moduleCount).toBeGreaterThanOrEqual(4)
 
-        // 3. Market aggregates all four real GitLab modules across official + gitlab-mirror
+        // 3. Market aggregates all four real hub modules across official + github-mirror
         const market = (await client.moduleMarket()).modules
         const haEntry = market.find(m => m.id === 'control-home-assistant')!
         const customSlotsEntry = market.find(m => m.id === 'control-custom-slots')!
@@ -696,19 +838,19 @@ createInterface({ input: process.stdin }).on('line', (l) => {
         expect(customSlotsEntry.latestVersion).toBe('0.1.1')
         expect(scanEntry.latestVersion).toBe('0.1.0')
         expect(fwEntry.latestVersion).toBe('0.1.0')
-        expect(haEntry.sources.map(s => s.sourceId)).toEqual(['official', 'gitlab-mirror'])
-        expect(customSlotsEntry.sources.map(s => s.sourceId)).toEqual(['official', 'gitlab-mirror'])
+        expect(haEntry.sources.map(s => s.sourceId)).toEqual(['official', 'github-mirror'])
+        expect(customSlotsEntry.sources.map(s => s.sourceId)).toEqual(['official', 'github-mirror'])
 
-        // 4. Install control-custom-slots from real GitLab official source (downloads .tgz + verifies sha256)
+        // 4. Install control-custom-slots from the real official source (downloads .tgz + verifies sha256)
         const installedSlots = await client.installModule({ id: 'control-custom-slots', sourceId: 'official' })
         expect(installedSlots.sourceId).toBe('official')
         expect(installedSlots.installKind).toBe('registry')
         expect(installedSlots.installedVersion).toBe('0.1.1')
         expect(installedSlots.running).toBe(true)
 
-        // 5. Install control-home-assistant from custom GitLab source, then switch source to official
-        const installedHaMirror = await client.installModule({ id: 'control-home-assistant', sourceId: 'gitlab-mirror' })
-        expect(installedHaMirror.sourceId).toBe('gitlab-mirror')
+        // 5. Install control-home-assistant from the custom mirror source, then switch source to official
+        const installedHaMirror = await client.installModule({ id: 'control-home-assistant', sourceId: 'github-mirror' })
+        expect(installedHaMirror.sourceId).toBe('github-mirror')
         expect(installedHaMirror.installedVersion).toBe('0.1.1')
         expect(installedHaMirror.running).toBe(true)
 
@@ -723,51 +865,109 @@ createInterface({ input: process.stdin }).on('line', (l) => {
     30_000,
   )
 
-  it('migrates legacy official source URL to troy/boardlab-hub without touching custom sources', async () => {
-    const { ModuleMarketplace, OFFICIAL_SOURCE_URL } = await import('../src/server/modules/marketplace.ts')
-    const db = openDatabase(join(tempDir, 'market-migrate.sqlite'))
-    const managedDir = join(tempDir, 'managed-migrate')
-    try {
-      const now = new Date().toISOString()
+  describe('official source migration', () => {
+    const GITHUB_REGISTRY_URL = 'https://raw.githubusercontent.com/troy-mitchell/boardlab-hub/main/dist/registry.json'
+    const cachedIndex = (id: string) => JSON.stringify({ schemaVersion: 1, name: id, modules: [{
+      id: `${id}-mod`,
+      name: `${id} module`,
+      category: 'control',
+      description: '',
+      author: 'test',
+      contracts: ['lab.power@1'],
+      versions: [{ version: '0.1.0', minBoardlabVersion: '0.1.0', downloadUrl: `https://${id}.invalid/pkg.tgz`, sha256: 'ab' }],
+    }] })
+
+    const seed = (prefix: string, officialUrl: string) => {
+      const db = openDatabase(join(tempDir, `${prefix}.sqlite`))
+      const managedDir = join(tempDir, `managed-${prefix}`)
+      const cacheDir = join(managedDir, 'cache', 'sources')
+      mkdirSync(cacheDir, { recursive: true })
       db.prepare(`
         INSERT INTO module_sources(id, name, url, auth_token, builtin, enabled, insecure_tls, last_sync_at, last_error, created_at)
-        VALUES(?, ?, ?, NULL, 1, 1, 0, NULL, ?, ?)
-      `).run(
-        'official',
-        'BoardLab 官方源 (boardlab-hub)',
-        'https://gitlab.dc.com:8443/ai-tools/boardlab-hub/-/raw/main/dist/registry.json',
-        'previous sync error',
-        now,
-      )
+        VALUES(?, ?, ?, NULL, 1, 0, 1, ?, ?, ?)
+      `).run('official', 'BoardLab 官方源 (boardlab-hub)', officialUrl, '2026-12-01T00:00:00.000Z', 'previous sync error', '2026-11-01T00:00:00.000Z')
       db.prepare(`
         INSERT INTO module_sources(id, name, url, auth_token, builtin, enabled, insecure_tls, last_sync_at, last_error, created_at)
-        VALUES(?, ?, ?, NULL, 0, 1, 0, NULL, ?, ?)
-      `).run(
-        'custom-team',
-        'Team Registry',
-        'https://example.invalid/custom/registry.json',
-        'keep this error',
-        now,
-      )
-
-      const market = new ModuleMarketplace(db, managedDir)
-      const sources = market.listSources()
-      const official = sources.find(s => s.id === 'official')
-      const custom = sources.find(s => s.id === 'custom-team')
-
-      expect(official).toBeDefined()
-      expect(official?.url).toBe(OFFICIAL_SOURCE_URL)
-      expect(official?.url).toBe('https://gitlab.dc.com:8443/troy/boardlab-hub/-/raw/main/dist/registry.json')
-      expect(official?.insecureTls).toBe(true)
-      expect(official?.lastError).toBeNull()
-
-      expect(custom).toBeDefined()
-      expect(custom?.url).toBe('https://example.invalid/custom/registry.json')
-      expect(custom?.insecureTls).toBe(false)
-      expect(custom?.lastError).toBe('keep this error')
-    } finally {
-      db.close()
+        VALUES(?, ?, ?, NULL, 0, 1, 1, ?, ?, ?)
+      `).run('custom-team', 'Team Registry', 'https://example.invalid/custom/registry.json', '2026-12-02T00:00:00.000Z', 'keep this error', '2026-11-02T00:00:00.000Z')
+      writeFileSync(join(cacheDir, 'official.json'), cachedIndex('official'))
+      writeFileSync(join(cacheDir, 'custom-team.json'), cachedIndex('custom-team'))
+      return { db, managedDir, cacheDir }
     }
+
+    const customUntouched = (sources: Array<{ id: string, url: string, insecureTls: boolean, enabled: boolean, lastSyncAt: string | null, lastError: string | null }>, cacheDir: string) => {
+      expect(sources.find(s => s.id === 'custom-team')).toMatchObject({
+        url: 'https://example.invalid/custom/registry.json',
+        insecureTls: true,
+        enabled: true,
+        lastSyncAt: '2026-12-02T00:00:00.000Z',
+        lastError: 'keep this error',
+      })
+      expect(readFileSync(join(cacheDir, 'custom-team.json'), 'utf8')).toBe(cachedIndex('custom-team'))
+    }
+
+    it.each([
+      'https://gitlab.dc.com/troy/boardlab-hub/-/raw/main/dist/registry.json',
+      'https://gitlab.dc.com:8443/ai-tools/boardlab-hub/-/raw/main/dist/registry.json',
+      'https://gitlab.dc.com:8443/troy/boardlab-hub/-/raw/main/dist/registry.json',
+    ])('moves the official source from %s to GitHub with TLS verification and drops its cached index', async previousUrl => {
+      const { existsSync } = await import('node:fs')
+      const { ModuleMarketplace, OFFICIAL_SOURCE_URL } = await import('../src/server/modules/marketplace.ts')
+      const { db, managedDir, cacheDir } = seed('market-migrate', previousUrl)
+      try {
+        const market = new ModuleMarketplace(db, managedDir)
+        const sources = market.listSources()
+        expect(OFFICIAL_SOURCE_URL).toBe(GITHUB_REGISTRY_URL)
+        expect(sources.find(s => s.id === 'official')).toMatchObject({
+          url: GITHUB_REGISTRY_URL,
+          builtin: true,
+          enabled: false,
+          insecureTls: false,
+          lastSyncAt: null,
+          lastError: null,
+        })
+        expect(existsSync(join(cacheDir, 'official.json'))).toBe(false)
+        customUntouched(sources, cacheDir)
+        expect(market.listCachedMarket([]).map(m => m.id)).toEqual(['custom-team-mod'])
+
+        // A later start leaves the migrated row and a freshly synced index alone.
+        db.prepare("UPDATE module_sources SET last_sync_at=? WHERE id='official'").run('2026-12-03T00:00:00.000Z')
+        writeFileSync(join(cacheDir, 'official.json'), cachedIndex('official'))
+        const again = new ModuleMarketplace(db, managedDir).listSources()
+        expect(again.find(s => s.id === 'official')).toMatchObject({
+          url: GITHUB_REGISTRY_URL,
+          enabled: false,
+          insecureTls: false,
+          lastSyncAt: '2026-12-03T00:00:00.000Z',
+          lastError: null,
+        })
+        expect(readFileSync(join(cacheDir, 'official.json'), 'utf8')).toBe(cachedIndex('official'))
+        customUntouched(again, cacheDir)
+      } finally {
+        db.close()
+      }
+    })
+
+    it('leaves an official source on a custom address alone', async () => {
+      const { ModuleMarketplace } = await import('../src/server/modules/marketplace.ts')
+      const customUrl = 'https://hub.example.invalid/boardlab-hub/dist/registry.json'
+      const { db, managedDir, cacheDir } = seed('market-custom-official', customUrl)
+      try {
+        const sources = new ModuleMarketplace(db, managedDir).listSources()
+        expect(sources.find(s => s.id === 'official')).toMatchObject({
+          url: customUrl,
+          builtin: true,
+          enabled: false,
+          insecureTls: true,
+          lastSyncAt: '2026-12-01T00:00:00.000Z',
+          lastError: 'previous sync error',
+        })
+        expect(readFileSync(join(cacheDir, 'official.json'), 'utf8')).toBe(cachedIndex('official'))
+        customUntouched(sources, cacheDir)
+      } finally {
+        db.close()
+      }
+    })
   })
 
   it('migrates legacy power-* IDs to control-*, supports module file upload/restore, tools-scan gating, and firmware-default single-file boot auto-prepend', async () => {
@@ -826,16 +1026,13 @@ createInterface({ input: process.stdin }).on('line', (l) => {
     }))
 
     const db = openDatabase(join(tempDir, 'v2.sqlite'))
-    // Seed legacy power-home-assistant config row to test automatic migration -> control-home-assistant
-    db.prepare(`INSERT INTO modules(id, enabled, config, install_kind) VALUES('power-home-assistant', 1, '{"url":"http://ha.local:8123"}', 'local-link')`).run()
+    db.prepare(`INSERT INTO modules(id, enabled, config, install_kind) VALUES('control-home-assistant', 1, '{"url":"http://ha.local:8123"}', 'local-link')`).run()
 
     const stagedFiles: string[] = []
     const svc = new BoardService({
       db,
       modulesDir: modulesRoot,
       managedModulesDir: managedDir,
-      ha: { verify: async () => 'ok', call: async () => {}, discover: async () => ({ devices: [], slots: [], unassigned: [] }) },
-      mux: { open: async () => { throw new Error('unused') }, gate: async () => {}, online: () => false, stopAll: async () => [], start: async (_a, a) => a, stop: async () => {} },
       hardware: {
         usb: () => [{ path: '1-1', usbId: '361c:1001', serial: null, product: null }],
         serialAdapters: () => [],
@@ -845,7 +1042,6 @@ createInterface({ input: process.stdin }).on('line', (l) => {
             return 'OKAY'
           },
         },
-        scripts: { run: async () => ({ code: 0, output: '', timedOut: false }) },
       },
       sleep: async () => {},
     })
@@ -854,10 +1050,9 @@ createInterface({ input: process.stdin }).on('line', (l) => {
     const client = new BoardsClient(sock, 'user:troy')
 
     try {
-      // 1. Legacy power-home-assistant migrated to control-home-assistant with preserved config
+      // 1. control-home-assistant loads with preserved config
       const mods = (await client.modules()).modules
       expect(mods.some(m => m.manifest.id === 'control-home-assistant')).toBe(true)
-      expect(mods.some(m => m.manifest.id === 'power-home-assistant')).toBe(false)
       const haConf = await client.moduleConfig('control-home-assistant')
       expect(haConf.config.url).toBe('http://ha.local:8123')
 
@@ -880,13 +1075,13 @@ createInterface({ input: process.stdin }).on('line', (l) => {
       // 3. Disabling tools-scan blocks startScan and hides minor-board-info from firmware catalog
       await client.toggleModule('tools-scan', false)
       expect((await client.state()).firmware.some(f => f.purpose === 'minor-board-info')).toBe(false)
-      await expect(svc.startScan('user:troy', { confirmed: true })).rejects.toThrow(/一键扫描模块已禁用/)
+      await expect(svc.startScan('user:troy', { confirmed: true })).rejects.toThrow(/扫描模块已禁用/)
       await client.toggleModule('tools-scan', true)
       expect((await client.state()).firmware.some(f => f.purpose === 'minor-board-info')).toBe(true)
 
       // 4. firmware-default auto-prepends default fsbl + u-boot-opensbi on single-file boot,
       //    bare names resolve from enabled modules, and disabled/unknown names fail with not-found
-      svc.confirmSlots('user:troy', [{ slot: 1, resetEntity: 'switch.r1', fastbootEntity: 'button.f1' }])
+      svc.saveSlot('user:troy', { slot: 1, module: 'control-home-assistant', config: { resetEntity: 'switch.r1', fastbootEntity: 'button.f1' } })
       svc.addBoard('user:troy', { name: 'k3-test', slot: 1, chips: [{ die: 'die0', downloadUsbPath: '1-1', usbId: '361c:1001' }] })
       const lock = await svc.lock('k3-test', 'user:troy', 'boot test')
       const kernelPath = join(tempDir, 'Image.itb')
@@ -907,13 +1102,13 @@ createInterface({ input: process.stdin }).on('line', (l) => {
 
       // Unknown firmware name gives not-found error with module hint
       await expect(svc.stage('k3-test', { holder: 'user:troy', token: lock.token }, { firmware: 'unknown-fw' }))
-        .rejects.toMatchObject({ code: 'not-found', message: expect.stringMatching(/firmware-default/) })
+        .rejects.toMatchObject({ code: 'not-found', message: expect.stringMatching(/固件或扫描模块|没有已启用模块提供/) })
 
       // Disabling firmware-default hides its firmware and rejects bare-name resolution
       await client.toggleModule('firmware-default', false)
       expect((await client.state()).firmware.map(f => f.purpose)).toEqual(['minor-board-info'])
       await expect(svc.boot('k3-test', { holder: 'user:troy', token: lock.token }, { files: ['fsbl', 'u-boot-opensbi', kernelPath] }))
-        .rejects.toMatchObject({ code: 'not-found', message: expect.stringMatching(/firmware-default/) })
+        .rejects.toMatchObject({ code: 'not-found', message: expect.stringMatching(/固件或扫描模块|没有已启用模块提供/) })
       await client.toggleModule('firmware-default', true)
     } finally {
       await server.close()
@@ -939,9 +1134,7 @@ createInterface({ input: process.stdin }).on('line', (l) => {
       db,
       modulesDir: null,
       managedModulesDir: managedDir,
-      ha: { verify: async () => 'ok', call: async () => {}, discover: async () => ({ devices: [], slots: [], unassigned: [] }) },
-      mux: { open: async () => { throw new Error('unused') }, gate: async () => {}, online: () => false, stopAll: async () => [], start: async (_a, alias) => alias, stop: async () => {} },
-      hardware: { usb: () => [], serialAdapters: () => [], fastboot: { run: async () => '' }, scripts: { run: async () => ({ code: 0, output: '', timedOut: false }) } },
+      hardware: { usb: () => [], serialAdapters: () => [], fastboot: { run: async () => '' } },
     })
 
     // Disable default remote official source and add a local file:// registry source
@@ -1029,7 +1222,7 @@ createInterface({ input: process.stdin }).on('line', (l) => {
     const { BoardService } = await import('../src/server/service.ts')
     const { serve } = await import('../src/server/http.ts')
     const { createServer: createNetServer } = await import('node:net')
-    const { encodeMessage, FrameDecoder } = await import('../src/server/serial-mux.ts')
+    const { encodeMessage, FrameDecoder } = await import('./fakes/mux-framing.ts')
 
     const root = mkdtempSync(join(tmpdir(), 'boardlab-console-mod-'))
     const db = openDatabase(join(root, 'console.sqlite'))
@@ -1098,16 +1291,7 @@ createInterface({ input: process.stdin }).on('line', l => {
       modulesDir: null,
       managedModulesDir: managedDir,
       stateDir: root,
-      ha: { verify: async () => 'ok', call: async () => {}, discover: async () => ({ devices: [], slots: [], unassigned: [] }) },
-      mux: {
-        open: async () => { throw new Error('builtin mux should not be used when console-backend is active') },
-        gate: async () => {},
-        online: () => false,
-        stopAll: async () => [],
-        start: async (_a, a) => a,
-        stop: async () => {},
-      },
-      hardware: { usb: () => [], serialAdapters: () => [], fastboot: { run: async () => '' }, scripts: { run: async () => ({ code: 0, output: '', timedOut: false }) } },
+      hardware: { usb: () => [], serialAdapters: () => [], fastboot: { run: async () => '' } },
     })
 
     const port = await new Promise<number>((resolvePort, reject) => {
@@ -1280,7 +1464,7 @@ createInterface({ input: process.stdin }).on('line', l => {
       expect(svc.module('console-nyterm').enabled).toBe(true)
       expect(svc.modulesManager.activeConsoleModule()).toBeNull()
       expect(svc.boards().find(b => b.name === alias)?.chips[0]?.online).toBe(false)
-      await expect(svc.openConsole(alias)).rejects.toThrow(/控制台模块已禁用/)
+      await expect(svc.openConsole(alias)).rejects.toThrow(/没有启用的控制台模块/)
 
       // 5. Explicit exclusiveGroup enforces mutual exclusion across arbitrary modules
       const groupADir = join(root, 'grp-a')
@@ -1343,14 +1527,14 @@ rl.on('line', line => { if (line.trim()) { const m = JSON.parse(line); process.s
     let boarddB: Awaited<ReturnType<typeof startBoardd>> | null = null
     try {
       delete process.env.BOARDS_MODULES_DIR
-      const portA = 39800 + Math.floor(Math.random() * 200)
+      const portA = await freePort()
       boarddA = await startBoardd({ stateDir: stateA, port: portA, uiDir: null })
       const resA = await fetch(`http://127.0.0.1:${portA}/api/modules`)
       const jsonA = await resA.json() as { modules: Array<{ manifest: { id: string } }> }
       expect(jsonA.modules).toEqual([])
 
       process.env.BOARDS_MODULES_DIR = customHub
-      const portB = portA + 1
+      const portB = await freePort()
       boarddB = await startBoardd({ stateDir: stateB, port: portB, uiDir: null })
       const resB = await fetch(`http://127.0.0.1:${portB}/api/modules`)
       const jsonB = await resB.json() as { modules: Array<{ manifest: { id: string } }> }
@@ -1443,20 +1627,10 @@ createInterface({ input: process.stdin }).on('line', line => {
       modulesDir: null,
       managedModulesDir: managedDir,
       stateDir: root,
-      ha: { verify: async () => 'ok', call: async () => {}, discover: async () => ({ devices: [], slots: [], unassigned: [] }) },
-      mux: {
-        open: async () => { throw new Error('builtin mux unused') },
-        gate: async () => {},
-        online: () => false,
-        stopAll: async () => [],
-        start: async (_a, a) => a,
-        stop: async () => {},
-      },
       hardware: {
         usb: () => [],
         serialAdapters: () => [{ link: '/dev/serial/by-path/hot-port-0', device: '/dev/ttyUSB0', usbPath: '1-1', usbInterface: '1-1:1.0' }],
         fastboot: { run: async () => '' },
-        scripts: { run: async () => ({ code: 0, output: '', timedOut: false }) },
       },
     })
 

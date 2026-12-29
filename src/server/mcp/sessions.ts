@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { ServerResponse } from 'node:http'
 import type { BoardService } from '../service.ts'
-import { normalizeHolder } from './identity.ts'
+import { sessionHolder } from './identity.ts'
 import { DEFAULT_PROTOCOL_VERSION, type McpSession } from './types.ts'
 
 const DEFAULT_MAX_SESSIONS = 256
@@ -155,12 +155,12 @@ export class SessionStore {
     }
   }
 
-  createSession(holderHint?: string, clientName?: string, opts?: { fromUnix?: boolean }): McpSession {
+  createSession(holderHint?: string, clientName?: string, opts?: { fromUnix?: boolean, owner?: string }): McpSession {
     this.gcSessions()
     const id = randomUUID()
     const session: McpSession = {
       id,
-      holder: normalizeHolder(holderHint, id, clientName),
+      holder: sessionHolder(holderHint, id, clientName, opts?.owner),
       tokens: new Map(),
       queuedBoards: new Set(),
       initialized: false,
@@ -173,11 +173,11 @@ export class SessionStore {
     return session
   }
 
-  createStatelessSession(holderHint?: string): McpSession {
+  createStatelessSession(holderHint?: string, owner?: string): McpSession {
     const id = randomUUID()
     return {
       id,
-      holder: normalizeHolder(holderHint, id, 'stateless'),
+      holder: sessionHolder(holderHint, id, 'stateless', owner),
       tokens: new Map(),
       queuedBoards: new Set(),
       initialized: true,

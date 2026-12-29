@@ -1,19 +1,44 @@
 /** Browser access to boardd's loopback API. The page acts as the local user, so it never handles lease tokens. */
-import type { BoardDetail, FastbootStatus, HaDiscovery, HaSettings, HistoryResponse, LabSettings, LocalModulePreview, LockResult, MarketModule, ModuleConfigState, ModuleInfo, ModuleSource, ModuleSyncSettings, ModuleUiFileState, Scan, SendResult, Slot, State, UpdateChannel, UpdatesSummary, UpgradeResult } from '../shared/types.ts'
+import type { BoardDetail, FastbootStatus, HistoryResponse, LocalModulePreview, LockResult, MarketModule, ModuleConfigState, ModuleInfo, ModuleSource, ModuleSyncSettings, ModuleUiFileState, Scan, SendResult, Slot, State, UpdateChannel, UpdatesSummary, UpgradeResult } from '../shared/types.ts'
 
 export class ApiError extends Error { constructor(readonly status: number, message: string) { super(message) } }
 
+export function workbenchRoot(): string {
+  if (typeof document === 'undefined') return '/'
+  return new URL('.', document.baseURI).pathname.replace(/\/api\/modules\/[^/]+\/ui\/.*$/, '/')
+}
+
 const USER_KEY = 'boards.user'
+/** Names boardd accepts in X-Boards-User; the same rule the server applies before it builds `user:<name>`. */
+export const NAME_PATTERN = /^[A-Za-z0-9_.@-]{1,40}$/
+
+/** A stored name is sent in an HTTP header, which fetch rejects unless it is ISO-8859-1, and boardd ignores anything outside NAME_PATTERN. */
+export function validIdentity(name: string | null | undefined): string {
+  if (!name || !NAME_PATTERN.test(name)) return ''
+  // The pattern is ASCII-only, so a matching name is always safe to put in a header.
+  for (let i = 0; i < name.length; i++) if (name.charCodeAt(i) > 0xff) return ''
+  return name
+}
+
 /** The name this browser acts under; empty means boardd's local user. */
 export const identity = {
-  get: () => localStorage.getItem(USER_KEY) ?? '',
-  set: (name: string) => name ? localStorage.setItem(USER_KEY, name) : localStorage.removeItem(USER_KEY),
+  get: () => validIdentity(localStorage.getItem(USER_KEY)),
+  set: (name: string) => {
+    const clean = validIdentity(name.trim())
+    if (clean) localStorage.setItem(USER_KEY, clean)
+    else localStorage.removeItem(USER_KEY)
+  },
+}
+
+/** The X-Boards-User header for the current identity, or no header when the browser has no usable name. */
+export function identityHeaders(): Record<string, string> {
+  const user = identity.get()
+  return user ? { 'X-Boards-User': user } : {}
 }
 
 async function call<T>(method: 'GET' | 'POST', path: string, body?: unknown): Promise<T> {
-  const user = identity.get()
   const response = await fetch(path, {
-    method, headers: { ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...(user ? { 'X-Boards-User': user } : {}) },
+    method, headers: { ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...identityHeaders() },
     body: body === undefined ? undefined : JSON.stringify(body),
   })
   const text = await response.text()
@@ -26,6 +51,7 @@ async function call<T>(method: 'GET' | 'POST', path: string, body?: unknown): Pr
 }
 
 export const api = {
+  frontends: () => call<{ frontends: Array<{ id: string, name: string, builtin: boolean }> }>('GET', workbenchRoot() + 'api/frontends'),
   state: () => call<State>('GET', '/api/state'),
   board: (name: string) => call<BoardDetail>('GET', `/api/board?name=${encodeURIComponent(name)}`),
   history: (limit?: number) => call<HistoryResponse>('GET', limit ? `/api/history?limit=${limit}` : '/api/history'),
@@ -40,11 +66,10 @@ export const api = {
   fastbootStatus: (board: string, die?: string) => call<FastbootStatus>('GET', `/api/fastboot/status?board=${encodeURIComponent(board)}${die ? `&die=${encodeURIComponent(die)}` : ''}`),
   fastbootCommand: (board: string, action: 'erase' | 'reboot' | 'getvar', input: { die?: string, arg?: string } = {}) => call<{ output: string }>('POST', '/api/fastboot/command', { board, action, ...input }),
   flashUpload: async (board: string, partition: string, file: File, options: { die?: string, reboot?: boolean } = {}): Promise<{ output: string }> => {
-    const user = identity.get()
     const q = new URLSearchParams({ board, partition, filename: file.name, ...(options.die ? { die: options.die } : {}), ...(options.reboot ? { reboot: '1' } : {}) })
     const response = await fetch(`/api/flash/upload?${q.toString()}`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/octet-stream', ...(user ? { 'X-Boards-User': user } : {}) },
+      headers: { 'Content-Type': 'application/octet-stream', ...identityHeaders() },
       body: file,
     })
     const text = await response.text()
@@ -56,11 +81,10 @@ export const api = {
     return JSON.parse(text) as { output: string }
   },
   bootUpload: async (board: string, file: File, options: { die?: string } = {}): Promise<{ output: string }> => {
-    const user = identity.get()
     const q = new URLSearchParams({ board, filename: file.name, ...(options.die ? { die: options.die } : {}) })
     const response = await fetch(`/api/boot/upload?${q.toString()}`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/octet-stream', ...(user ? { 'X-Boards-User': user } : {}) },
+      headers: { 'Content-Type': 'application/octet-stream', ...identityHeaders() },
       body: file,
     })
     const text = await response.text()
@@ -76,15 +100,8 @@ export const api = {
   scan: (slots: number[]) => call<Scan>('POST', '/api/scan', { slots, confirmed: true }),
   cancelScan: (id: string) => call('POST', '/api/scan/cancel', { id }),
   proposals: (ids: string[], decision: 'apply' | 'reject', names?: Record<string, string>) => call('POST', '/api/proposals', { ids, decision, names }),
-  saveScriptSlot: (input: { slot: number, label: string, resetScript: string, fastbootScript: string }) => call<Slot>('POST', '/api/slots/script', input),
-  removeScriptSlot: (slot: number) => call('POST', '/api/slots/script/remove', { slot }),
-  configureHa: (url: string, token?: string) => call<HaSettings>('POST', '/api/ha', { url, token: token || undefined }),
-  testHa: () => call<HaSettings>('POST', '/api/ha/test'),
-  // The password goes only when typed; leaving it empty keeps the stored one.
-  configureLab: (input: { id: string, enabled: boolean, url: string, username: string, password?: string, jump: string, devices: string, manual: boolean }) => call<LabSettings>('POST', '/api/labs', { ...input, password: input.password || undefined }),
-  testLab: (id: string) => call<LabSettings>('POST', '/api/labs/test', { id }),
-  addLabBoard: (id: string, board: string) => call<LabSettings>('POST', '/api/labs/boards', { id, board }),
-  removeLabBoard: (id: string, device: string) => call<LabSettings>('POST', '/api/labs/boards/remove', { id, device }),
+  saveSlot: (input: { slot: number, module: string, label?: string | null, config: Record<string, string> }) => call<Slot>('POST', '/api/slots', input),
+  removeSlot: (slot: number) => call('POST', '/api/slots/remove', { slot }),
   moduleSyncSettings: () => call<ModuleSyncSettings>('GET', '/api/settings/module-sync'),
   configureModuleSync: (input: { enabled: boolean, intervalMinutes?: number }) => call<ModuleSyncSettings>('POST', '/api/settings/module-sync', input),
   updates: () => call<UpdatesSummary>('GET', '/api/updates'),

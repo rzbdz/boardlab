@@ -4,6 +4,7 @@ import type { ModuleInfo, Scan, State } from '../../shared/types.ts'
 import { api } from '../api.ts'
 import {
   EmptyState,
+  Button,
   IconCpu,
   IconGlobe,
   IconHistory,
@@ -14,6 +15,7 @@ import {
   Panel,
   Toasts,
   displayHolder,
+  inChinese,
   type ToastItem,
 } from '../components/index.ts'
 import { BoardsPage, boardsFeature } from '../features/boards/index.ts'
@@ -29,6 +31,7 @@ import { ModuleTabPage } from './ModuleTabPage.tsx'
 import { Sidebar, type SidebarItem } from './Sidebar.tsx'
 import { useTheme } from './theme.ts'
 import { TopBar } from './TopBar.tsx'
+import { refreshErrorMessage } from './refreshError.ts'
 
 const FEATURES: FeatureDescriptor[] = [boardsFeature, scanFeature, modulesFeature, historyFeature, settingsFeature, debugFeature]
 
@@ -72,6 +75,7 @@ export function App() {
   const [modules, setModules] = useState<ModuleInfo[]>([])
   const [route, setRoute] = useState(parseHash)
   const [connected, setConnected] = useState(true)
+  const [loadError, setLoadError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [refreshKey, setRefreshKey] = useState(0)
   const [toasts, setToasts] = useState<ToastItem[]>([])
@@ -98,8 +102,12 @@ export function App() {
       setState(next)
       setModules(mods.modules)
       setConnected(true)
-    } catch {
+      setLoadError(null)
+    } catch (error) {
       setConnected(false)
+      const message = refreshErrorMessage(error)
+      setLoadError(message)
+      toast(message, true)
     }
     setRefreshKey(key => key + 1)
   }, [])
@@ -127,7 +135,7 @@ export function App() {
     source.addEventListener('lease-stolen', event => {
       const data = JSON.parse((event as MessageEvent).data) as { board: string, from: string, by: string, reason: string }
       if (data.from === youRef.current) {
-        toast(`${data.board} 的锁被 ${displayHolder(data.by).label} 抢走：${data.reason}`, true)
+        toast(`${data.board} 的锁被${inChinese(displayHolder(data.by).label)}抢走：${data.reason}`, true)
       }
       soon()
     })
@@ -266,7 +274,13 @@ export function App() {
 
         <main className={`main ${activeModuleTab?.layout === 'full' ? 'main-full' : ''}`.trim()}>
           {!state ? (
-            <Panel><EmptyState description="加载中…" /></Panel>
+            <Panel>
+              <EmptyState
+                title={loadError ? '工作台暂时不可用' : undefined}
+                description={loadError ?? '加载中…'}
+                action={loadError ? <Button variant="primary" onClick={() => void refresh()}>重试</Button> : undefined}
+              />
+            </Panel>
           ) : (
             <ShellContext.Provider
               value={{

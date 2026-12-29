@@ -1,28 +1,26 @@
+import { userInfo } from 'node:os'
+import { buildHolder, holderToken, isHolderName, isPerson, normalizeHolder } from '../../shared/holder.ts'
 import type { McpCaller } from './types.ts'
 
-export const MCP_HOLDER_RE = /^(claude|dsh|workspace|mcp|agent):[^\s]{1,120}$/
-
-export function isAllowedMcpHolder(raw: string | undefined): raw is string {
-  return typeof raw === 'string' && MCP_HOLDER_RE.test(raw)
+/**
+ * The holder of a new MCP session: the agent it asked to be, or one generated from its client's name and the first
+ * 8 characters of the session id. Never a person, whatever was asked for.
+ */
+export function sessionHolder(requested: string | undefined, sessionId: string, clientName?: string, owner?: string): string {
+  if (requested && !isPerson(requested)) return requested
+  return buildHolder({ kind: 'agent', owner: isHolderName(owner) ? owner : undefined, client: holderToken(clientName, 'mcp'), session: sessionId.slice(0, 8) })
 }
 
-export function normalizeHolder(raw: string | undefined, sessionId: string, clientName?: string): string {
-  if (isAllowedMcpHolder(raw)) return raw
-  const safeClient = (clientName ?? 'client').replace(/[^A-Za-z0-9_.-]/g, '').slice(0, 24) || 'client'
-  return `mcp:${safeClient}-${sessionId.slice(0, 8)}`
-}
-
-export function resolveHttpHolder(
-  headerValue: string | string[] | undefined,
-  caller: McpCaller,
-): string | undefined {
-  if (typeof headerValue === 'string' && isAllowedMcpHolder(headerValue)) {
-    return headerValue
-  }
-  if (caller.local && isAllowedMcpHolder(caller.holder)) {
-    return caller.holder
-  }
-  return undefined
+/**
+ * The agent an HTTP request asks to be, in full form, or undefined to generate one. Over the Unix socket http.ts has
+ * already normalized `X-Boards-Holder` into `caller.holder`; elsewhere the header is normalized here with the caller's
+ * owner. An unknown prefix throws `HolderError`.
+ */
+export function resolveHttpHolder(headerValue: string | string[] | undefined, caller: McpCaller): string | undefined {
+  const requested = caller.listener === 'unix'
+    ? caller.holder
+    : typeof headerValue === 'string' ? normalizeHolder(headerValue, caller.owner) : undefined
+  return requested && !isPerson(requested) ? requested : undefined
 }
 
 export interface StdioHolderResult {
@@ -30,40 +28,42 @@ export interface StdioHolderResult {
   warning?: string
 }
 
+/** `boards mcp`: `--as`, then `BOARDS_HOLDER`, then `CLAUDE_CODE_SESSION_ID` as `agent:<user>:claude/<id>`, then `agent:<user>:mcp/<pid>`. */
 export function resolveStdioHolder(
   asFlag: string | undefined,
   env: NodeJS.ProcessEnv,
   pid: number = process.pid,
 ): StdioHolderResult {
+  const user = env.USER || userInfo().username
   if (asFlag !== undefined) {
-    const trimmed = asFlag.trim()
-    if (trimmed.startsWith('user:')) {
-      throw new Error(`MCP 服务不能以人类身份（${trimmed}）运行，请改用 claude:、mcp: 或 agent: 等非 user: 持有人`)
+    let holder: string
+    try {
+      holder = normalizeHolder(asFlag, user)
+    } catch (error) {
+      throw new Error(`--as ${(error as Error).message}`)
     }
-    if (!isAllowedMcpHolder(trimmed)) {
-      throw new Error(`--as 持有人格式不对：${asFlag}（需为 claude:/mcp:/agent:/dsh:/workspace:<标识>）`)
-    }
-    return { holder: trimmed }
+    if (isPerson(holder)) throw new Error(`MCP 服务不能以人类身份（${holder}）运行，请改用 agent:<主人>:<客户端>/<会话>，例如 agent:${user}:codex/s1`)
+    return { holder }
   }
 
   let warning: string | undefined
   const envHolder = env.BOARDS_HOLDER?.trim()
   if (envHolder) {
-    if (envHolder.startsWith('user:')) {
+    try {
+      const holder = normalizeHolder(envHolder, user)
+      if (!isPerson(holder)) return { holder }
       warning = `[boards mcp] 忽略环境变量 BOARDS_HOLDER=${envHolder}：MCP 服务不能以 user: 身份运行，将使用下一个来源`
-    } else if (isAllowedMcpHolder(envHolder)) {
-      return { holder: envHolder }
+    } catch (error) {
+      warning = `[boards mcp] 忽略环境变量 BOARDS_HOLDER：${(error as Error).message}`
     }
   }
 
+  const owner = isHolderName(user) ? user : undefined
   const claudeSession = env.CLAUDE_CODE_SESSION_ID?.trim()
   if (claudeSession) {
-    const candidate = `claude:${claudeSession}`
-    if (isAllowedMcpHolder(candidate)) {
-      return { holder: candidate, warning }
-    }
+    try {
+      return { holder: buildHolder({ kind: 'agent', owner, client: 'claude', session: claudeSession }), warning }
+    } catch {}
   }
-
-  const safeUser = (env.USER ?? 'agent').replace(/[^A-Za-z0-9_.-]/g, '') || 'agent'
-  return { holder: `mcp:${safeUser}-${pid}`, warning }
+  return { holder: buildHolder({ kind: 'agent', owner, client: 'mcp', session: String(pid) }), warning }
 }

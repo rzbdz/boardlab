@@ -29,8 +29,31 @@ const targetInput: Schema = {
   required: ['target'],
   additionalProperties: false,
 }
+const moduleEventTypes = ['changed', 'scan', 'lease-granted', 'lease-stolen']
+const moduleEventSubscription: Schema = {
+  type: 'object',
+  properties: { types: { type: 'array', items: { type: 'string', enum: moduleEventTypes } } },
+  required: ['types'],
+  additionalProperties: false,
+}
 
 export const CONTRACTS: Record<string, ContractSpec> = {
+  'module.state@1': {
+    version: '1.0',
+    about: '模块自己的持久状态',
+    methods: {
+      get: { about: '读取模块状态', mutating: false, input: { type: 'object', properties: { key: { type: 'string', minLength: 1 } }, required: ['key'], additionalProperties: false } },
+      put: { about: '保存模块状态', mutating: false, input: { type: 'object', properties: { key: { type: 'string', minLength: 1 }, value: {}, secret: { type: 'boolean' } }, required: ['key', 'value'], additionalProperties: false } },
+      delete: { about: '删除模块状态', mutating: false, input: { type: 'object', properties: { key: { type: 'string', minLength: 1 } }, required: ['key'], additionalProperties: false } },
+    },
+  },
+  'module.events@1': {
+    version: '1.0',
+    about: '核心事件订阅',
+    methods: {
+      subscribe: { about: '订阅核心事件类型', mutating: false, input: moduleEventSubscription },
+    },
+  },
   'lab.target@1': {
     version: '1.0',
     about: '目标与别名',
@@ -64,6 +87,12 @@ export const CONTRACTS: Record<string, ContractSpec> = {
       log: { about: '读控制台历史', mutating: false, input: { type: 'object', properties: { lines: { type: 'integer', minimum: 1 } }, additionalProperties: false } },
     },
   },
+  /**
+   * Power control contract implemented by control modules.
+   * Slot capability convention: reset capability is derived from any non-empty trimmed string value under a key
+   * starting with `reset`, and download-mode capability from any non-empty trimmed string value under a key starting
+   * with the download-mode prefix.
+   */
   'lab.power@1': {
     version: '1.0',
     about: '目标的电源与复位',
@@ -121,13 +150,6 @@ export const CONTRACTS: Record<string, ContractSpec> = {
       } },
       present: { about: '看下载口是否在', mutating: false, input: { type: 'object', properties: { usbPath: { type: 'string', minLength: 1 } }, required: ['usbPath'], additionalProperties: false } },
       status: { about: '查询下载口设备状态', mutating: false, input: { type: 'object', properties: { usbPath: { type: 'string', minLength: 1 } }, required: ['usbPath'], additionalProperties: false } },
-    },
-  },
-  'lab.inventory@1': {
-    version: '1.0',
-    about: '一个后端认识的目标',
-    methods: {
-      list: { about: '列出后端的目标', mutating: false, input: nothing },
     },
   },
 }
