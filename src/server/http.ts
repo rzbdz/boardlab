@@ -369,16 +369,22 @@ export async function serve(service: BoardService, options: ServeOptions): Promi
       }
       return void api(request, response, { holder, local: false })
     }
-    if (request.method === 'GET' && pathname === '/' && options.frontend) {
-      const selected = service.modulesManager.get(options.frontend)
-      const frontend = selected?.manifest.ui?.frontend
-      if (selected?.enabled && frontend?.version === 1) {
-        const root = service.modulesManager.getModuleDir(options.frontend)
-        if (root && frontendEntryExists(root, frontend.entry)) {
-          response.writeHead(302, { Location: `./api/modules/${encodeURIComponent(options.frontend)}/ui/${frontend.entry}`, 'Cache-Control': 'no-store' })
-          response.end()
-          return
-        }
+    const workbench = (id: string): string | null => {
+      const mod = service.modulesManager.get(id)
+      const frontend = mod?.manifest.ui?.frontend
+      const root = mod?.enabled && service.modulesManager.getModuleDir(id)
+      return root && frontend?.version === 1 && frontendEntryExists(root, frontend.entry)
+        ? `./api/modules/${encodeURIComponent(id)}/ui/${frontend.entry}`
+        : null
+    }
+    if (request.method === 'GET' && pathname === '/') {
+      const { searchParams } = new URL(request.url ?? '/', 'http://boardd')
+      const selection = searchParams.get('frontend') ?? options.frontend
+      const selected = selection ? workbench(selection) : null
+      if (selected) {
+        response.writeHead(302, { Location: selected, 'Cache-Control': 'no-store' })
+        response.end()
+        return
       }
     }
     if (!options.uiDir) return send(response, 404, { error: '网页没有构建' })
