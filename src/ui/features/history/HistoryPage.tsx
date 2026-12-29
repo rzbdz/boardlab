@@ -21,6 +21,7 @@ export function HistoryPage() {
   const { you, refreshKey } = useShell()
   const [limit, setLimit] = useState(PAGE_STEP)
   const [data, setData] = useState<HistoryResponse | null>(null)
+  const [loadError, setLoadError] = useState<string | null>(null)
   const [loadingMore, setLoadingMore] = useState(false)
   const [query, setQuery] = useState('')
   const [onlyFailed, setOnlyFailed] = useState(false)
@@ -30,9 +31,12 @@ export function HistoryPage() {
 
   const load = useCallback(async (nextLimit: number, more = false) => {
     if (more) setLoadingMore(true)
+    setLoadError(null)
     try {
       const res = await api.history(nextLimit)
       setData(res)
+    } catch (error) {
+      setLoadError((error as Error).message)
     } finally {
       if (more) setLoadingMore(false)
     }
@@ -153,6 +157,7 @@ export function HistoryPage() {
       <div className="page-header">
         <div className="page-title-group">
           <h1 className="page-title">历史</h1>
+          <p className="page-sub">查看谁在什么时候使用过板子，以及执行了哪些操作。</p>
         </div>
       </div>
 
@@ -178,9 +183,21 @@ export function HistoryPage() {
           )}
         />
       </div>
+      {activeFilters.length > 0 && (
+        <div className="hist-filter-summary">
+          <span>已筛选：{activeFilters.join('、')}</span>
+          <Button variant="plain" onClick={resetAll}>重置搜索和筛选</Button>
+        </div>
+      )}
 
       {!data ? (
-        <Panel><EmptyState description="加载中…" /></Panel>
+        <Panel>
+          {loadError ? (
+            <div role="alert">
+              <EmptyState title="无法加载历史记录" description={loadError} action={<Button onClick={() => void load(limit)}>重试</Button>} />
+            </div>
+          ) : <div role="status"><EmptyState description="正在加载历史记录…" /></div>}
+        </Panel>
       ) : dayGroups.length === 0 ? (
         <Panel>
           <EmptyState
@@ -190,6 +207,12 @@ export function HistoryPage() {
         </Panel>
       ) : (
         <div className="stack-20">
+          {loadError && (
+            <div className="hist-recovery">
+              <span role="alert">无法刷新历史记录，当前仍显示上次加载的记录。</span>
+              <Button onClick={() => void load(limit)}>重试</Button>
+            </div>
+          )}
           {dayGroups.map(group => (
             <section key={group.key}>
               <div className="section-label">{group.label}</div>
