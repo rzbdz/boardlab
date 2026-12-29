@@ -58,7 +58,7 @@ function formatRemoteStatus(info: BoardlabUpdateInfo): { text: string, problem?:
 }
 
 export function SettingsPage() {
-  const { state, busy, run, confirm } = useShell()
+  const { state, modules, busy, run, confirm } = useShell()
   const syncCfg = state.moduleSync
   const boardlab = state.updates.boardlab
 
@@ -184,6 +184,21 @@ export function SettingsPage() {
           <span className="page-sub">版本更新与同步策略</span>
         </div>
       </div>
+
+      <Panel padded>
+        <div className="stack-16">
+          <div className="settings-card-title-wrap">
+            <h2 className="settings-card-title">工作台外观</h2>
+            <p className="settings-card-sub">选择已启用的前端。切换后会打开所选工作台。</p>
+          </div>
+          <div className="stack-16">
+            <a href="./?frontend=">SimpleUI</a>
+            {modules.filter(mod => mod.enabled && mod.manifest.ui?.frontend?.version === 1).map(mod => (
+              <a key={mod.manifest.id} href={`./?frontend=${encodeURIComponent(mod.manifest.id)}`}>{mod.manifest.name}</a>
+            ))}
+          </div>
+        </div>
+      </Panel>
 
       <Panel padded>
         <div className="stack-20">
