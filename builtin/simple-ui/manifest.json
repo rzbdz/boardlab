@@ -1,0 +1,10 @@
+{
+  "id": "simple-ui",
+  "name": "SimpleUI",
+  "category": "frontend",
+  "contracts": [],
+  "ui": {
+    "title": "SimpleUI",
+    "frontend": { "version": 1, "entry": "index.html" }
+  }
+}
