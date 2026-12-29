@@ -8,20 +8,20 @@ import {
   EmptyState,
   GroupedList,
   IconMore,
+  inChinese,
   Menu,
   Panel,
   Row,
   Segmented,
   SlotGlyph,
   StatusDot,
-  displayHolder,
   type SegmentedOption,
 } from '../../components/index.ts'
 import { findActiveConsoleModules } from '../modules/moduleHelpers.tsx'
 import { buildBoardMenu } from './boardMenu.ts'
 import { BoardPromptDialog, type BoardPrompt } from './BoardPromptDialog.tsx'
 import { BoardSheet, type BoardSheetTab } from './BoardSheet.tsx'
-import { getBoardRowMeta } from './boardState.ts'
+import { getBoardRowMeta, holderOn } from './boardState.ts'
 
 export function BoardsPage() {
   const { state, modules, you, busy, subRoute, run, confirm, navigate } = useShell()
@@ -130,7 +130,7 @@ export function BoardsPage() {
               {shownBoards.map(board => {
                 const meta = getBoardRowMeta(board, state.slots, you)
                 const nextWaiter = board.waiters[0]
-                const nextLabel = nextWaiter ? displayHolder(nextWaiter.holder, you).label : null
+                const nextLabel = nextWaiter ? holderOn(board, nextWaiter.holder, you).label : null
                 return (
                   <Row
                     key={board.name}
@@ -162,9 +162,9 @@ export function BoardsPage() {
                         ) : (
                           <Button
                             disabled={busy || !meta.canControl}
-                            onClick={() => void run(nextLabel ? `已放锁，已交给 ${nextLabel}` : '已放锁', () => api.unlock(board.name))}
+                            onClick={() => void run(nextLabel ? `已放锁，已交给${inChinese(nextLabel)}`.trimEnd() : '已放锁', () => api.unlock(board.name))}
                           >
-                            {nextLabel ? `放锁给 ${nextLabel}` : '放锁'}
+                            {nextLabel ? `放锁给${inChinese(nextLabel)}`.trimEnd() : '放锁'}
                           </Button>
                         )
                       ) : board.lease ? (

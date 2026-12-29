@@ -4,6 +4,7 @@ import { chmodSync, createWriteStream, existsSync, mkdtempSync, readFileSync, re
 import { tmpdir, userInfo } from 'node:os'
 import { basename, extname, join, resolve, sep } from 'node:path'
 import { pipeline } from 'node:stream/promises'
+import { HolderError, isHolder, normalizeHolder } from '../shared/holder.ts'
 import type { BoardEvent } from '../shared/types.ts'
 import { BoardMcpServer } from './mcp/http-transport.ts'
 import type { BoardMcpServerOptions } from './mcp/types.ts'
@@ -343,7 +344,8 @@ export async function serve(service: BoardService, options: ServeOptions): Promi
     ...options.mcpOptions,
     mcpToken: options.mcpToken ?? options.mcpOptions?.mcpToken,
   })
-  const human = `user:${userInfo().username}`
+  const osUser = userInfo().username
+  const human = `user:${osUser}`
   const hosts = [...new Set(['127.0.0.1', ...(options.hosts ?? [])])]
   const allowed = new Set([...hosts, 'localhost'].map(host => `${host}:${options.port}`))
   const isLoopbackHost = (host: string) => host === '127.0.0.1' || host === '::1' || host === 'localhost'
@@ -355,10 +357,13 @@ export async function serve(service: BoardService, options: ServeOptions): Promi
     if (request.method !== 'GET' && origin && !allowed.has(origin.replace(/^https?:\/\//, ''))) return send(response, 403, { error: '拒绝跨站请求' })
     const pathname = new URL(request.url ?? '/', 'http://boardd').pathname
     // People on the page name themselves so several of them can queue for one board; the default is the local user.
-    const name = String(request.headers[USER_HEADER] ?? '')
-    const holder = /^[A-Za-z0-9_.@-]{1,40}$/.test(name) ? `user:${name}` : human
+    const given = String(request.headers[USER_HEADER] ?? '')
+    const name = /^[A-Za-z0-9_.@-]{1,40}$/.test(given) && isHolder(`user:${given}`) ? given : null
+    const holder = name ? `user:${name}` : human
     if (pathname === '/mcp') {
-      return void mcp.handleHttp(request, response, { holder, local: false, listener }).catch(err => send(response, 500, { error: (err as Error).message }))
+      // An agent's owner is the person it names; only loopback may assume the user running boardd.
+      const owner = name ?? (listener === 'loopback' ? osUser : undefined)
+      return void mcp.handleHttp(request, response, { holder, owner, local: false, listener }).catch(err => send(response, 500, { error: (err as Error).message }))
     }
     if (pathname.startsWith('/api/')) {
       if (options.extraHandler) {
@@ -391,10 +396,17 @@ export async function serve(service: BoardService, options: ServeOptions): Promi
     serveStatic(options.uiDir, pathname, response)
   }
   const unix = createServer((request, response) => {
-    const holder = String(request.headers[HOLDER_HEADER] ?? human)
+    const given = request.headers[HOLDER_HEADER]
+    let holder = human
+    try {
+      if (typeof given === 'string') holder = normalizeHolder(given, osUser)
+    } catch (error) {
+      if (error instanceof HolderError) return send(response, 400, { error: error.message, code: 'invalid' })
+      throw error
+    }
     const pathname = new URL(request.url ?? '/', 'http://boardd').pathname
     if (pathname === '/mcp') {
-      return void mcp.handleHttp(request, response, { holder, local: true, listener: 'unix' }).catch(err => send(response, 500, { error: (err as Error).message }))
+      return void mcp.handleHttp(request, response, { holder, owner: osUser, local: true, listener: 'unix' }).catch(err => send(response, 500, { error: (err as Error).message }))
     }
     void api(request, response, { holder, local: true })
   })

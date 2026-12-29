@@ -9,6 +9,7 @@ import { ModuleManager } from '../src/server/modules/manager.ts'
 import { KernelError } from '../src/kernel/errors.ts'
 import type { ModuleManifest } from '../src/server/modules/types.ts'
 import { HUB_DIR, hubModule } from './helpers/hub.ts'
+import { freePort } from './helpers/ports.ts'
 
 const CUSTOM_SLOTS_HUB_DIR = hubModule('control/custom-slots')
 const CONSOLE_SERIAL_MUX_HUB_DIR = hubModule('console/serial-mux')
@@ -1469,14 +1470,14 @@ rl.on('line', line => { if (line.trim()) { const m = JSON.parse(line); process.s
     let boarddB: Awaited<ReturnType<typeof startBoardd>> | null = null
     try {
       delete process.env.BOARDS_MODULES_DIR
-      const portA = 39800 + Math.floor(Math.random() * 200)
+      const portA = await freePort()
       boarddA = await startBoardd({ stateDir: stateA, port: portA, uiDir: null })
       const resA = await fetch(`http://127.0.0.1:${portA}/api/modules`)
       const jsonA = await resA.json() as { modules: Array<{ manifest: { id: string } }> }
       expect(jsonA.modules).toEqual([])
 
       process.env.BOARDS_MODULES_DIR = customHub
-      const portB = portA + 1
+      const portB = await freePort()
       boarddB = await startBoardd({ stateDir: stateB, port: portB, uiDir: null })
       const resB = await fetch(`http://127.0.0.1:${portB}/api/modules`)
       const jsonB = await resB.json() as { modules: Array<{ manifest: { id: string } }> }

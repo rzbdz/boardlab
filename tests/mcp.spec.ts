@@ -1,5 +1,6 @@
 import { execFileSync, spawn } from 'node:child_process'
 import { mkdirSync, writeFileSync } from 'node:fs'
+import { userInfo } from 'node:os'
 import { join, resolve } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { pathToFileURL } from 'node:url'
@@ -11,6 +12,7 @@ import { validateManifest } from '../src/server/modules/marketplace.ts'
 import { BoardService } from '../src/server/service.ts'
 import { Bench } from './fakes/bench.ts'
 import { makeTempDir, mcpPost, setupEnv } from './helpers/mcp-env.ts'
+import { freePort } from './helpers/ports.ts'
 
 describe('BoardLab MCP server (Streamable HTTP & stdio)', () => {
   it('supports initialize, tools/list, resources, prompts, updateNotice piggyback, auto lease tokens, and session lifecycle over HTTP /mcp', async () => {
@@ -422,7 +424,7 @@ rl.on('line', line => {
     })
     await service.installModule('user:troy', { localPath: modDir, mode: 'link' })
 
-    const port = 39600 + Math.floor(Math.random() * 400)
+    const port = await freePort()
     const socketPath = join(root, 'boardd.sock')
     const server = await serve(service, { port, socketPath, uiDir: null })
     const baseUrl = `http://127.0.0.1:${port}`
@@ -525,7 +527,7 @@ rl.on('line', line => {
       }, { 'Mcp-Session-Id': sid })
       expect(voltOk.json.result.isError).toBeUndefined()
       expect(voltOk.json.result.structuredContent.volts).toBe(3.3)
-      expect(voltOk.json.result.structuredContent.leaseHolder).toMatch(/^mcp:phase3-test-/)
+      expect(voltOk.json.result.structuredContent.leaseHolder).toMatch(new RegExp(`^agent:${userInfo().username}:phase3-test/[0-9a-f]{8}$`))
 
       await mcpPost(baseUrl, {
         jsonrpc: '2.0',

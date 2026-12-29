@@ -5,6 +5,7 @@
 import { createHash, timingSafeEqual } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { BoardService } from '../service.ts'
+import { HolderError } from '../../shared/holder.ts'
 import { resolveHttpHolder } from './identity.ts'
 import { McpServer } from './server.ts'
 import { SessionStore } from './sessions.ts'
@@ -40,7 +41,7 @@ export class BoardMcpServer {
     this.rpc.broadcastToolsChanged()
   }
 
-  createSession(holderHint?: string, clientName?: string, opts?: { fromUnix?: boolean }): McpSession {
+  createSession(holderHint?: string, clientName?: string, opts?: { fromUnix?: boolean, owner?: string }): McpSession {
     return this.sessions.createSession(holderHint, clientName, opts)
   }
 
@@ -170,13 +171,21 @@ export class BoardMcpServer {
     request.socket.once('close', onSocketClose)
     response.once('finish', () => request.socket?.off('close', onSocketClose))
 
-    const explicitHolder = resolveHttpHolder(request.headers['x-boards-holder'], caller)
+    let explicitHolder: string | undefined
+    try {
+      explicitHolder = resolveHttpHolder(request.headers['x-boards-holder'], caller)
+    } catch (error) {
+      if (!(error instanceof HolderError)) throw error
+      response.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' })
+      response.end(JSON.stringify({ jsonrpc: '2.0', id: null, error: { code: -32602, message: error.message } }))
+      return
+    }
 
     const isInit = !Array.isArray(parsed) && Boolean(parsed && typeof parsed === 'object' && (parsed as { method?: unknown }).method === 'initialize')
     let session: McpSession | undefined
     if (isInit) {
       const clientInfo = ((parsed as { params?: { clientInfo?: { name?: string } } }).params?.clientInfo)
-      session = this.createSession(explicitHolder, clientInfo?.name, { fromUnix: caller.listener === 'unix' })
+      session = this.createSession(explicitHolder, clientInfo?.name, { fromUnix: caller.listener === 'unix', owner: caller.owner })
     } else if (rawSessionId) {
       session = this.getSession(rawSessionId)
       if (!session) {
@@ -185,7 +194,7 @@ export class BoardMcpServer {
         return
       }
     } else {
-      session = this.sessions.createStatelessSession(explicitHolder)
+      session = this.sessions.createStatelessSession(explicitHolder, caller.owner)
     }
 
     const sessionHeader: Record<string, string> = session.stateless ? {} : { 'Mcp-Session-Id': session.id }

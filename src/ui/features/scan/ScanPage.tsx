@@ -10,7 +10,9 @@ import {
   Panel,
   Row,
   SlotGlyph,
+  beforeChinese,
   displayHolder,
+  inChinese,
   type SlotTone,
 } from '../../components/index.ts'
 import { ProposalSection } from './ProposalSection.tsx'
@@ -64,7 +66,7 @@ export function ScanPage() {
       const holder = displayHolder(b.lease!.holder, you).label
       return holder === '你'
         ? `${b.name} 正被你加锁，放锁后才能扫描`
-        : `${b.name} 正被 ${holder} 加锁，放锁后才能扫描`
+        : `${b.name} 正被${inChinese(holder)}加锁，放锁后才能扫描`
     }
     if (blocked.length > 1) {
       return `${blocked.map(b => b.name).join('、')} 正被加锁，放锁后才能扫描`
@@ -119,7 +121,7 @@ export function ScanPage() {
                 if (!slot.canFastboot) metaParts.push('只能复位')
                 if (locked) {
                   const holder = displayHolder(board!.lease!.holder, you).label
-                  metaParts.push(holder === '你' ? '你在用' : `${holder} 在用`)
+                  metaParts.push(holder === '你' ? '你在用' : `${beforeChinese(holder)}在用`)
                 }
                 if (!board && metaParts.length === 0) metaParts.push('空槽位')
 

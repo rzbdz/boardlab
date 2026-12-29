@@ -1,11 +1,12 @@
 /** boards CLI. Talks to boardd over its Unix socket; `boards serve` runs boardd itself. */
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, realpathSync } from 'node:fs'
 import { request } from 'node:http'
 import { dirname, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline/promises'
 import { fileURLToPath } from 'node:url'
 import { BoardsApiError, BoardsClient, DEFAULT_PORT, defaultStateDir, socketPathFor } from '../shared/client.ts'
-import type { Board, Scan, State } from '../shared/types.ts'
+import type { Scan, State } from '../shared/types.ts'
+import { actorText, cliHolder, leaseText, TokenStore } from './holder.ts'
 
 const USAGE = `用法：boards <命令> [参数] [--json] [--as <持有人>]
 
@@ -41,7 +42,8 @@ const USAGE = `用法：boards <命令> [参数] [--json] [--as <持有人>]
   remove <board> | export
   serve [--port ${DEFAULT_PORT}] [--host <额外监听地址,…>] [--state-dir <dir>] [--frontend <模块 ID>]
 
-持有人默认是 user:$USER；agent 用 --as claude:<会话>、--as codex:<会话> 或环境变量 BOARDS_HOLDER。`
+持有人默认是 user:$USER；agent 用 --as agent:<客户端>/<会话>（主人默认是 $USER，例如 --as agent:codex/s1）
+或环境变量 BOARDS_HOLDER。旧写法 claude:<会话> 等同于 agent:$USER:claude/<会话>。`
 
 interface Args { positional: string[], flags: Map<string, string | true>, multi: Map<string, string[]> }
 
@@ -76,39 +78,17 @@ export function parseDuration(text: string): number {
 
 const splitTarget = (target: string) => { const [board, die] = target.split('.', 2) as [string, string | undefined]; return { board, die } }
 
-/** Lease tokens this user's CLI obtained, so later commands of the same holder can prove the lease. */
-class TokenStore {
-  constructor(private readonly file: string) {}
-  private read(): Record<string, string> { try { return JSON.parse(readFileSync(this.file, 'utf8')) } catch { return {} } }
-  private write(data: Record<string, string>) {
-    mkdirSync(dirname(this.file), { recursive: true, mode: 0o700 })
-    writeFileSync(this.file, JSON.stringify(data, null, 2), { mode: 0o600 })
-    chmodSync(this.file, 0o600)
-  }
-  get(holder: string, board: string) { return this.read()[`${holder} ${board}`] ?? null }
-  set(holder: string, board: string, token: string | null) {
-    const data = this.read()
-    if (token) data[`${holder} ${board}`] = token; else delete data[`${holder} ${board}`]
-    this.write(data)
-  }
-}
-
 /** While the lock is held only this token gets input past the board's console input gate. */
 function gateHint(gateToken: string | null) {
   if (gateToken) console.log(`直接连接串口守护进程输入时带上令牌 ${gateToken}；不带令牌只能看输出`)
 }
 
-function leaseText(board: Board) {
-  const queue = board.waiters.length ? `；排队：${board.waiters.map((waiter, index) => `${index + 1}. ${waiter.holder}`).join(' ')}` : ''
-  return board.lease ? `${board.lease.holder} 使用中（${board.lease.purpose}）${queue}` : `空闲${queue}`
-}
-
-function printState(state: State) {
+function printState(state: State, you: string) {
   for (const board of state.boards) {
     const place = board.remote
       ? `[远端 ${board.remote.peerLabel}${board.remote.remoteSlot !== null ? ` 槽位${board.remote.remoteSlot}` : ''}]`
       : board.slot === null ? '  -' : `[${board.slot}]`
-    console.log(`${place} ${board.name}  ${board.product ?? '型号未知'}  ${leaseText(board)}`)
+    console.log(`${place} ${board.name}  ${board.product ?? '型号未知'}  ${leaseText(board, you)}`)
     for (const chip of board.chips) {
       if (board.remote) { console.log(`      ${chip.die}: 远端串口（${chip.online ? '在线' : '离线'}）  下载口 ${chip.downloadUsbPath ?? '-'}`); continue }
       console.log(`      ${chip.die}: 串口 ${chip.serialPath ?? '-'}${chip.alias ? `（${chip.alias}${chip.online ? '' : '，未绑定设备'}）` : ''}  下载口 ${chip.downloadUsbPath ?? '-'}${chip.usbId ? ` (${chip.usbId})` : ''}`)
@@ -229,7 +209,7 @@ export async function main(argv: string[]) {
     return
   }
 
-  const holder = flag('as') ?? process.env.BOARDS_HOLDER ?? `user:${process.env.USER ?? 'unknown'}`
+  const holder = cliHolder(flag('as'), process.env)
   const client = new BoardsClient(socketPathFor(stateDir), holder)
   const tokens = new TokenStore(join(stateDir, 'cli-tokens.json'))
   const target = rest[0] ? splitTarget(rest[0]) : null
@@ -237,14 +217,14 @@ export async function main(argv: string[]) {
   const token = () => tokens.get(holder, need().board)
 
   switch (command) {
-    case 'list': { const state = await client.state(); return out(state, () => printState(state)) }
+    case 'list': { const state = await client.state(); return out(state, () => printState(state, holder)) }
     case 'show': {
       const detail = await client.board(need().board)
       return out(detail, () => {
-        printState({ boards: [detail.board], slots: [], proposals: [], now: new Date().toISOString() } as unknown as State)
+        printState({ boards: [detail.board], slots: [], proposals: [], now: new Date().toISOString() } as unknown as State, holder)
         if (detail.board.notes) console.log(`\n备注：\n${detail.board.notes}`)
         console.log('\n最近操作：')
-        for (const action of detail.actions.slice(0, 15)) console.log(`  ${action.at}  ${action.actor}  ${action.kind}${action.detail ? ` ${action.detail}` : ''}${action.ok ? '' : `  失败：${action.message}`}`)
+        for (const action of detail.actions.slice(0, 15)) console.log(`  ${action.at}  ${actorText(action.actor, holder)}  ${action.kind}${action.detail ? ` ${action.detail}` : ''}${action.ok ? '' : `  失败：${action.message}`}`)
       })
     }
     case 'lock': {

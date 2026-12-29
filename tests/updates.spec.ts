@@ -14,6 +14,7 @@ import { BoardsClient } from '../src/shared/client.ts'
 import { compareSemver } from '../src/shared/semver.ts'
 import type { ModuleManifest, RegistryDocument, UpdateChannel, UpgradeResult } from '../src/shared/types.ts'
 import { Bench } from './fakes/bench.ts'
+import { freePort } from './helpers/ports.ts'
 
 const cleanupDirs: string[] = []
 afterEach(() => {
@@ -233,7 +234,7 @@ describe('BoardLab updates, ignores, channels, and lock-gated upgrade', () => {
     await service.installModule('user:troy', { id: 'tools-beta', sourceId: 'test-hub' })
     service.addBoard('user:troy', { name: 'k3-test', chips: [{ die: 'die0', serialPath: '/dev/ttyUSB0', alias: 'k3-test' }] })
 
-    const port = 39100 + Math.floor(Math.random() * 500)
+    const port = await freePort()
     const socketPath = join(root, 'boardd.sock')
     const server = await serve(service, {
       port,

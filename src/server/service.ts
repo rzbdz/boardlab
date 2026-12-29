@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs'
 import { basename, isAbsolute } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { compareSemver } from '../shared/semver.ts'
+import { HolderError, isHolder, isPerson } from '../shared/holder.ts'
 import type {
   Action, Board, BoardDetail, BoardEvent, BoardMode, BoardlabUpdateInfo, Chip, FastbootStatus, Firmware, Lease,
   LocalModulePreview, LockResult, MarketModule, ModuleConfigState, ModuleInfo, ModuleSource, ModuleSyncSettings, ModuleUiFileState, ModuleUpdateItem,
@@ -72,14 +73,12 @@ const BOOT_TIMING: BootTiming = { firstMs: 8_000, laterMs: 3_000, waitMs: 20_000
 /** A kernel FIT is tens of MB. */
 const BOOT_STAGE_TIMEOUT_MS = 120_000
 
-const HOLDER = /^(user|claude|codex|dsh|workspace|mcp|agent):[^\s]{1,120}$/
 const BOARD_NAME = /^[A-Za-z0-9_.-]{1,64}$/
 const SCRIPT_LIMIT = 64 * 1024
 const ANSI = /\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07]*(\x07|\x1b\\)|\x1b[@-Z\\-_]/g
 
 const NO_CONSOLE_MODULE_ERROR = '没有启用的控制台模块，请先在「模块」中安装并启用控制台模块'
 
-export const isHuman = (holder: string) => holder.startsWith('user:')
 /** Printable text only: ANSI sequences and control bytes go, so a K3 ROM banner's leading NULs cannot cut stored text short. */
 export const stripAnsi = (text: string) => text.replace(ANSI, '').replace(/\r(?!\n)/g, '').replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '')
 const hash = (token: string) => createHash('sha256').update(token).digest('hex')
@@ -387,7 +386,7 @@ export class BoardService {
    * lock re-issues its token.
    */
   async lock(target: string, holder: string, purpose: string, options: { queue?: 'none' | 'join' | 'wait', signal?: AbortSignal } = {}): Promise<LockResult> {
-    if (!HOLDER.test(holder)) throw new BoardError('invalid', `持有人格式不对：${holder}`)
+    if (!isHolder(holder)) throw new BoardError('invalid', new HolderError(holder).message)
     if (!purpose.trim()) throw new BoardError('invalid', '请写明用途')
     const mode = options.queue ?? 'none'
     const ext = this.externalOf(target)
@@ -475,7 +474,7 @@ export class BoardService {
   authorize(target: string, caller: { holder: string, token?: string | null }): Lease {
     const held = this.heldLease(target)
     if (!held) throw new BoardError('locked', `请先拿 ${target} 的锁`)
-    const ok = caller.token ? hash(caller.token) === held.tokenHash : isHuman(caller.holder) && caller.holder === held.holder
+    const ok = caller.token ? hash(caller.token) === held.tokenHash : isPerson(caller.holder) && caller.holder === held.holder
     if (!ok) throw new BoardError('locked', `${target} 正被 ${held.holder} 使用（${held.purpose}）`)
     const { tokenHash: _, gateToken: __, ...lease } = held
     return lease
@@ -503,7 +502,7 @@ export class BoardService {
 
   /** People may take a lock from its holder with a recorded reason; the queue keeps its order. */
   steal(target: string, holder: string, reason: string, purpose = '抢锁'): LockResult {
-    if (!isHuman(holder)) throw new BoardError('forbidden', '只有人可以抢锁')
+    if (!isPerson(holder)) throw new BoardError('forbidden', '只有人可以抢锁')
     if (!reason.trim()) throw new BoardError('invalid', '抢锁必须写明原因')
     const result = transaction(this.db, () => {
       this.assertTarget(target)
@@ -521,7 +520,7 @@ export class BoardService {
   }
 
   async stealTarget(target: string, holder: string, reason: string, purpose = '抢锁'): Promise<LockResult> {
-    if (!isHuman(holder)) throw new BoardError('forbidden', '只有人可以抢锁')
+    if (!isPerson(holder)) throw new BoardError('forbidden', '只有人可以抢锁')
     if (!reason.trim()) throw new BoardError('invalid', '抢锁必须写明原因')
     const ext = this.externalOf(target)
     if (ext) {

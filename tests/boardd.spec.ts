@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { request } from 'node:http'
-import { tmpdir } from 'node:os'
+import { tmpdir, userInfo } from 'node:os'
 import { join } from 'node:path'
 import { BoardsClient } from '../src/shared/client.ts'
 import { parseArgs } from '../src/cli/main.ts'
@@ -12,6 +12,7 @@ import { serve } from '../src/server/http.ts'
 import { BoardService, type ServiceOptions } from '../src/server/service.ts'
 import { slotCapabilities } from '../src/server/slots.ts'
 import { Bench } from './fakes/bench.ts'
+import { freePort } from './helpers/ports.ts'
 
 let dir: string
 let services: BoardService[] = []
@@ -97,28 +98,36 @@ describe('inventory', () => {
 describe('leases', () => {
   it('accepts codex agent holders', async () => {
     const svc = service()
-    const lease = await svc.lock('com260', 'codex:session-1', '调试')
-    expect(lease.lease?.holder).toBe('codex:session-1')
-    svc.unlock('com260', { holder: 'codex:session-1', token: lease.token })
+    const lease = await svc.lock('com260', 'agent:troy:codex/session-1', '调试')
+    expect(lease.lease?.holder).toBe('agent:troy:codex/session-1')
+    svc.unlock('com260', { holder: 'agent:troy:codex/session-1', token: lease.token })
+  })
+
+  it('takes holders only in their full form; the entry points normalize them', async () => {
+    const svc = service()
+    for (const holder of ['codex:session-1', 'gemini:x', 'USER:troy', ' user:troy', 'user:a b']) {
+      await expect(svc.lock('com260', holder, '调试')).rejects.toThrow(/持有人格式不对.*agent:<主人>:<客户端>\/<会话>/)
+    }
+    expect(svc.board('com260').lease).toBeNull()
   })
 
   it('lets only the holder operate and never expires a lock', async () => {
     let now = Date.parse('2026-10-28T10:00:00Z')
     const bench = new Bench([])
     const svc = service(bench, () => now)
-    const agent = await svc.lock('com260', 'claude:s1', '看启动日志')
-    await expect(svc.lock('com260', 'user:troy', 'x')).rejects.toThrow(/正被 claude:s1 使用/)
-    await expect(svc.reset('com260', { holder: 'claude:s1' })).rejects.toThrow(/正被 claude:s1 使用/)
+    const agent = await svc.lock('com260', 'agent:troy:claude/s1', '看启动日志')
+    await expect(svc.lock('com260', 'user:troy', 'x')).rejects.toThrow(/正被 agent:troy:claude\/s1 使用/)
+    await expect(svc.reset('com260', { holder: 'agent:troy:claude/s1' })).rejects.toThrow(/正被 agent:troy:claude\/s1 使用/)
     await expect(svc.reset('com260', { holder: 'user:troy' })).rejects.toThrow(/正被/)
-    await svc.reset('com260', { holder: 'claude:s1', token: agent.token })
+    await svc.reset('com260', { holder: 'agent:troy:claude/s1', token: agent.token })
     expect(bench.calls).toEqual(['switch.ctrl_001_board_1_reset'])
     now += 30 * 24 * 3_600_000
-    expect(svc.board('com260').lease!.holder).toBe('claude:s1')
+    expect(svc.board('com260').lease!.holder).toBe('agent:troy:claude/s1')
     // Asking again while holding re-issues the token; the old one stops working.
-    const again = await svc.lock('com260', 'claude:s1', '看启动日志')
+    const again = await svc.lock('com260', 'agent:troy:claude/s1', '看启动日志')
     expect(again.lease!.id).toBe(agent.lease!.id)
-    expect(() => svc.authorize('com260', { holder: 'claude:s1', token: agent.token })).toThrow(/正被/)
-    svc.authorize('com260', { holder: 'claude:s1', token: again.token })
+    expect(() => svc.authorize('com260', { holder: 'agent:troy:claude/s1', token: agent.token })).toThrow(/正被/)
+    svc.authorize('com260', { holder: 'agent:troy:claude/s1', token: again.token })
   })
 
   it('queues people first come, first served and hands the lock over on release', async () => {
@@ -159,30 +168,30 @@ describe('leases', () => {
   it('waits in the queue and leaves it when the waiting connection goes away', async () => {
     const svc = service()
     await svc.lock('com260', 'user:troy', '调试')
-    const granted = svc.lock('com260', 'claude:a', '排队', { queue: 'wait' })
+    const granted = svc.lock('com260', 'agent:troy:claude/a', '排队', { queue: 'wait' })
     const abort = new AbortController()
-    const leaving = svc.lock('com260', 'claude:b', '排队', { queue: 'wait', signal: abort.signal })
+    const leaving = svc.lock('com260', 'agent:troy:claude/b', '排队', { queue: 'wait', signal: abort.signal })
     await new Promise(resolve => setTimeout(resolve, 5))
     abort.abort()
     await expect(leaving).rejects.toThrow(/停止排队/)
-    expect(svc.board('com260').waiters.map(waiter => waiter.holder)).toEqual(['claude:a'])
+    expect(svc.board('com260').waiters.map(waiter => waiter.holder)).toEqual(['agent:troy:claude/a'])
     svc.unlock('com260', { holder: 'user:troy' })
     const result = await granted
-    expect(result.lease!.holder).toBe('claude:a')
-    svc.authorize('com260', { holder: 'claude:a', token: result.token })
+    expect(result.lease!.holder).toBe('agent:troy:claude/a')
+    svc.authorize('com260', { holder: 'agent:troy:claude/a', token: result.token })
   })
 
   it('allows only people to steal, with a reason, and tells the previous holder', async () => {
     const svc = service()
     const events: unknown[] = []
     svc.events.on('event', event => events.push(event))
-    const agent = await svc.lock('com260', 'claude:s1', '长任务')
-    expect(() => svc.steal('com260', 'claude:s2', '急用')).toThrow(/只有人/)
+    const agent = await svc.lock('com260', 'agent:troy:claude/s1', '长任务')
+    expect(() => svc.steal('com260', 'agent:troy:claude/s2', '急用')).toThrow(/只有人/)
     expect(() => svc.steal('com260', 'user:troy', ' ')).toThrow(/原因/)
     svc.steal('com260', 'user:troy', '板子卡死，需要手动处理')
     expect(svc.board('com260').lease!.holder).toBe('user:troy')
-    expect(events).toContainEqual({ type: 'lease-stolen', board: 'com260', from: 'claude:s1', by: 'user:troy', reason: '板子卡死，需要手动处理' })
-    expect(() => svc.authorize('com260', { holder: 'claude:s1', token: agent.token })).toThrow(/正被 user:troy/)
+    expect(events).toContainEqual({ type: 'lease-stolen', board: 'com260', from: 'agent:troy:claude/s1', by: 'user:troy', reason: '板子卡死，需要手动处理' })
+    expect(() => svc.authorize('com260', { holder: 'agent:troy:claude/s1', token: agent.token })).toThrow(/正被 user:troy/)
   })
 })
 
@@ -191,9 +200,9 @@ describe('power buttons', () => {
     const bench = new Bench([])
     const sleeps: Array<{ ms: number, calls: number, done: () => void }> = []
     const svc = service(bench, undefined, ms => new Promise(resolve => { sleeps.push({ ms, calls: bench.calls.length, done: resolve }) }))
-    const lease = await svc.lock('com260', 'claude:s1', '内存启动')
+    const lease = await svc.lock('com260', 'agent:troy:claude/s1', '内存启动')
     let returned = false
-    const pressed = svc.fastboot('com260', { holder: 'claude:s1', token: lease.token }).then(() => { returned = true })
+    const pressed = svc.fastboot('com260', { holder: 'agent:troy:claude/s1', token: lease.token }).then(() => { returned = true })
     while (!sleeps.length) await new Promise(resolve => setTimeout(resolve, 1))
     // The wait comes after the button press, and the board is not in fastboot until it ends.
     expect(sleeps.map(({ ms, calls }) => ({ ms, calls }))).toEqual([{ ms: 6_000, calls: 1 }])
@@ -205,7 +214,7 @@ describe('power buttons', () => {
     await pressed
     expect(svc.board('com260').mode).toBe('fastboot')
 
-    await svc.reset('com260', { holder: 'claude:s1', token: lease.token })
+    await svc.reset('com260', { holder: 'agent:troy:claude/s1', token: lease.token })
     expect(sleeps).toHaveLength(1)
     const actions = svc.history().actions
     expect(actions.find(a => a.kind === 'fastboot')).toMatchObject({ ok: true, detail: '槽位 1' })
@@ -217,16 +226,16 @@ describe('serial gates', () => {
   it('lets only the holder type into a locked board and opens the port again on release', async () => {
     const bench = new Bench([])
     const svc = service(bench)
-    const lock = await svc.lock('com260', 'claude:s1', '调内核')
+    const lock = await svc.lock('com260', 'agent:troy:claude/s1', '调内核')
     await svc.syncGates('com260')
-    expect(bench.gates.get('com260')).toEqual({ token: lock.gateToken, note: 'claude:s1 正在使用 com260（调内核）' })
+    expect(bench.gates.get('com260')).toEqual({ token: lock.gateToken, note: 'agent:troy:claude/s1 正在使用 com260（调内核）' })
     // boardd presents the gate token itself, so the holder's input through boardd passes.
-    await svc.send('com260', { holder: 'claude:s1', token: lock.token }, { text: 'uname -a', timeoutMs: 20 })
+    await svc.send('com260', { holder: 'agent:troy:claude/s1', token: lock.token }, { text: 'uname -a', timeoutMs: 20 })
     expect(bench.sent.map(item => item.data)).toEqual(['uname -a\n'])
     // Asking for the lock again re-issues the lease token but keeps the gate token.
-    const again = await svc.lock('com260', 'claude:s1', '调内核')
+    const again = await svc.lock('com260', 'agent:troy:claude/s1', '调内核')
     expect(again.gateToken).toBe(lock.gateToken)
-    svc.unlock('com260', { holder: 'claude:s1', token: again.token })
+    svc.unlock('com260', { holder: 'agent:troy:claude/s1', token: again.token })
     await svc.syncGates('com260')
     expect(bench.gates.has('com260')).toBe(false)
   })
@@ -692,9 +701,9 @@ describe('console and firmware', () => {
     svc.addBoard('user:troy', { name: 'com260', slot: 1, chips: [{ serialPath: '/dev/ttyUSB1', alias: 'com260', downloadUsbPath: '3-2.3' }] })
     const files = ['FSBL.bin', 'u-boot-opensbi.itb', 'Image.itb'].map(name => { const file = join(dir, name); writeFileSync(file, name); return file })
     const fsbl = shipFirmware('fsbl', 'shipped FSBL')
-    await expect(svc.boot('com260', { holder: 'claude:s1' }, { files })).rejects.toThrow(/请先拿/)
-    const { token } = await svc.lock('com260', 'claude:s1', '内存启动内核')
-    const claude = { holder: 'claude:s1', token }
+    await expect(svc.boot('com260', { holder: 'agent:troy:claude/s1' }, { files })).rejects.toThrow(/请先拿/)
+    const { token } = await svc.lock('com260', 'agent:troy:claude/s1', '内存启动内核')
+    const claude = { holder: 'agent:troy:claude/s1', token }
     await expect(svc.boot('com260', claude, { files: ['FSBL.bin'] })).rejects.toThrow(/绝对路径/)
     const output = await svc.boot('com260', claude, { files })
     expect(order).toEqual(files)
@@ -818,15 +827,15 @@ describe('scan', () => {
   it('needs confirmation and every lease up front', async () => {
     const svc = service(new Bench(wiring))
     await expect(svc.startScan('user:troy', { confirmed: false })).rejects.toThrow(/确认/)
-    await svc.lock('com260', 'claude:x', '忙')
-    await expect(svc.startScan('user:troy', { confirmed: true })).rejects.toThrow(/com260 正被 claude:x/)
+    await svc.lock('com260', 'agent:troy:claude/x', '忙')
+    await expect(svc.startScan('user:troy', { confirmed: true })).rejects.toThrow(/com260 正被 agent:troy:claude\/x/)
   })
 
   it('does not start while any board is held, even outside its scope or by the scanner', async () => {
     const svc = service(new Bench(wiring))
-    const agent = await svc.lock('com260', 'claude:x', '忙')
-    await expect(svc.startScan('user:troy', { slots: [0], confirmed: true })).rejects.toThrow(/com260 正被 claude:x 使用，扫描未开始/)
-    svc.unlock('com260', { holder: 'claude:x', token: agent.token })
+    const agent = await svc.lock('com260', 'agent:troy:claude/x', '忙')
+    await expect(svc.startScan('user:troy', { slots: [0], confirmed: true })).rejects.toThrow(/com260 正被 agent:troy:claude\/x 使用，扫描未开始/)
+    svc.unlock('com260', { holder: 'agent:troy:claude/x', token: agent.token })
     await svc.lock('com260', 'user:troy', '自己拿着')
     await expect(svc.startScan('user:troy', { slots: [0], confirmed: true })).rejects.toThrow(/com260 正被 user:troy/)
   })
@@ -1026,12 +1035,12 @@ describe('boardd API', () => {
   it('serves the CLI over the Unix socket, listens on opted-in hosts and refuses foreign ones', async () => {
     const svc = service()
     const socketPath = join(dir, 'boardd.sock')
-    const port = 38000 + Math.floor(Math.random() * 1000)
+    const port = await freePort()
     const running = await serve(svc, { port, hosts: ['127.0.0.2'], socketPath, uiDir: null })
     try {
       const agent = new BoardsClient(socketPath, 'claude:s9')
       const lock = await agent.lock('com260', '读日志')
-      expect(lock.lease!.holder).toBe('claude:s9')
+      expect(lock.lease!.holder).toBe(`agent:${userInfo().username}:claude/s9`)
       await expect(new BoardsClient(socketPath, 'claude:other').reset('com260')).rejects.toMatchObject({ status: 423 })
       await agent.unlock('com260', lock.token)
       const ok = await fetch(`http://127.0.0.1:${port}/api/state`)
@@ -1212,7 +1221,7 @@ describe('kernel runs API', () => {
   it('lists runs, targets and leases and answers 404 for unknown ones', async () => {
     const svc = service()
     const socketPath = join(dir, 'runs.sock')
-    const port = 39000 + Math.floor(Math.random() * 1000)
+    const port = await freePort()
     const running = await serve(svc, { port, socketPath, uiDir: null })
     try {
       const client = new BoardsClient(socketPath, 'user:troy')

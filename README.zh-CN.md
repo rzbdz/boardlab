@@ -190,7 +190,7 @@ boards mcp config
 针对 AI Agent 的关键机制与安全约束（详见 [src/server/mcp/AGENTS.md](src/server/mcp/AGENTS.md)）：
 
 - **动态工具与只读资源** — 自动暴露内置 `board_*`、`boardlab_*` 工具与已启用模块动态注册的 `mod_*` 工具，并提供 `boardlab://state`、`boardlab://updates`、`boardlab://firmware`、`boardlab://boards/{name}/log` 等只读资源。
-- **非人类身份隔离** — MCP 会话的持有人固定为 `claude:<会话>`、`dsh:...`、`workspace:...`、`agent:...` 或 `mcp:...`，严禁使用 `user:*` 身份，从协议层杜绝 Agent 调用抢锁（`steal`）等仅限人工的操作。
+- **非人类身份隔离** — MCP 会话始终以 agent 身份 `agent:<主人>:<客户端>/<会话>` 行事，从不是人：请求的 `user:*` 持有人会被替换为生成的 agent 持有人，`boards mcp --as user:*` 直接拒绝，从协议层杜绝 Agent 调用抢锁（`steal`）等仅限人工的操作。
 - **会话级租约托管与自动回收** — `board_lock` 成功后，租约令牌由会话在服务端自动保管，后续工具调用无需手动传参。当会话断开、关闭或过期时，`boardd` 会自动释放该会话持有的全部锁并撤销其排队（不自动复位开发板）。
 - **受限等待时长** — `board_lock` 开启 `wait: true` 时最长等待 1 小时，超时自动退出队列并返回明确错误。
 
@@ -218,7 +218,7 @@ ln -sf "$PWD/skills/boards" ~/.claude/skills/boards
 | 查看状态、实时读取串口输出、查看串口回滚日志与操作历史 | 否 |
 | 串口输入、硬件复位、进入下载模式、内存启动、刷写分区 | 是 |
 
-- **持有人标识** — 格式为 `user:<名字>`、`claude:<会话>`、`dsh:<对话>`、`workspace:<项目>/<成员>`、`agent:<id>` 或 `mcp:<客户端>-<会话>`。
+- **持有人标识** — 人是 `user:<名字>`，agent 是 `agent:<主人>:<客户端>/<会话>`；来自其他 BoardLab 主机的持有人以 `@<来源>` 结尾。调用方可以省略主人（`agent:codex/s1`）；旧写法 `claude:<id>`、`codex:<id>`、`mcp:<id>`、`dsh:<id>`、`workspace:<id>` 仍然可用，等同于 `agent:<主人>:claude/<id>` 等。详见 [docs/identity.md](docs/identity.md)。
 - **无硬性超时** — 租约锁不设固定倒计时，一直维持到持有人主动放锁（或 MCP 会话结束）或被人工抢锁为止。
 - **哈希租约凭证** — 拿锁时签发随机凭证并在数据库中仅保存其 SHA-256 哈希；Agent CLI 调用写操作时须携带凭证，重复拿锁会轮换新凭证并使旧凭证即刻失效。
 - **FIFO 队列移交** — 板卡被占用时可排队（`boards queue` 或 `boards lock --wait`）；当前持有人放锁时，锁自动移交给队首等待者并发送通知。
@@ -313,7 +313,7 @@ boards module link /path/to/my-module
 | `--state-dir <目录>` | `BOARDS_STATE_DIR` | `~/.local/state/troy-boards` | SQLite 数据库、Unix Socket、模块数据与已安装模块目录 |
 | `--port <端口>` | — | `38127` | Web 界面、HTTP API 与 `/mcp` 监听端口 |
 | `--host <地址,...>` | `BOARDS_HOSTS` | *（仅 `127.0.0.1`）* | 除 `127.0.0.1` 外额外监听的网卡地址（例如 Tailscale 地址） |
-| `--as <持有人>` | `BOARDS_HOLDER` | `user:$USER` | CLI 调用者的锁持有人标识（`boards mcp` 会按会话规则单独推导） |
+| `--as <持有人>` | `BOARDS_HOLDER` | `user:$USER` | CLI 调用者的锁持有人标识，例如 `agent:codex/s1`（主人默认是 `$USER`）；`boards mcp` 会按会话规则单独推导 |
 | — | `BOARDS_MCP_TOKEN` | — | 在非回环地址上开放 `/mcp` 时必须配置的 Bearer 访问令牌 |
 | — | `BOARDS_MODULES_DIR` | — | 本地模块目录（如 `boardlab-hub` 检出路径），直接加载并在官方源离线时作后备 |
 | — | `BOARDS_OFFICIAL_REGISTRY_URL` | *（官方模块源）* | 覆盖内置 `official` 模块源的 `registry.json` 地址 |

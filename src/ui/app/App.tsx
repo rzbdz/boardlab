@@ -15,6 +15,7 @@ import {
   Panel,
   Toasts,
   displayHolder,
+  inChinese,
   type ToastItem,
 } from '../components/index.ts'
 import { BoardsPage, boardsFeature } from '../features/boards/index.ts'
@@ -134,7 +135,7 @@ export function App() {
     source.addEventListener('lease-stolen', event => {
       const data = JSON.parse((event as MessageEvent).data) as { board: string, from: string, by: string, reason: string }
       if (data.from === youRef.current) {
-        toast(`${data.board} 的锁被 ${displayHolder(data.by).label} 抢走：${data.reason}`, true)
+        toast(`${data.board} 的锁被${inChinese(displayHolder(data.by).label)}抢走：${data.reason}`, true)
       }
       soon()
     })

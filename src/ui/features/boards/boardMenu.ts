@@ -2,9 +2,9 @@
 import type { Board, Slot } from '../../../shared/types.ts'
 import { api } from '../../api.ts'
 import type { ConfirmOptions } from '../../app/context.ts'
-import { displayHolder, type MenuItem } from '../../components/index.ts'
+import { inChinese, type MenuItem } from '../../components/index.ts'
 import type { BoardPrompt } from './BoardPromptDialog.tsx'
-import { getBoardRowMeta } from './boardState.ts'
+import { getBoardRowMeta, holderOn } from './boardState.ts'
 
 export function buildBoardMenu(options: {
   board: Board
@@ -21,7 +21,7 @@ export function buildBoardMenu(options: {
   const { board, slots, you, busy, run, confirm, onPrompt, onOpenSheet, hasConsole = false, excludePrimary = false } = options
   const meta = getBoardRowMeta(board, slots, you)
   const nextWaiter = board.waiters[0]
-  const nextLabel = nextWaiter ? displayHolder(nextWaiter.holder, you).label : null
+  const nextLabel = nextWaiter ? holderOn(board, nextWaiter.holder, you).label : null
 
   const items: MenuItem[] = []
   if (onOpenSheet) {
@@ -71,9 +71,9 @@ export function buildBoardMenu(options: {
     if (!excludePrimary && hasConsole) {
       pushSeparator()
       items.push({
-        label: nextLabel ? `放锁给 ${nextLabel}` : '放锁',
+        label: nextLabel ? `放锁给${inChinese(nextLabel)}`.trimEnd() : '放锁',
         disabled: busy || !meta.canControl,
-        onSelect: () => void run(nextLabel ? `已放锁，已交给 ${nextLabel}` : '已放锁', () => api.unlock(board.name)),
+        onSelect: () => void run(nextLabel ? `已放锁，已交给${inChinese(nextLabel)}`.trimEnd() : '已放锁', () => api.unlock(board.name)),
       })
     }
   } else if (board.lease) {
