@@ -1553,4 +1553,146 @@ createInterface({ input: process.stdin }).on('line', line => {
       rmSync(root, { recursive: true, force: true })
     }
   })
+
+  it('removes a board contributed by an external module through the module bridge', async () => {
+    const { BoardService } = await import('../src/server/service.ts')
+    const root = mkdtempSync(join(tmpdir(), 'remote-remove-'))
+    const db = openDatabase(join(root, 'boards.sqlite'))
+    const managedDir = join(root, 'modules')
+    const dir = join(root, 'nyaterm-fake')
+    mkdirSync(dir, { recursive: true })
+    const logFile = join(root, 'calls.jsonl')
+    writeFileSync(join(dir, 'manifest.json'), JSON.stringify({
+      id: 'nyaterm-fake',
+      name: 'nyaterm-fake',
+      category: 'boards',
+      version: '0.1.0',
+      entry: 'node index.mjs',
+      contracts: [],
+      capabilities: ['external-boards'],
+    }))
+    writeFileSync(join(dir, 'index.mjs'), `
+import { createServer } from 'node:http'
+import { appendFileSync, existsSync, unlinkSync } from 'node:fs'
+import { join } from 'node:path'
+import { createInterface } from 'node:readline'
+
+const dataDir = process.env.BOARDS_MODULE_DATA_DIR || ${JSON.stringify(dir)}
+const sock = join(dataDir, 'ipc.sock')
+if (existsSync(sock)) unlinkSync(sock)
+const logFile = ${JSON.stringify(logFile)}
+const rec = (ev) => appendFileSync(logFile, JSON.stringify(ev) + '\\n')
+let ports = [
+  { id: 'COM5', alias: 'COM5' },
+  { id: 'COM9', alias: 'COM9' },
+]
+
+const server = createServer((req, res) => {
+  const url = new URL(req.url || '/', 'http://mod')
+  if (req.method === 'GET' && url.pathname === '/events') {
+    res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store' })
+    res.write(': hi\\n\\n')
+    return
+  }
+  if (req.method === 'GET' && url.pathname === '/boards') {
+    res.writeHead(200, { 'Content-Type': 'application/json' })
+    return res.end(JSON.stringify({ boards: ports.map(port => ({
+      name: 'nyaterm-' + port.id,
+      slot: 'nyaterm/' + port.id,
+      serial: null,
+      product: null,
+      baseMac: null,
+      soc: null,
+      notes: null,
+      source: 'remote',
+      mode: 'normal',
+      lastSeenAt: null,
+      chips: [],
+      lease: null,
+      waiters: [],
+      lab: null,
+      remote: { moduleId: 'nyaterm-fake', peerId: 'nyaterm-fake', peerLabel: 'nyaterm', remoteBoard: port.id, remoteSlot: null, connected: true, canReset: false, canFastboot: false, permissions: { consoleRead: true, control: false, ramBoot: false, flash: false, steal: false } },
+    })) }))
+  }
+  const chunks = []
+  req.on('data', c => chunks.push(c))
+  req.on('end', () => {
+    const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {}
+    rec({ path: url.pathname, body })
+    if (req.method === 'POST' && url.pathname === '/boards/remove') {
+      if (body.board === 'nyaterm-COM9') {
+        res.writeHead(404, { 'Content-Type': 'application/json' })
+        return res.end(JSON.stringify({ error: 'unknown route' }))
+      }
+      ports = ports.filter(port => 'nyaterm-' + port.id !== body.board)
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      return res.end(JSON.stringify({ ok: true }))
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' })
+    res.end(JSON.stringify({ ok: true }))
+  })
+})
+server.listen(sock, () => {
+  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', method: '$/ipcReady', params: { ipcSocket: sock } }) + '\\n')
+})
+createInterface({ input: process.stdin }).on('line', line => {
+  if (!line.trim()) return
+  const msg = JSON.parse(line)
+  if (msg.id !== undefined) process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { ok: true } }) + '\\n')
+})
+`)
+
+    const svc = new BoardService({
+      db,
+      modulesDir: null,
+      managedModulesDir: managedDir,
+      stateDir: root,
+      ha: { verify: async () => 'ok', call: async () => {}, discover: async () => ({ devices: [], slots: [], unassigned: [] }) },
+      mux: {
+        open: async () => { throw new Error('builtin mux unused') },
+        gate: async () => {},
+        online: () => false,
+        stopAll: async () => [],
+        start: async (_a, a) => a,
+        stop: async () => {},
+      },
+      hardware: {
+        usb: () => [],
+        serialAdapters: () => [],
+        fastboot: { run: async () => '' },
+        scripts: { run: async () => ({ code: 0, output: '', timedOut: false }) },
+      },
+    })
+    const readEvents = (): Array<{ path: string, body: any }> => {
+      try {
+        return readFileSync(logFile, 'utf8').trim().split('\n').filter(Boolean).map(l => JSON.parse(l))
+      } catch {
+        return []
+      }
+    }
+    const waitFor = async (pred: () => boolean, label: string) => {
+      const deadline = Date.now() + 4000
+      while (!pred() && Date.now() < deadline) await new Promise(r => setTimeout(r, 25))
+      if (!pred()) throw new Error(`Timed out waiting for ${label}`)
+    }
+
+    try {
+      await svc.installModule('user:troy', { localPath: dir, mode: 'link' })
+      await waitFor(() => svc.boards().some(b => b.name === 'nyaterm-COM5'), 'external boards to sync')
+      expect(svc.boards().filter(b => b.remote?.moduleId === 'nyaterm-fake').map(b => b.name).sort()).toEqual(['nyaterm-COM5', 'nyaterm-COM9'])
+
+      await svc.removeBoard('user:troy', 'nyaterm-COM5')
+      expect(svc.boards().some(b => b.name === 'nyaterm-COM5')).toBe(false)
+      expect(readEvents().some(e => e.path === '/boards/remove' && e.body?.board === 'nyaterm-COM5' && e.body?.holder === 'user:troy')).toBe(true)
+      expect(svc.history().actions.some(a => a.board === 'nyaterm-COM5' && a.kind === 'remove')).toBe(true)
+
+      // A module without a remove route reports a clear error and keeps its board.
+      await expect(svc.removeBoard('user:troy', 'nyaterm-COM9')).rejects.toThrow(/不支持移除板子/)
+      expect(svc.boards().some(b => b.name === 'nyaterm-COM9')).toBe(true)
+    } finally {
+      svc.modulesManager.stopAll()
+      db.close()
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
 })
