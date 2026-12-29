@@ -385,24 +385,36 @@ export async function serve(service: BoardService, options: ServeOptions): Promi
   const allowed = new Set([...hosts, 'localhost', ...originHosts(options.origin, options.port)].flatMap(host => [host, `${host}:${options.port}`]))
   const isLoopbackHost = (host: string) => host === '127.0.0.1' || host === '::1' || host === 'localhost'
 
-  const workbench = (id: string): string | null => {
-      const mod = service.modulesManager.get(id)
-      const frontend = mod?.manifest.ui?.frontend
-      const root = mod?.enabled && service.modulesManager.getModuleDir(id)
-      return root && frontend?.version === 1 && frontendEntryExists(root, frontend.entry)
-        ? `./api/modules/${encodeURIComponent(id)}/ui/${frontend.entry}`
-        : null
+  const bundled = (() => {
+    if (!options.uiDir) return null
+    try {
+      const descriptor = JSON.parse(readFileSync(join(options.uiDir, '..', 'manifest.json'), 'utf8'))
+      const entry = descriptor.ui?.frontend
+      if (typeof descriptor.id === 'string' && descriptor.id && typeof descriptor.name === 'string'
+        && entry?.version === 1 && entry.entry === 'index.html') return { id: descriptor.id as string, name: descriptor.name as string, builtin: true }
+    } catch {
+      // Older builds may only include the web assets.
     }
+    return null
+  })()
 
-  const frontendList = () => {
-    const bundled = options.uiDir && existsSync(join(options.uiDir, 'index.html'))
-    return [
-      ...(bundled ? [{ id: '', name: 'SimpleUI', builtin: true }] : []),
-      ...service.modulesManager.list().filter(mod => workbench(mod.manifest.id)).map(mod => ({
-        id: mod.manifest.id, name: mod.manifest.name, builtin: false,
-      })),
-    ]
+  const workbench = (id: string): string | null => {
+    if (id === bundled?.id) return null
+    const mod = service.modulesManager.get(id)
+    const frontend = mod?.manifest.ui?.frontend
+    const root = mod?.enabled && service.modulesManager.getModuleDir(id)
+    return root && frontend?.version === 1 && frontendEntryExists(root, frontend.entry)
+      ? `./api/modules/${encodeURIComponent(id)}/ui/${frontend.entry}`
+      : null
   }
+
+  const frontendList = () => [
+    ...(options.uiDir && existsSync(join(options.uiDir, 'index.html'))
+      ? [bundled ?? { id: '', name: 'SimpleUI', builtin: true }] : []),
+    ...service.modulesManager.list().filter(mod => workbench(mod.manifest.id)).map(mod => ({
+      id: mod.manifest.id, name: mod.manifest.name, builtin: false,
+    })),
+  ]
 
   const handleFor = (listener: 'loopback' | 'network') => (request: IncomingMessage, response: ServerResponse) => {
     // Refuse rebinding hosts and cross-site writes.
