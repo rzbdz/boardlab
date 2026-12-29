@@ -332,6 +332,8 @@ export interface ModuleManifest {
     description?: string
     editMode?: boolean
     navTabs?: ModuleUiNavTab[]
+    /** Full workbench entry relative to the module's ui directory. */
+    frontend?: { version: 1, entry: string }
     consoleView?: ModuleUiConsoleView
     files?: ModuleUiFile[]
     fields?: Array<{

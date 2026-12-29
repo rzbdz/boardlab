@@ -39,7 +39,7 @@ const USAGE = `用法：boards <命令> [参数] [--json] [--as <持有人>]
   mcp [--as <持有人>] [--state-dir <dir>]   启动 MCP stdio 服务（供 Agent 接入）
   mcp config [--port ${DEFAULT_PORT}]            打印 MCP 客户端接入配置（stdio 与 HTTP）
   remove <board> | export
-  serve [--port ${DEFAULT_PORT}] [--host <额外监听地址,…>] [--state-dir <dir>]
+  serve [--port ${DEFAULT_PORT}] [--host <额外监听地址,…>] [--state-dir <dir>] [--frontend <模块 ID>]
 
 持有人默认是 user:$USER；agent 用 --as claude:<会话>、--as codex:<会话> 或环境变量 BOARDS_HOLDER。`
 
@@ -184,7 +184,7 @@ export async function main(argv: string[]) {
     const here = dirname(fileURLToPath(import.meta.url))
     const uiDir = [join(here, 'ui'), join(here, '../../dist/ui')].find(dir => existsSync(join(dir, 'index.html'))) ?? null
     const hosts = (flag('host') ?? process.env.BOARDS_HOSTS)?.split(',').map(host => host.trim()).filter(Boolean)
-    const boardd = await startBoardd({ stateDir, port: flag('port') ? Number(flag('port')) : undefined, hosts, uiDir })
+    const boardd = await startBoardd({ stateDir, port: flag('port') ? Number(flag('port')) : undefined, hosts, uiDir, frontend: flag('frontend') })
     console.log(`boardd 已启动：${boardd.hosts.map(host => `http://${host}:${boardd.port}/`).join('  ')}  socket ${socketPathFor(stateDir)}${uiDir ? '' : '（网页未构建）'}`)
     const stop = async () => { await boardd.close(); process.exit(0) }
     process.on('SIGINT', stop); process.on('SIGTERM', stop)

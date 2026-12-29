@@ -59,6 +59,11 @@ export function validateManifest(manifest: unknown, where: string): ModuleManife
   if (!Array.isArray(m.contracts) || !m.contracts.every(c => typeof c === 'string')) {
     throw new Error(`${where}: manifest.json 的 contracts 必须是字符串数组`)
   }
+  const frontend = (m.ui as { frontend?: { version?: unknown, entry?: unknown } } | null | undefined)?.frontend
+  if (frontend !== undefined && (
+    frontend?.version !== 1 || typeof frontend.entry !== 'string'
+    || !/^(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*\.html$/.test(frontend.entry)
+  )) throw new Error(`${where}: manifest.json 的 ui.frontend 需要版本 1 和相对 HTML 路径`)
   if (m.exclusiveGroup !== undefined) {
     if (typeof m.exclusiveGroup !== 'string' || !/^[a-z0-9][a-z0-9_.:-]{0,63}$/i.test(m.exclusiveGroup.trim())) {
       throw new Error(`${where}: manifest.json 的 exclusiveGroup 格式不合法`)

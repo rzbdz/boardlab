@@ -28,6 +28,7 @@ export interface ServeOptions {
   hosts?: string[]
   socketPath: string
   uiDir: string | null
+  frontend?: string
   mcpToken?: string
   mcpOptions?: BoardMcpServerOptions
   /** Optional extra API handler (used only by offline preview server for /api/preview/debug/*). */
@@ -270,6 +271,15 @@ function serveStatic(uiDir: string, pathname: string, response: ServerResponse) 
   response.end(readFileSync(target))
 }
 
+function frontendEntryExists(dir: string, entry: string): boolean {
+  try {
+    const moduleRoot = realpathSync(dir)
+    const uiRoot = realpathSync(join(moduleRoot, 'ui'))
+    const file = realpathSync(join(uiRoot, entry))
+    return uiRoot.startsWith(moduleRoot + sep) && file.startsWith(uiRoot + sep) && statSync(file).isFile()
+  } catch { return false }
+}
+
 function serveModuleUi(service: BoardService, modId: string, relPath: string, response: ServerResponse) {
   const mod = service.modulesManager.get(modId)
   if (!mod || !mod.enabled) return send(response, 404, { error: `模块 ${modId} 未安装或未启用` })
@@ -358,6 +368,24 @@ export async function serve(service: BoardService, options: ServeOptions): Promi
         return
       }
       return void api(request, response, { holder, local: false })
+    }
+    const workbench = (id: string): string | null => {
+      const mod = service.modulesManager.get(id)
+      const frontend = mod?.manifest.ui?.frontend
+      const root = mod?.enabled && service.modulesManager.getModuleDir(id)
+      return root && frontend?.version === 1 && frontendEntryExists(root, frontend.entry)
+        ? `./api/modules/${encodeURIComponent(id)}/ui/${frontend.entry}`
+        : null
+    }
+    if (request.method === 'GET' && pathname === '/') {
+      const { searchParams } = new URL(request.url ?? '/', 'http://boardd')
+      const selection = searchParams.get('frontend') ?? options.frontend
+      const selected = selection ? workbench(selection) : null
+      if (selected) {
+        response.writeHead(302, { Location: selected, 'Cache-Control': 'no-store' })
+        response.end()
+        return
+      }
     }
     if (!options.uiDir) return send(response, 404, { error: '网页没有构建' })
     serveStatic(options.uiDir, pathname, response)
