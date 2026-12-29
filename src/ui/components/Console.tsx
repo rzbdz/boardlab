@@ -2,6 +2,13 @@
 import { useEffect, useRef, useState } from 'react'
 import { appPath } from '../api.ts'
 import { StatusDot } from './Primitives.tsx'
+import {
+  decorateConsoleLine,
+  formatConsoleTimestamp,
+  splitConsoleChunk,
+  trimConsoleLines,
+  type ConsoleLine,
+} from './consolePresentation.ts'
 
 export interface ConsoleDie {
   die: string
@@ -25,25 +32,42 @@ export function Console({
   const [selectedDie, setSelectedDie] = useState<string | undefined>(onlineDies[0]?.die)
   const [text, setText] = useState('')
   const [status, setStatus] = useState<'connecting' | 'live' | 'closed' | 'retry'>('connecting')
-  const outputRef = useRef<HTMLPreElement>(null)
+  const [lines, setLines] = useState<ConsoleLine[]>([])
+  const [partial, setPartial] = useState<ConsoleLine | null>(null)
+  const [showTimestamps, setShowTimestamps] = useState(true)
+  const [decorateOutput, setDecorateOutput] = useState(true)
+  const [replay, setReplay] = useState(0)
+  const outputRef = useRef<HTMLDivElement>(null)
   const sendingRef = useRef(Promise.resolve())
+  const onErrorRef = useRef(onError)
+  onErrorRef.current = onError
+  const lineIdRef = useRef(0)
+  const partialRef = useRef('')
 
   const activeDie = onlineDies.some(d => d.die === selectedDie) ? selectedDie : onlineDies[0]?.die
 
   useEffect(() => {
     if (!onlineDies.length) {
       setStatus('closed')
+      setLines([])
+      setPartial(null)
+      partialRef.current = ''
       return
     }
-    const pre = outputRef.current
-    if (!pre) return
-    pre.textContent = ''
+    const output = outputRef.current
+    if (!output) return
+    setLines([])
+    setPartial(null)
+    partialRef.current = ''
     setStatus('connecting')
 
-    const append = (chunk: string) => {
-      const stick = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 12
-      pre.textContent = (pre.textContent + chunk).slice(-200_000)
-      if (stick) pre.scrollTop = pre.scrollHeight
+    const append = (chunk: string, flush = false) => {
+      const { lines: completeLines, remainder } = splitConsoleChunk(partialRef.current, chunk, flush)
+      partialRef.current = remainder
+      const now = Date.now()
+      const completed = completeLines.map(value => decorateConsoleLine(value, ++lineIdRef.current, now))
+      if (completed.length) setLines(current => trimConsoleLines([...current, ...completed]))
+      setPartial(remainder ? decorateConsoleLine(remainder, ++lineIdRef.current, now) : null)
     }
 
     const query = activeDie
@@ -52,18 +76,27 @@ export function Console({
     const source = new EventSource(appPath(query))
 
     source.addEventListener('history', event => {
-      const lines = JSON.parse((event as MessageEvent).data) as string[]
-      append(lines.length ? `${lines.join('\n')}\n` : '')
+      const history = JSON.parse((event as MessageEvent).data) as string[]
+      append(history.length ? `${history.join('\n')}\n` : '')
       setStatus('live')
     })
-    source.addEventListener('output', event => {
-      append(JSON.parse((event as MessageEvent).data) as string)
+    source.addEventListener('output', event => append(JSON.parse((event as MessageEvent).data) as string))
+    source.addEventListener('closed', event => {
+      append('', true)
+      setStatus('closed')
+      if ((event as MessageEvent).data) onErrorRef.current(`串口已关闭：${(event as MessageEvent).data}`)
     })
-    source.addEventListener('closed', () => setStatus('closed'))
     source.onerror = () => setStatus('retry')
 
     return () => source.close()
-  }, [boardName, activeDie, onlineDies.length])
+  }, [boardName, activeDie, onlineDies.length, replay])
+
+  useEffect(() => {
+    const output = outputRef.current
+    if (!output) return
+    const stick = output.scrollTop + output.clientHeight >= output.scrollHeight - 24
+    if (stick) output.scrollTop = output.scrollHeight
+  }, [lines, partial])
 
   const submit = () => {
     if (!canSend || !onlineDies.length) return
@@ -80,6 +113,7 @@ export function Console({
   const statusText = !onlineDies.length
     ? '没有在线串口'
     : { connecting: '连接中…', live: '实时串口', closed: '串口已关闭', retry: '连接中断，重试中…' }[status]
+  const renderedLines = partial ? [...lines, partial] : lines
 
   return (
     <div className="console-box">
@@ -103,11 +137,43 @@ export function Console({
               ))}
             </div>
           )}
+          <button
+            type="button"
+            className="console-tool-btn"
+            aria-pressed={showTimestamps}
+            onClick={() => setShowTimestamps(value => !value)}
+          >
+            时间
+          </button>
+          <button
+            type="button"
+            className="console-tool-btn"
+            aria-pressed={decorateOutput}
+            onClick={() => setDecorateOutput(value => !value)}
+          >
+            标记
+          </button>
+          <button
+            type="button"
+            className="console-tool-btn"
+            data-testid="console-replay"
+            onClick={() => setReplay(value => value + 1)}
+            disabled={!onlineDies.length}
+          >
+            重放历史
+          </button>
           <span>{canSend ? '可输入' : '只读'}</span>
         </div>
       </div>
 
-      <pre ref={outputRef} className="console-output" data-testid="console-output" />
+      <div ref={outputRef} className="console-output" data-testid="console-output" role="log" aria-live="off">
+        {renderedLines.map(line => (
+          <div key={line.id} className={`console-line ${decorateOutput ? `tone-${line.tone}` : ''} ${line.boot ? 'is-boot' : ''}`}>
+            {showTimestamps && <time className="console-timestamp" dateTime={new Date(line.receivedAt).toISOString()}>{formatConsoleTimestamp(line.receivedAt)}</time>}
+            <span className="console-line-text">{line.text || '\u00a0'}</span>
+          </div>
+        ))}
+      </div>
 
       <form
         className="console-input-row"

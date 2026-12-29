@@ -279,6 +279,27 @@
   color: var(--accent-fg);
 }
 
+.console-tool-btn {
+  border: 1px solid var(--term-border);
+  background: transparent;
+  color: var(--term-muted);
+  border-radius: var(--radius-xs);
+  padding: 2px var(--space-2);
+  font-size: var(--text-xs);
+  cursor: pointer;
+}
+
+.console-tool-btn:hover,
+.console-tool-btn[aria-pressed="true"] {
+  color: var(--term-fg);
+  border-color: var(--accent);
+}
+
+.console-tool-btn:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
 .console-output {
   flex: 1 1 auto;
   min-height: 0;
@@ -291,6 +312,35 @@
   color: var(--term-fg);
   white-space: pre-wrap;
   word-break: break-all;
+}
+
+.console-line {
+  display: flex;
+  gap: var(--space-2);
+  min-height: 1.6em;
+  border-inline-start: 2px solid transparent;
+}
+
+.console-line.is-boot {
+  border-inline-start-color: var(--accent);
+}
+
+.console-timestamp {
+  flex: 0 0 auto;
+  color: var(--term-muted);
+  user-select: none;
+}
+
+.console-line-text {
+  min-width: 0;
+}
+
+.console-line.tone-warning .console-line-text {
+  color: var(--term-warning);
+}
+
+.console-line.tone-error .console-line-text {
+  color: var(--term-error);
 }
 
 .console-input-row {

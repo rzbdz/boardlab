@@ -81,6 +81,8 @@
   --term-border: #242C3D;
   --term-fg: #E2E8F0;
   --term-muted: #8B96AC;
+  --term-warning: #F6C453;
+  --term-error: #FF8B8B;
 
   /* Radii */
   --radius-panel: 16px;
@@ -173,4 +175,6 @@
   --term-border: #1E2534;
   --term-fg: #DDE5F0;
   --term-muted: #7C889E;
+  --term-warning: #F6C453;
+  --term-error: #FF8B8B;
 }

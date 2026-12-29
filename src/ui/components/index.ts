@@ -35,3 +35,13 @@ export {
 export { Segmented, type SegmentedOption } from './Segmented.tsx'
 export { Sheet } from './Sheet.tsx'
 export { Toasts, type ToastItem } from './Toasts.tsx'
+export {
+  classifyConsoleLine,
+  decorateConsoleLine,
+  formatConsoleTimestamp,
+  isBootConsoleLine,
+  splitConsoleChunk,
+  trimConsoleLines,
+  type ConsoleLine,
+  type ConsoleLineTone,
+} from './consolePresentation.ts'
