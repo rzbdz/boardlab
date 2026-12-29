@@ -71,12 +71,12 @@ describe('inventory', () => {
     expect(svc.state('user:troy')).toMatchObject({ boards: [], slots: [], ha: { url: null, hasToken: false } })
   })
 
-  it('registers boards by hand and exports TOML', () => {
+  it('registers boards by hand and exports TOML', async () => {
     const svc = service()
     expect(svc.board('com260')).toMatchObject({ slot: 1, product: 'k3_com260', soc: 'k3', source: 'manual' })
     expect(() => svc.addBoard('user:troy', { name: 'other', slot: 1 })).toThrow(/槽位 1 已有/)
     expect(svc.exportToml()).toContain('[boards.com260.die0]')
-    svc.removeBoard('user:troy', 'com260')
+    await svc.removeBoard('user:troy', 'com260')
     expect(svc.boards()).toEqual([])
   })
 
@@ -603,7 +603,7 @@ describe('remote labs', () => {
     await expect(enable(svc, { jump: 'not a host' })).rejects.toThrow(/跳板机格式不对/)
     await expect(enable(svc, { devices: 'sub0-0; rm' })).rejects.toThrow(/不合法的名字/)
     // Lab boards follow the lab: they are not removed by hand, exported, or given a slot.
-    expect(() => svc.removeBoard('user:troy', 'lab1-sub0-0')).toThrow(/跟着实验室/)
+    await expect(svc.removeBoard('user:troy', 'lab1-sub0-0')).rejects.toThrow(/跟着实验室/)
     expect(() => svc.updateBoard('user:troy', 'lab1-sub0-0', { slot: 3 })).toThrow(/没有控制槽位/)
     expect(svc.exportToml()).not.toContain('lab1')
   })
@@ -1276,7 +1276,7 @@ describe('scan', () => {
     expect(svc.board('my-pico-0')).toMatchObject({ slot: 0, product: 'k3-pico-itx', source: 'scan' })
 
     // When nothing is typed, the suggested name is used.
-    svc.removeBoard('user:troy', 'my-pico-0')
+    await svc.removeBoard('user:troy', 'my-pico-0')
     await finish(svc, (await svc.startScan('user:troy', { slots: [0], confirmed: true })).id)
     const again = svc.state('user:troy').proposals.find(item => item.kind === 'new-board')!
     await svc.resolveProposals('user:troy', [again.id], 'apply')
