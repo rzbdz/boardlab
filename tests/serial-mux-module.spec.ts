@@ -24,6 +24,7 @@ describe('console-serial-mux mainline module target', () => {
     const db = openDatabase(join(root, 'boards.sqlite'))
     const bench = new Bench([])
     const options = bench.options(db, { modulesDir: join(root, 'modules') })
+    options.console = undefined
     options.managedModulesDir = join(root, 'managed')
     options.stateDir = root
     options.socketPath = join(root, 'boardd.sock')
