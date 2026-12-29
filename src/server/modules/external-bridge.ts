@@ -6,6 +6,7 @@
 import { request as httpRequest, type ClientRequest, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { Board, BoardEvent, FastbootStatus, LockResult, SendResult } from '../../shared/types.ts'
 import type { ConsoleSession } from '../console.ts'
+import { EXTERNAL_BOARDS_PROTOCOL, EXTERNAL_BOARDS_PROTOCOL_HEADER, parseExternalBoards } from './external-protocol.ts'
 
 export class ExternalBridgeError extends Error {
   constructor(

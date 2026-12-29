@@ -36,15 +36,8 @@ describe('boardctrl external module integration', () => {
       modulesDir: null,
       managedModulesDir: join(root, 'modules'),
       stateDir: root,
-      ha: { verify: async () => 'ok', call: async () => {}, discover: async () => ({ devices: [], slots: [], unassigned: [] }) },
-      mux: {
-        open: async () => { throw new Error('external board console must not use the local mux') },
-        gate: async () => {}, online: () => false, stopAll: async () => [],
-        start: async (_adapter, alias) => alias, stop: async () => {},
-      },
       hardware: {
         usb: () => [], serialAdapters: () => [], fastboot: { run: async () => '' },
-        scripts: { run: async () => ({ code: 0, output: '', timedOut: false }) },
       },
     })
     try {
