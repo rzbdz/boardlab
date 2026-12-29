@@ -1,7 +1,7 @@
 /** Platform settings page: BoardLab version & update channel + module source scheduled auto-sync. */
 import { useEffect, useState, type FormEvent } from 'react'
 import type { BoardlabUpdateInfo, UpdateChannel, UpgradeResult } from '../../../shared/types.ts'
-import { api } from '../../api.ts'
+import { api, workbenchRoot } from '../../api.ts'
 import { useShell } from '../../app/context.ts'
 import {
   Button,
@@ -57,7 +57,16 @@ function formatRemoteStatus(info: BoardlabUpdateInfo): { text: string, problem?:
 }
 
 export function SettingsPage() {
-  const { state, modules, busy, run, confirm } = useShell()
+  const { state, refreshKey, busy, run, confirm } = useShell()
+  const [frontends, setFrontends] = useState<Awaited<ReturnType<typeof api.frontends>>['frontends']>([])
+  const [frontendError, setFrontendError] = useState(false)
+  useEffect(() => {
+    let active = true
+    void api.frontends().then(result => {
+      if (active) { setFrontends(result.frontends); setFrontendError(false) }
+    }, () => { if (active) setFrontendError(true) })
+    return () => { active = false }
+  }, [refreshKey])
   const syncCfg = state.moduleSync
   const boardlab = state.updates.boardlab
 
@@ -175,9 +184,9 @@ export function SettingsPage() {
             <p className="settings-card-sub">选择已启用的前端。切换后会打开所选工作台。</p>
           </div>
           <div className="stack-16">
-            <a href="./?frontend=">SimpleUI</a>
-            {modules.filter(mod => mod.enabled && mod.manifest.ui?.frontend?.version === 1).map(mod => (
-              <a key={mod.manifest.id} href={`./?frontend=${encodeURIComponent(mod.manifest.id)}`}>{mod.manifest.name}</a>
+            {frontendError && <p role="alert">无法读取前端列表。</p>}
+            {frontends.map(frontend => (
+              <a key={frontend.id} href={`${workbenchRoot()}?frontend=${encodeURIComponent(frontend.id)}`}>{frontend.name}</a>
             ))}
           </div>
         </div>

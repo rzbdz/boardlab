@@ -50,6 +50,11 @@ it('selects an enabled workbench while preserving the API and offline fallback',
     req.on('error', reject).end()
   })
   try {
+    const catalog = await get('/api/frontends')
+    expect(JSON.parse(catalog.body)).toEqual({ frontends: [
+      { id: '', name: 'SimpleUI', builtin: true },
+      { id: manifest.id, name: manifest.name, builtin: false },
+    ] })
     const entry = await get('/')
     expect(entry).toMatchObject({ status: 302, location: './api/modules/example-workbench/ui/pages/index.html' })
     expect(await get(entry.location!.slice(1))).toMatchObject({ status: 200, body: '<h1>Module workbench</h1>' })
@@ -58,6 +63,7 @@ it('selects an enabled workbench while preserving the API and offline fallback',
     expect(await get('/?frontend=unknown')).toMatchObject({ status: 200, body: '<h1>Default workbench</h1>' })
     expect(await get('/api/state')).toMatchObject({ status: 200 })
     service.toggleModule('user:tester', manifest.id, false)
+    expect(JSON.parse((await get('/api/frontends')).body).frontends).toEqual([{ id: '', name: 'SimpleUI', builtin: true }])
     expect(await get('/')).toMatchObject({ status: 200, body: '<h1>Default workbench</h1>' })
   } finally {
     await server.close()
