@@ -1,6 +1,6 @@
 # Web UI (`src/ui/`)
 
-The web page boardd serves: React 18, bundled by `scripts/build.mjs` into `dist/ui/`. It talks to boardd only through `api.ts` and the server-sent event streams, and it never handles lease tokens.
+The web page boardd serves: React 18, bundled by `scripts/build.mjs` into `dist/builtin/simple-ui/ui/`. It talks to boardd only through `api.ts` and the server-sent event streams, and it never handles lease tokens.
 
 ## Layers
 
