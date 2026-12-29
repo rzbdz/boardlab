@@ -6,6 +6,7 @@ import { request as httpRequest, type IncomingMessage, type ServerResponse } fro
 import type { BoardEvent } from '../../shared/types.ts'
 import type { ConsoleBackend, ConsoleSession } from '../console.ts'
 import type { SerialAdapter } from '../hardware.ts'
+import { CONSOLE_BACKEND_PROTOCOL, CONSOLE_BACKEND_PROTOCOL_HEADER, parseOnlineEvent, parseSessionEvent } from './console-protocol.ts'
 
 export class ConsoleBridgeError extends Error {
   constructor(readonly status: number, message: string, readonly code?: string) {
