@@ -7,6 +7,16 @@ export type MenuItem =
   | { kind: 'separator' }
   | { kind: 'section', label: string }
 
+type ActionMenuItem = Extract<MenuItem, { kind?: 'item' }>
+
+export function menuItemRole(item: ActionMenuItem): 'menuitem' | 'menuitemradio' {
+  return item.checked === undefined ? 'menuitem' : 'menuitemradio'
+}
+
+export function menuItemAriaChecked(item: ActionMenuItem): boolean | undefined {
+  return item.checked
+}
+
 export function Menu({
   items,
   trigger,
@@ -20,6 +30,10 @@ export function Menu({
   const anchorRef = useRef<HTMLElement | null>(null)
   const menuRef = useRef<HTMLDivElement | null>(null)
   const [pos, setPos] = useState<{ top: number, left: number } | null>(null)
+  const closeMenu = () => {
+    setOpen(false)
+    anchorRef.current?.focus()
+  }
 
   useLayoutEffect(() => {
     if (!open || !anchorRef.current || !menuRef.current) return
@@ -39,13 +53,12 @@ export function Menu({
     const onPointerDown = (event: MouseEvent) => {
       const target = event.target as Node
       if (menuRef.current?.contains(target) || anchorRef.current?.contains(target)) return
-      setOpen(false)
+      closeMenu()
     }
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         event.stopPropagation()
-        setOpen(false)
-        anchorRef.current?.focus()
+        closeMenu()
         return
       }
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Home' || event.key === 'End') {
@@ -61,7 +74,7 @@ export function Menu({
         buttons[next]?.focus()
       }
     }
-    const onScroll = () => setOpen(false)
+    const onScroll = closeMenu
     document.addEventListener('mousedown', onPointerDown)
     document.addEventListener('keydown', onKeyDown)
     window.addEventListener('resize', onScroll)
@@ -100,13 +113,13 @@ export function Menu({
               <button
                 key={`${item.label}-${index}`}
                 type="button"
-                role={item.checked === undefined ? 'menuitem' : 'menuitemradio'}
-                aria-checked={item.checked}
+                role={menuItemRole(item)}
+                aria-checked={menuItemAriaChecked(item)}
                 className={`menu-item ${item.danger ? 'danger' : ''}`.trim()}
                 disabled={item.disabled}
                 title={item.title}
                 onClick={() => {
-                  setOpen(false)
+                  closeMenu()
                   item.onSelect()
                 }}
               >
