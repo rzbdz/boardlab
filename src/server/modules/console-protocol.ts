@@ -51,8 +51,13 @@ export function parseSessionEvent(type: string, value: unknown, fallbackAlias: s
   }
   if (type === 'output') {
     const input = record(value)
-    if (typeof input?.dataBase64 !== 'string') return null
-    try { return { type, value: Buffer.from(input.dataBase64, 'base64') } } catch { return null }
+    const encoded = input?.dataBase64
+    if (typeof encoded !== 'string' || encoded.length % 4 !== 0 || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(encoded)) return null
+    try {
+      const bytes = Buffer.from(encoded, 'base64')
+      if (bytes.toString('base64') !== encoded) return null
+      return { type, value: bytes }
+    } catch { return null }
   }
   if (type === 'closed') return { type, value: typeof value === 'string' ? value : 'closed' }
   return null
