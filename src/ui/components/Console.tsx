@@ -99,7 +99,7 @@ export function Console({
       <div className="console-bar">
         <span className="console-live" data-testid="console-status">
           <StatusDot tone={status === 'live' ? 'online' : 'other'} />
-          <span>{statusText}</span>
+          <span aria-live="polite">{statusText}</span>
         </span>
         <div className="console-bar-right">
           {onlineDies.length > 1 && (
@@ -123,7 +123,7 @@ export function Console({
         </div>
       </div>
 
-      <div ref={outputRef} className="console-output" data-testid="console-output" aria-live="polite">
+      <div ref={outputRef} className="console-output" data-testid="console-output" aria-live="off">
         {visibleLines.map((line, index) => (
           <div className={`console-line console-level-${line.level ?? 'info'}`} key={`${index}:${line.timestamp ?? ''}:${line.text}`}>
             <span className="console-rail" aria-hidden="true">{line.phase || '·'}</span>
