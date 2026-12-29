@@ -1,7 +1,7 @@
 /** BoardLab Web Shell: layout, routing, theme, live SSE state, toasts, confirm & identity dialogs. */
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from 'react'
 import type { ModuleInfo, Scan, State } from '../../shared/types.ts'
-import { api } from '../api.ts'
+import { api, appPath } from '../api.ts'
 import {
   EmptyState,
   Button,
@@ -114,7 +114,7 @@ export function App() {
 
   useEffect(() => {
     void refresh()
-    const source = new EventSource('/api/events')
+    const source = new EventSource(appPath('/api/events'))
     let timer: number | undefined
     const soon = () => {
       window.clearTimeout(timer)

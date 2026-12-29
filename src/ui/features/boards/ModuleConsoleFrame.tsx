@@ -1,7 +1,7 @@
 /** Seamless host frame for the active `category: "console"` module workbench UI. */
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Board } from '../../../shared/types.ts'
-import { identity } from '../../api.ts'
+import { appPath, identity } from '../../api.ts'
 
 function readDocumentTheme(): 'light' | 'dark' {
   return document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light'
@@ -72,7 +72,7 @@ export function ModuleConsoleFrame({
 
   const relEntry = entry.replace(/^\/+/, '').replace(/^ui\//, '') || 'index.html'
   const q = new URLSearchParams({ board: board.name, theme: initialThemeRef.current })
-  const src = `/api/modules/${encodeURIComponent(moduleId)}/ui/${relEntry}?${q.toString()}`
+  const src = appPath(`/api/modules/${encodeURIComponent(moduleId)}/ui/${relEntry}?${q.toString()}`)
   const [loadedSrc, setLoadedSrc] = useState('')
   const ready = loadedSrc === src
 
