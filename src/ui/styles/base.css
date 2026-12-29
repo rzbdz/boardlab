@@ -317,7 +317,7 @@ code, pre, time, .mono {
   }
 
   .section-nav {
-    overflow: hidden;
+    overflow: visible;
   }
 }
 

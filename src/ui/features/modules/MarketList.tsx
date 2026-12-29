@@ -1,6 +1,7 @@
 /** Marketplace view: category filter tabs, SearchField and grouped list of modules across all enabled sources. */
 import { useMemo, useState } from 'react'
 import type { MarketModule } from '../../../shared/types.ts'
+import { compareSemver } from '../../../shared/semver.ts'
 import { api } from '../../api.ts'
 import { useShell } from '../../app/context.ts'
 import { Button, EmptyState, GroupedList, Panel, Row, SearchField } from '../../components/index.ts'
@@ -98,7 +99,7 @@ export function MarketList({
               const boundSource = item.installed?.sourceId
                 ? item.sources.find(s => s.sourceId === item.installed?.sourceId) ?? primarySource
                 : primarySource
-              const hasUpdate = Boolean(item.installed && boundSource.latestVersion !== item.installed.version)
+              const hasUpdate = Boolean(item.installed && compareSemver(boundSource.latestVersion, item.installed.version) > 0)
 
               const handleAction = () => {
                 if (multiSource) {

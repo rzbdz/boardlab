@@ -56,6 +56,7 @@ export function ModuleConsoleFrame({
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
       if (event.origin !== window.location.origin) return
+      if (event.source !== frameRef.current?.contentWindow) return
       const data = event.data
       if (!data || typeof data !== 'object') return
       if (data.type === 'boardlab:toast' && typeof data.text === 'string') {

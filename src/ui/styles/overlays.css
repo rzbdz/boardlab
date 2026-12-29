@@ -257,6 +257,11 @@
   gap: var(--space-2);
 }
 
+.console-die-switcher {
+  display: inline-flex;
+  gap: var(--space-1);
+}
+
 .console-die-btn {
   border: 1px solid var(--term-border);
   background: transparent;

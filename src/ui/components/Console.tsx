@@ -90,7 +90,7 @@ export function Console({
         </span>
         <div className="console-bar-right">
           {onlineDies.length > 1 && (
-            <div role="group" aria-label="芯片切换" style={{ display: 'inline-flex', gap: 4 }}>
+            <div className="console-die-switcher" role="group" aria-label="芯片切换">
               {onlineDies.map(d => (
                 <button
                   key={d.die}
