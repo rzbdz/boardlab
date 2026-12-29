@@ -66,6 +66,17 @@ export function BoardsPage() {
 
   const shownBoards = activeView === 'remote' ? remoteBoards : localBoards
 
+  const boardGroups = useMemo(() => {
+    const groups = new Map<string, Board[]>()
+    for (const board of shownBoards) {
+      const label = board.remote ? board.remote.peerLabel : '本机工作台'
+      const list = groups.get(label) ?? []
+      list.push(board)
+      groups.set(label, list)
+    }
+    return [...groups.entries()]
+  }, [shownBoards])
+
   const freeCount = state.boards.filter(b => !b.lease).length
   const mineCount = state.boards.filter(b => b.lease?.holder === you).length
   const summary = `${freeCount} 块空闲${mineCount ? `，你正在用 ${mineCount} 块` : ''}`
@@ -125,83 +136,91 @@ export function BoardsPage() {
 
       {activeView !== 'empty' ? (
         shownBoards.length > 0 ? (
-          <Panel>
-            <GroupedList>
-              {shownBoards.map(board => {
-                const meta = getBoardRowMeta(board, state.slots, you)
-                const nextWaiter = board.waiters[0]
-                const nextLabel = nextWaiter ? holderOn(board, nextWaiter.holder, you).label : null
-                return (
-                  <Row
-                    key={board.name}
-                    className="board-row"
-                    data-board={board.name}
-                    onActivate={() => setSheet({ boardName: board.name, tab: hasConsole && meta.mine && meta.canConsole ? 'console' : 'overview' })}
-                  >
-                    <SlotGlyph label={meta.glyphText} tone={meta.tone} />
-                    <div className="board-main">
-                      <div className="board-name">{board.name}</div>
-                      <div className="board-meta">{meta.secondaryLine}</div>
-                    </div>
-                    <StatusDot
-                      tone={meta.tone === 'empty' ? 'other' : meta.tone}
-                      label={meta.stateLabel}
-                      title={meta.stateTooltip}
-                      className="board-state"
-                    />
-                    <div className="board-actions" onClick={event => event.stopPropagation()}>
-                      {meta.mine ? (
-                        hasConsole ? (
-                          <Button
-                            disabled={!meta.canConsole}
-                            title={meta.canConsole ? undefined : (board.remote && !board.remote.permissions.consoleRead ? '该 Token 未授予串口权限' : '没有在线的串口')}
-                            onClick={() => setSheet({ boardName: board.name, tab: 'console' })}
-                          >
-                            {consoleLabel}
-                          </Button>
-                        ) : (
-                          <Button
-                            disabled={busy || !meta.canControl}
-                            onClick={() => void run(nextLabel ? `已放锁，已交给${inChinese(nextLabel)}`.trimEnd() : '已放锁', () => api.unlock(board.name))}
-                          >
-                            {nextLabel ? `放锁给${inChinese(nextLabel)}`.trimEnd() : '放锁'}
-                          </Button>
-                        )
-                      ) : board.lease ? (
-                        meta.queuePosition >= 0 ? (
-                          <Button disabled={busy || !meta.canControl} onClick={() => void run('已退出排队', () => api.unqueue(board.name))}>
-                            退出排队
-                          </Button>
-                        ) : (
-                          <Button disabled={busy || !meta.canControl} onClick={() => setPrompt({ kind: 'queue', board })}>
-                            排队
-                          </Button>
-                        )
-                      ) : (
-                        <Button variant="primary" disabled={busy || !meta.canControl} onClick={() => setPrompt({ kind: 'lock', board })}>
-                          拿锁
-                        </Button>
-                      )}
-                      <Menu
-                        items={buildMenu(board)}
-                        trigger={({ toggle, ref }) => (
-                          <button
-                            ref={ref}
-                            type="button"
-                            className="icon-btn"
-                            aria-label={`${board.name} 更多操作`}
-                            onClick={toggle}
-                          >
-                            <IconMore size={16} />
-                          </button>
-                        )}
-                      />
-                    </div>
-                  </Row>
-                )
-              })}
-            </GroupedList>
-          </Panel>
+          <div className="board-groups">
+            {boardGroups.map(([group, boards]) => (
+              <section key={group} className="board-group">
+                <div className="board-group-heading">
+                  <span>{group}</span>
+                  <span className="board-group-count">{boards.length}</span>
+                </div>
+                <div className="board-card-grid">
+                  {boards.map(board => {
+                    const meta = getBoardRowMeta(board, state.slots, you)
+                    const nextWaiter = board.waiters[0]
+                    const nextLabel = nextWaiter ? holderOn(board, nextWaiter.holder, you).label : null
+                    return (
+                      <Row
+                        key={board.name}
+                        className="board-row board-card"
+                        data-board={board.name}
+                        onActivate={() => setSheet({ boardName: board.name, tab: hasConsole && meta.mine && meta.canConsole ? 'console' : 'overview' })}
+                      >
+                        <SlotGlyph label={meta.glyphText} tone={meta.tone} />
+                        <div className="board-main">
+                          <div className="board-name">{board.name}</div>
+                          <div className="board-meta">{meta.secondaryLine}</div>
+                        </div>
+                        <StatusDot
+                          tone={meta.tone === 'empty' ? 'other' : meta.tone}
+                          label={meta.stateLabel}
+                          title={meta.stateTooltip}
+                          className="board-state"
+                        />
+                        <div className="board-actions" onClick={event => event.stopPropagation()}>
+                          {meta.mine ? (
+                            hasConsole ? (
+                              <Button
+                                disabled={!meta.canConsole}
+                                title={meta.canConsole ? undefined : (board.remote && !board.remote.permissions.consoleRead ? '该 Token 未授予串口权限' : '没有在线的串口')}
+                                onClick={() => setSheet({ boardName: board.name, tab: 'console' })}
+                              >
+                                {consoleLabel}
+                              </Button>
+                            ) : (
+                              <Button
+                                disabled={busy || !meta.canControl}
+                                onClick={() => void run(nextLabel ? `已放锁，已交给${inChinese(nextLabel)}`.trimEnd() : '已放锁', () => api.unlock(board.name))}
+                              >
+                                {nextLabel ? `放锁给${inChinese(nextLabel)}`.trimEnd() : '放锁'}
+                              </Button>
+                            )
+                          ) : board.lease ? (
+                            meta.queuePosition >= 0 ? (
+                              <Button disabled={busy || !meta.canControl} onClick={() => void run('已退出排队', () => api.unqueue(board.name))}>
+                                退出排队
+                              </Button>
+                            ) : (
+                              <Button disabled={busy || !meta.canControl} onClick={() => setPrompt({ kind: 'queue', board })}>
+                                排队
+                              </Button>
+                            )
+                          ) : (
+                            <Button variant="primary" disabled={busy || !meta.canControl} onClick={() => setPrompt({ kind: 'lock', board })}>
+                              拿锁
+                            </Button>
+                          )}
+                          <Menu
+                            items={buildMenu(board)}
+                            trigger={({ toggle, ref }) => (
+                              <button
+                                ref={ref}
+                                type="button"
+                                className="icon-btn"
+                                aria-label={`${board.name} 更多操作`}
+                                onClick={toggle}
+                              >
+                                <IconMore size={16} />
+                              </button>
+                            )}
+                          />
+                        </div>
+                      </Row>
+                    )
+                  })}
+                </div>
+              </section>
+            ))}
+          </div>
         ) : (
           <Panel>
             <EmptyState
