@@ -504,7 +504,7 @@ export async function main(argv: string[]): Promise<void> {
       }
     }
 
-    const uiDir = resolve('dist/ui')
+    const uiDir = resolve('dist/builtin/simple-ui/ui')
     const extraHosts = host && host !== '127.0.0.1' ? [host] : []
     running = await serve(service, {
       port,

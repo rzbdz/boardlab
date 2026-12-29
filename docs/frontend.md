@@ -42,3 +42,8 @@ links in its own settings.
 
 A selected frontend runs on the boardd origin and can call the same API as the
 bundled UI. Install and select frontend code from publishers you trust.
+
+SimpleUI is bundled under `dist/builtin/simple-ui`. Its descriptor records
+the frontend entry and the release ships all browser assets alongside it.
+The bundled frontend needs no module process, marketplace connection, or
+first-start install.
