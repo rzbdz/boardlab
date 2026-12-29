@@ -84,6 +84,11 @@ export async function seedPreview(options: {
   setNow: (ms: number | null) => void
 }): Promise<void> {
   const { service, db, bench, hub, stateDir, localUser, setNow } = options
+  // The four kinds of actor the page tells apart: the viewer, the viewer's agent, a person on another host and
+  // that person's agent. The peer module adds the opaque `~` part to holders from other hosts.
+  const yourAgent = (session: string) => `agent:${localUser.slice('user:'.length)}:claude/${session}`
+  const remotePerson = 'user:a@lab-b~n_7c1e~tk_41d0'
+  const remoteAgent = 'agent:a:codex/2f9c81d4@lab-b~n_7c1e~tk_41d0'
   const baseNow = Date.now()
   let clock = baseNow - 3 * DAY + 2 * HOUR
   const advance = (ms: number) => { clock += ms; setNow(clock) }
@@ -203,11 +208,15 @@ export async function seedPreview(options: {
   advance(25 * 60_000)
   service.unlock('k3-pico-itx-slot2', { holder: 'user:lin' })
 
-  // --- Day -2: claude runs a full RAM boot on k3_evb-slot3 ---
+  // A record from before holders had two kinds keeps its old spelling and no owner.
+  db.prepare(`INSERT INTO actions(at, actor, board, kind, detail, ok, message) VALUES(?, 'claude:0b7d5e21', 'k3-pico-itx-slot2', 'reset', NULL, 1, NULL)`)
+    .run(new Date(clock + 60 * 60_000).toISOString())
+
+  // --- Day -2: your claude runs a full RAM boot on k3_evb-slot3 ---
   clock = baseNow - 2 * DAY + 3 * HOUR
   setNow(clock)
-  const evbLease = await service.lock('k3_evb-slot3', 'claude:9f21c04a', 'K3 EVB 双 die SMP 压测')
-  const evbCaller = { holder: 'claude:9f21c04a', token: evbLease.token }
+  const evbLease = await service.lock('k3_evb-slot3', yourAgent('9f21c04a'), 'K3 EVB 双 die SMP 压测')
+  const evbCaller = { holder: yourAgent('9f21c04a'), token: evbLease.token }
   advance(60_000)
   await service.fastboot('k3_evb-slot3', evbCaller)
   advance(45_000)
@@ -217,10 +226,10 @@ export async function seedPreview(options: {
   advance(40 * 60_000)
   service.unlock('k3_evb-slot3', evbCaller)
 
-  // --- Day -2 afternoon: claude hits a boot failure on slot 1, then localUser steals the lease ---
+  // --- Day -2 afternoon: lin's codex hits a boot failure on slot 1, then localUser steals the lease ---
   advance(4 * HOUR)
-  const failLease = await service.lock('k3_com260-slot1', 'claude:7e10b211', '测试 USB3 枚举稳定性')
-  const failCaller = { holder: 'claude:7e10b211', token: failLease.token }
+  const failLease = await service.lock('k3_com260-slot1', 'agent:lin:codex/7e10b211', '测试 USB3 枚举稳定性')
+  const failCaller = { holder: 'agent:lin:codex/7e10b211', token: failLease.token }
   advance(60_000)
   await service.fastboot('k3_com260-slot1', failCaller)
   advance(30_000)
@@ -255,17 +264,38 @@ export async function seedPreview(options: {
   // Keep gemini's die0 serial unbound after scan's restoreConsoles.
   bench.offline.add('gemini')
 
+  // --- Earlier today: the remote person and their agent each use gemini ---
+  clock = baseNow - 5 * HOUR
+  setNow(clock)
+  const remoteLease = await service.lock('gemini', remotePerson, '远端检查冷复位')
+  advance(60_000)
+  await service.reset('gemini', { holder: remotePerson, token: remoteLease.token })
+  advance(5 * 60_000)
+  service.unlock('gemini', { holder: remotePerson, token: remoteLease.token })
+  advance(10 * 60_000)
+  const remoteAgentLease = await service.lock('gemini', remoteAgent, '远端复位冒烟')
+  advance(60_000)
+  await service.reset('gemini', { holder: remoteAgent, token: remoteAgentLease.token })
+  advance(3 * 60_000)
+  service.unlock('gemini', { holder: remoteAgent, token: remoteAgentLease.token })
+
   // --- Today: active leases and queue ---
   clock = baseNow - 2 * HOUR
   setNow(clock)
-  const slot1Lease = await service.lock('k3_com260-slot1', 'claude:abac95e5', 'soc-timer 计数器 0/1/2 实验')
-  const slot1Caller = { holder: 'claude:abac95e5', token: slot1Lease.token }
+  const slot1Lease = await service.lock('k3_com260-slot1', yourAgent('abac95e5-77e2-4c1b-9d0f-3a6b5c8e1f20'), 'soc-timer 计数器 0/1/2 实验')
+  const slot1Caller = { holder: yourAgent('abac95e5-77e2-4c1b-9d0f-3a6b5c8e1f20'), token: slot1Lease.token }
   advance(3 * 60_000)
   await service.reset('k3_com260-slot1', slot1Caller)
   advance(2 * 60_000)
   await service.send('k3_com260-slot1', slot1Caller, { text: 'cat /proc/timer_list | head -n 20', wait: 'root@board', timeoutMs: 200 })
   advance(25 * 60_000)
   await service.lock('k3_com260-slot1', 'user:lin', '回归测试 PCIe MSI 中断', { queue: 'join' })
+  advance(2 * 60_000)
+  await service.lock('k3_com260-slot1', remotePerson, '远端验证 PCIe 驱动', { queue: 'join' })
+  advance(2 * 60_000)
+  await service.lock('k3_com260-slot1', remoteAgent, '远端跑 LTP 定时器用例', { queue: 'join' })
+  advance(2 * 60_000)
+  await service.lock('k3_com260-slot1', yourAgent('5d3e7f10-0c4a-4e8b-a1f2-6b9d2c7e4a33'), '对比 timer 频率', { queue: 'join' })
 
   advance(40 * 60_000)
   await service.lock('k3-pico-itx-slot2', localUser, '调试主线内核设备树')

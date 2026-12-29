@@ -42,6 +42,8 @@ export type McpListenerKind = 'unix' | 'loopback' | 'network'
 
 export interface McpCaller {
   holder: string
+  /** The person an agent without an owner works for, when it is known. */
+  owner?: string
   local: boolean
   listener: McpListenerKind
 }

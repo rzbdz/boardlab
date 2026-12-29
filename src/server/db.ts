@@ -1,11 +1,14 @@
 /** boardd's SQLite state store for boards, slots, locks, queue, history, modules and settings. */
 import { DatabaseSync } from 'node:sqlite'
 import { chmodSync, mkdirSync } from 'node:fs'
+import { userInfo } from 'node:os'
 import { dirname } from 'node:path'
+import { isLegacyHolder, normalizeHolder } from '../shared/holder.ts'
 
 const SCHEMA_VERSION = 9
 
-export function openDatabase(file: string): DatabaseSync {
+/** `owner` is the person that agents stored under an old holder prefix worked for: the user running boardd. */
+export function openDatabase(file: string, options: { owner?: string } = {}): DatabaseSync {
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
   const db = new DatabaseSync(file)
   chmodSync(file, 0o600)
@@ -207,8 +210,32 @@ export function openDatabase(file: string): DatabaseSync {
     }
     db.exec(`DELETE FROM settings WHERE key LIKE 'ha.%';`)
   }
+  // Holders have two kinds (docs/identity.md). Held leases and queue entries stored under an old prefix take the
+  // full form, so a client that comes back under its old name, or with its old token, still finds them. Finished
+  // leases, history, scans and runs keep what they recorded.
+  transaction(db, () => renameLegacyHolders(db, options.owner ?? userInfo().username))
   db.exec(`PRAGMA user_version=${SCHEMA_VERSION}`)
   return db
+}
+
+function renameLegacyHolders(db: DatabaseSync, owner: string) {
+  const rename = (holder: string) => {
+    if (!isLegacyHolder(holder)) return holder
+    try { return normalizeHolder(holder, owner) } catch { return holder }
+  }
+  for (const row of db.prepare("SELECT id, holder FROM leases WHERE status='held'").all()) {
+    const holder = rename(String(row.holder))
+    if (holder !== row.holder) db.prepare('UPDATE leases SET holder=? WHERE id=?').run(holder, String(row.id))
+  }
+  // Two spellings of one holder in one queue become one entry, at the earlier place.
+  const queued = new Set<string>()
+  for (const row of db.prepare('SELECT id, board, holder FROM lease_waiters ORDER BY board, queued_at, rowid').all()) {
+    const holder = rename(String(row.holder))
+    const key = `${String(row.board)}\n${holder}`
+    if (queued.has(key)) db.prepare('DELETE FROM lease_waiters WHERE id=?').run(String(row.id))
+    else if (holder !== row.holder) db.prepare('UPDATE lease_waiters SET holder=? WHERE id=?').run(holder, String(row.id))
+    queued.add(key)
+  }
 }
 
 export function transaction<T>(db: DatabaseSync, fn: () => T): T {

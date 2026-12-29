@@ -6,7 +6,7 @@ export const boardTools: McpToolEntry[] = [
   {
     definition: {
       name: 'board_list',
-      description: 'List all boards (local and peer-shared), hardware slots, pending scan proposals, and any BoardLab/module update notice.',
+      description: 'List all boards (local and peer-shared), hardware slots, pending scan proposals, any BoardLab/module update notice, and you: the holder this session acts as (agent:<owner>:<client>/<session>).',
       inputSchema: { type: 'object', properties: {}, additionalProperties: false },
       annotations: { readOnlyHint: true, idempotentHint: true },
     },

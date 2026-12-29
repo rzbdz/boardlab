@@ -6,6 +6,8 @@ Vitest suites (`*.spec.ts`), run with `pnpm test`. They run against fake hardwar
 
 | Path | Covers |
 | --- | --- |
+| `holder.spec.ts` | Holder syntax, normalization, old spellings and how holders are described. |
+| `identity.spec.ts` | Holders through boardd's entry points: old spellings and tokens across a restart, MCP identity, four distinct actors. |
 | `kernel.spec.ts` | Contracts, schema validation, registry, runs, router, and the architecture boundary of `src/kernel` and `src/contracts`. |
 | `boardd.spec.ts` | The service and HTTP API on the fake bench: boards, slots, locks and queue, consoles, boot, scan, migrations, history. |
 | `modules.spec.ts` | Module loading, exclusive groups, installs, sources, files and firmware. |

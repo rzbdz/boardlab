@@ -1,5 +1,6 @@
 import { execFileSync, spawn } from 'node:child_process'
 import { mkdirSync, writeFileSync } from 'node:fs'
+import { userInfo } from 'node:os'
 import { join, resolve } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { pathToFileURL } from 'node:url'
@@ -526,7 +527,7 @@ rl.on('line', line => {
       }, { 'Mcp-Session-Id': sid })
       expect(voltOk.json.result.isError).toBeUndefined()
       expect(voltOk.json.result.structuredContent.volts).toBe(3.3)
-      expect(voltOk.json.result.structuredContent.leaseHolder).toMatch(/^mcp:phase3-test-/)
+      expect(voltOk.json.result.structuredContent.leaseHolder).toMatch(new RegExp(`^agent:${userInfo().username}:phase3-test/[0-9a-f]{8}$`))
 
       await mcpPost(baseUrl, {
         jsonrpc: '2.0',

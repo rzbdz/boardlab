@@ -29,6 +29,7 @@ const SERVER_INSTRUCTIONS = [
   '4. Never bypass BoardLab to access serial consoles, power controllers, or fastboot directly.',
   '5. Multi-chip boards accept an optional die parameter (e.g. "die0", "die1").',
   '6. If a response includes an updateNotice, briefly let the user know an update is available when appropriate.',
+  '7. This session acts as an agent, agent:<owner>:<client>/<session> (board_list returns it as you), never as a person; only people may take a lock by force. Holders of people are user:<name>, and holders from another BoardLab host end in @<origin>.',
 ].join('\n')
 
 const BUILTIN_TOOL_ENTRIES: McpToolEntry[] = [

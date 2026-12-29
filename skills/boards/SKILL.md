@@ -13,6 +13,7 @@ description: 通过 BoardLab MCP（优先）或 boards CLI 操作实验室开发
 - 本 MCP 会话会自动托管租约 token：`board_lock` 成功后，后续控制、串口输入、启动与刷写工具都无需手动传递 token。
 - 资源 `boardlab://state`、`boardlab://updates`、`boardlab://firmware`、`boardlab://boards/{name}/log` 可直接只读读取。
 - 若当前环境尚未挂载 BoardLab MCP，可执行 `boards mcp config` 获取 stdio（`boards mcp`）或 Streamable HTTP（`http://127.0.0.1:38127/mcp`）配置；临时回退 CLI 时运行 `boards help` 查看当前命令。
+- 身份：人是 `user:<名字>`，Agent 是 `agent:<主人>:<客户端>/<会话>`（例如 `agent:troy:codex/s1`），`board_list` 返回的 `you` 就是你的持有人。回退 CLI 时必须以 Agent 身份调用：`boards <命令> --as agent:<客户端>/<会话>`（主人默认是 `$USER`），不要用 `user:` 身份，也不要中途换会话名，否则拿不回自己的锁。
 
 ## 核心规则
 

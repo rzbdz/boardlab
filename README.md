@@ -191,7 +191,7 @@ boards mcp config
 Key agent behaviors and safety guarantees (see [src/server/mcp/AGENTS.md](src/server/mcp/AGENTS.md)):
 
 - **Dynamic tools and resources** — Exposes built-in `board_*` and `boardlab_*` tools, dynamic `mod_*` tools registered by enabled modules, and read-only resources (`boardlab://state`, `boardlab://updates`, `boardlab://firmware`, `boardlab://boards/{name}/log`).
-- **Non-human identity enforcement** — MCP sessions always act under an agent holder prefix (`claude:<session>`, `dsh:...`, `workspace:...`, `agent:...`, or `mcp:...`) and are rejected if configured as `user:*`. Human-only operations such as `steal` are inaccessible over MCP.
+- **Non-human identity enforcement** — MCP sessions always act as an agent, `agent:<owner>:<client>/<session>`, never as a person: a requested `user:*` holder is replaced by a generated agent holder, and `boards mcp --as user:*` is refused. Human-only operations such as `steal` are inaccessible over MCP.
 - **Automatic lease custody and cleanup** — Lease tokens are stored inside the MCP session context so tool calls require no manual token passing. When a session disconnects, is deleted, or expires, `boardd` automatically releases its locks and withdraws its queue entries.
 - **Bounded waiting** — Calling `board_lock` with `wait: true` waits up to one hour before timing out and leaving the queue cleanly.
 
@@ -219,7 +219,7 @@ Boards enter the SQLite inventory (`chmod 600`) only through confirmed scan prop
 | Viewing board state, streaming console output, reading backlog and audit history | No |
 | Sending UART input, resetting, entering download mode, RAM booting, flashing | Yes |
 
-- **Holder namespaces** — `user:<name>`, `claude:<session>`, `dsh:<conversation>`, `workspace:<project>/<member>`, `agent:<id>`, or `mcp:<client>-<session>`.
+- **Holders** — a person is `user:<name>`, an agent is `agent:<owner>:<client>/<session>`; holders from another BoardLab host end in `@<origin>`. Callers may leave the owner out (`agent:codex/s1`); the old spellings `claude:<id>`, `codex:<id>`, `mcp:<id>`, `dsh:<id>` and `workspace:<id>` still work and mean `agent:<owner>:claude/<id>` and so on. See [docs/identity.md](docs/identity.md).
 - **No arbitrary expiry** — Leases do not expire on a wall-clock timer; a holder keeps the board until releasing it (or, for MCP sessions, until the session ends) or until a human preempts it.
 - **Cryptographic lease tokens** — Acquiring a lock issues an opaque token stored only as a SHA-256 hash. Automated CLI callers authenticate writes with this token; re-locking rotates the token and invalidates prior ones.
 - **FIFO queue** — Callers can queue on a locked board (`boards queue` or `boards lock --wait`). When unlocked, `boardd` transfers the lease to the head of the queue and notifies the recipient.
@@ -314,7 +314,7 @@ Install and enable an `external-boards` module—such as the official `remote-pe
 | `--state-dir <dir>` | `BOARDS_STATE_DIR` | `~/.local/state/troy-boards` | Directory for SQLite database, Unix socket, module data, and installed modules |
 | `--port <port>` | — | `38127` | HTTP port for Web UI, REST API, and `/mcp` |
 | `--host <addr,...>` | `BOARDS_HOSTS` | *(loopback only)* | Additional bind addresses besides `127.0.0.1` (e.g., a Tailscale IP) |
-| `--as <holder>` | `BOARDS_HOLDER` | `user:$USER` | Caller identity for CLI commands (`boards mcp` derives agent identity separately) |
+| `--as <holder>` | `BOARDS_HOLDER` | `user:$USER` | Caller identity for CLI commands, such as `agent:codex/s1` (owner defaults to `$USER`); `boards mcp` derives agent identity separately |
 | — | `BOARDS_MCP_TOKEN` | — | Required Bearer token to expose `/mcp` on non-loopback `--host` interfaces |
 | — | `BOARDS_MODULES_DIR` | — | Local module tree (e.g., a `boardlab-hub` checkout) loaded directly and used as offline registry fallback |
 | — | `BOARDS_OFFICIAL_REGISTRY_URL` | *(official hub)* | Override URL for the built-in `official` module registry source |

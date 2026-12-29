@@ -28,7 +28,7 @@ The daemon behind every client. It owns the boards, slots, locks, queue and hist
 
 ## Rules
 
-- **Locks**: every operation that changes a board checks the caller's lease in the service, never in a transport. Reading status, output, logs and history needs no lock. Taking a lock by force is for `user:` holders only, with a reason.
+- **Locks**: every operation that changes a board checks the caller's lease in the service, never in a transport. Reading status, output, logs and history needs no lock. Taking a lock by force is for people (`isPerson`) only, with a reason. The service takes holders only in their full form ([docs/identity.md](../../docs/identity.md)); `http.ts` normalizes `X-Boards-Holder` on the Unix socket and refuses an unknown prefix.
 - **History**: every action on a board, every configuration change and every failure is recorded with `record()`, including who did it. A failure is recorded with its message, not swallowed.
 - **Errors**: throw `BoardError` with the right code (`not-found`, `invalid`, `locked`, `forbidden`, `conflict`, `hardware`). Messages are Chinese, say what happened and what to do, and never contain credentials.
 - **Secrets**: module configuration fields declared with `type: "password"` and module source tokens are write-only. They are stored in the database and never returned by an API, logged or put in history (`moduleConfig` reports only `secretsSet`).
