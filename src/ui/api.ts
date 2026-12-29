@@ -3,6 +3,11 @@ import type { BoardDetail, FastbootStatus, HistoryResponse, LocalModulePreview, 
 
 export class ApiError extends Error { constructor(readonly status: number, message: string) { super(message) } }
 
+export function workbenchRoot(): string {
+  if (typeof document === 'undefined') return '/'
+  return new URL('.', document.baseURI).pathname.replace(/\/api\/modules\/[^/]+\/ui\/.*$/, '/')
+}
+
 const USER_KEY = 'boards.user'
 /** Names boardd accepts in X-Boards-User; the same rule the server applies before it builds `user:<name>`. */
 export const NAME_PATTERN = /^[A-Za-z0-9_.@-]{1,40}$/
@@ -46,6 +51,7 @@ async function call<T>(method: 'GET' | 'POST', path: string, body?: unknown): Pr
 }
 
 export const api = {
+  frontends: () => call<{ frontends: Array<{ id: string, name: string, builtin: boolean }> }>('GET', workbenchRoot() + 'api/frontends'),
   state: () => call<State>('GET', '/api/state'),
   board: (name: string) => call<BoardDetail>('GET', `/api/board?name=${encodeURIComponent(name)}`),
   history: (limit?: number) => call<HistoryResponse>('GET', limit ? `/api/history?limit=${limit}` : '/api/history'),

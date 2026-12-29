@@ -350,6 +350,37 @@ export async function serve(service: BoardService, options: ServeOptions): Promi
   const allowed = new Set([...hosts, 'localhost'].map(host => `${host}:${options.port}`))
   const isLoopbackHost = (host: string) => host === '127.0.0.1' || host === '::1' || host === 'localhost'
 
+  const bundled = (() => {
+    if (!options.uiDir) return null
+    try {
+      const descriptor = JSON.parse(readFileSync(join(options.uiDir, '..', 'manifest.json'), 'utf8'))
+      const entry = descriptor.ui?.frontend
+      if (typeof descriptor.id === 'string' && descriptor.id && typeof descriptor.name === 'string'
+        && entry?.version === 1 && entry.entry === 'index.html') return { id: descriptor.id as string, name: descriptor.name as string, builtin: true }
+    } catch {
+      // Older builds may only include the web assets.
+    }
+    return null
+  })()
+
+  const workbench = (id: string): string | null => {
+    if (id === bundled?.id) return null
+    const mod = service.modulesManager.get(id)
+    const frontend = mod?.manifest.ui?.frontend
+    const root = mod?.enabled && service.modulesManager.getModuleDir(id)
+    return root && frontend?.version === 1 && frontendEntryExists(root, frontend.entry)
+      ? `./api/modules/${encodeURIComponent(id)}/ui/${frontend.entry}`
+      : null
+  }
+
+  const frontendList = () => [
+    ...(options.uiDir && existsSync(join(options.uiDir, 'index.html'))
+      ? [bundled ?? { id: '', name: 'SimpleUI', builtin: true }] : []),
+    ...service.modulesManager.list().filter(mod => workbench(mod.manifest.id)).map(mod => ({
+      id: mod.manifest.id, name: mod.manifest.name, builtin: false,
+    })),
+  ]
+
   const handleFor = (listener: 'loopback' | 'network') => (request: IncomingMessage, response: ServerResponse) => {
     // Refuse rebinding hosts and cross-site writes.
     if (!allowed.has(request.headers.host ?? '')) return send(response, 403, { error: '不接受这个地址的访问' })
@@ -365,6 +396,10 @@ export async function serve(service: BoardService, options: ServeOptions): Promi
       const owner = name ?? (listener === 'loopback' ? osUser : undefined)
       return void mcp.handleHttp(request, response, { holder, owner, local: false, listener }).catch(err => send(response, 500, { error: (err as Error).message }))
     }
+    if (request.method === 'GET' && pathname === '/api/frontends') {
+      response.setHeader('Cache-Control', 'no-store')
+      return send(response, 200, { frontends: frontendList() })
+    }
     if (pathname.startsWith('/api/')) {
       if (options.extraHandler) {
         void Promise.resolve(options.extraHandler(request, response, { holder, local: false })).then(handled => {
@@ -373,14 +408,6 @@ export async function serve(service: BoardService, options: ServeOptions): Promi
         return
       }
       return void api(request, response, { holder, local: false })
-    }
-    const workbench = (id: string): string | null => {
-      const mod = service.modulesManager.get(id)
-      const frontend = mod?.manifest.ui?.frontend
-      const root = mod?.enabled && service.modulesManager.getModuleDir(id)
-      return root && frontend?.version === 1 && frontendEntryExists(root, frontend.entry)
-        ? `./api/modules/${encodeURIComponent(id)}/ui/${frontend.entry}`
-        : null
     }
     if (request.method === 'GET' && pathname === '/') {
       const { searchParams } = new URL(request.url ?? '/', 'http://boardd')

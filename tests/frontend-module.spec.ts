@@ -32,6 +32,9 @@ it('selects an enabled workbench while preserving the API and offline fallback',
   writeFileSync(join(moduleDir, 'manifest.json'), JSON.stringify(manifest))
   writeFileSync(join(moduleDir, 'index.mjs'), 'process.stdin.resume()')
   writeFileSync(join(moduleDir, 'ui', 'pages', 'index.html'), '<h1>Module workbench</h1>')
+  writeFileSync(join(root, 'manifest.json'), JSON.stringify({
+    id: 'simple-ui', name: 'SimpleUI', ui: { frontend: { version: 1, entry: 'index.html' } },
+  }))
   writeFileSync(join(uiDir, 'index.html'), '<h1>Default workbench</h1>')
   const service = new BoardService({
     db, modulesDir,
@@ -50,14 +53,21 @@ it('selects an enabled workbench while preserving the API and offline fallback',
     req.on('error', reject).end()
   })
   try {
+    const catalog = await get('/api/frontends')
+    expect(JSON.parse(catalog.body)).toEqual({ frontends: [
+      { id: 'simple-ui', name: 'SimpleUI', builtin: true },
+      { id: manifest.id, name: manifest.name, builtin: false },
+    ] })
     const entry = await get('/')
     expect(entry).toMatchObject({ status: 302, location: './api/modules/example-workbench/ui/pages/index.html' })
     expect(await get(entry.location!.slice(1))).toMatchObject({ status: 200, body: '<h1>Module workbench</h1>' })
+    expect(await get('/?frontend=simple-ui')).toMatchObject({ status: 200, body: '<h1>Default workbench</h1>' })
     expect(await get('/?frontend=')).toMatchObject({ status: 200, body: '<h1>Default workbench</h1>' })
     expect(await get('/?frontend=example-workbench')).toMatchObject({ status: 302, location: entry.location })
     expect(await get('/?frontend=unknown')).toMatchObject({ status: 200, body: '<h1>Default workbench</h1>' })
     expect(await get('/api/state')).toMatchObject({ status: 200 })
     service.toggleModule('user:tester', manifest.id, false)
+    expect(JSON.parse((await get('/api/frontends')).body).frontends).toEqual([{ id: 'simple-ui', name: 'SimpleUI', builtin: true }])
     expect(await get('/')).toMatchObject({ status: 200, body: '<h1>Default workbench</h1>' })
   } finally {
     await server.close()
