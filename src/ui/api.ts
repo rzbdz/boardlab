@@ -5,7 +5,23 @@ export class ApiError extends Error { constructor(readonly status: number, messa
 
 export function workbenchRoot(): string {
   if (typeof document === 'undefined') return '/'
-  return new URL('.', document.baseURI).pathname.replace(/\/api\/modules\/[^/]+\/ui\/.*$/, '/')
+  const path = new URL('.', document.baseURI).pathname
+  const marker = '/api/modules/'
+  const index = path.indexOf(marker)
+  if (index >= 0) {
+    const root = path.slice(0, index)
+    return root ? `${root.replace(/\/$/, '')}/` : '/'
+  }
+  return path.endsWith('/') ? path : `${path}/`
+}
+
+export function selectedFrontend(pathname: string): string {
+  const match = pathname.match(/\/api\/modules\/([^/]+)\/ui(?:\/|$)/)
+  return match ? decodeURIComponent(match[1]!) : ''
+}
+
+export function frontendPath(id: string): string {
+  return `${workbenchRoot()}?frontend=${encodeURIComponent(id)}`
 }
 
 export function appPath(path: string): string {

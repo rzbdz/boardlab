@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { appPath } from '../src/ui/api.ts'
+import { appPath, frontendPath, selectedFrontend, workbenchRoot } from '../src/ui/api.ts'
 
 const originalDocument = globalThis.document
 
@@ -22,6 +22,15 @@ describe('frontend API paths', () => {
 
   it('recovers the workbench root from a module iframe base URI', () => {
     Object.defineProperty(globalThis, 'document', { value: { baseURI: 'http://boardd/boardlab-mainline/api/modules/demo/ui/' }, configurable: true })
+    expect(workbenchRoot()).toBe('/boardlab-mainline/')
     expect(appPath('/api/state')).toBe('/boardlab-mainline/api/state')
+  })
+
+  it('keeps frontend selection links under the deployed base path', () => {
+    Object.defineProperty(globalThis, 'document', { value: { baseURI: 'http://boardd/boardlab-mainline/' }, configurable: true })
+    expect(frontendPath('modern-workbench')).toBe('/boardlab-mainline/?frontend=modern-workbench')
+    expect(frontendPath('')).toBe('/boardlab-mainline/?frontend=')
+    expect(selectedFrontend('/boardlab-mainline/api/modules/modern-workbench/ui/index.html')).toBe('modern-workbench')
+    expect(selectedFrontend('/boardlab-mainline/')).toBe('')
   })
 })

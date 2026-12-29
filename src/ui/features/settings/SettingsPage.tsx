@@ -1,7 +1,7 @@
 /** Platform settings page: BoardLab version & update channel + module source scheduled auto-sync. */
 import { useEffect, useState, type FormEvent } from 'react'
 import type { BoardlabUpdateInfo, UpdateChannel, UpgradeResult } from '../../../shared/types.ts'
-import { api, workbenchRoot } from '../../api.ts'
+import { api, frontendPath, selectedFrontend } from '../../api.ts'
 import { useShell } from '../../app/context.ts'
 import {
   Button,
@@ -58,6 +58,7 @@ function formatRemoteStatus(info: BoardlabUpdateInfo): { text: string, problem?:
 
 export function SettingsPage() {
   const { state, modules, busy, run, confirm } = useShell()
+  const activeFrontend = selectedFrontend(window.location.pathname)
   const syncCfg = state.moduleSync
   const boardlab = state.updates.boardlab
 
@@ -174,12 +175,23 @@ export function SettingsPage() {
             <h2 className="settings-card-title">工作台外观</h2>
             <p className="settings-card-sub">选择已启用的前端。切换后会打开所选工作台。</p>
           </div>
-          <div className="stack-16">
-            <a href={`${workbenchRoot()}?frontend=`}>SimpleUI</a>
-            {modules.filter(mod => mod.enabled && mod.manifest.ui?.frontend?.version === 1).map(mod => (
-              <a key={mod.manifest.id} href={`${workbenchRoot()}?frontend=${encodeURIComponent(mod.manifest.id)}`}>{mod.manifest.name}</a>
+          <fieldset className="settings-frontend-list" aria-label="前端工作台">
+            <legend className="sr-only">前端工作台</legend>
+            {[
+              { id: '', name: 'SimpleUI', description: 'BoardLab 随附的内置工作台' },
+              ...modules
+                .filter(mod => mod.enabled && mod.manifest.ui?.frontend?.version === 1)
+                .map(mod => ({ id: mod.manifest.id, name: mod.manifest.name, description: '已启用的模块前端' })),
+            ].map(option => (
+              <label key={option.id || 'simple-ui'} className="settings-frontend-option">
+                <input type="radio" name="frontend" value={option.id} checked={activeFrontend === option.id} onChange={() => { window.location.assign(frontendPath(option.id)) }} />
+                <span className="settings-frontend-copy">
+                  <strong>{option.name}</strong>
+                  <span>{option.description}</span>
+                </span>
+              </label>
             ))}
-          </div>
+          </fieldset>
         </div>
       </Panel>
 
