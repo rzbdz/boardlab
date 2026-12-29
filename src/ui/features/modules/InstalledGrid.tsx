@@ -3,8 +3,9 @@ import { useMemo, useState, type KeyboardEvent } from 'react'
 import type { MarketModule, ModuleInfo, ModuleUpdateItem } from '../../../shared/types.ts'
 import { api } from '../../api.ts'
 import { useShell } from '../../app/context.ts'
-import { Button, EmptyState, Panel, Switch } from '../../components/index.ts'
+import { Button, EmptyState, Panel, SearchField, Switch } from '../../components/index.ts'
 import { findConflictingEnabledModules, findUpdateOffer, localInstallBadge, moduleCategoryLabel, moduleIcon } from './moduleHelpers.tsx'
+import { filterInstalledModules } from './moduleDiscovery.ts'
 
 export function InstalledGrid({
   modules,
@@ -25,6 +26,7 @@ export function InstalledGrid({
 }) {
   const { busy, run } = useShell()
   const [category, setCategory] = useState<string>('all')
+  const [query, setQuery] = useState('')
   const marketById = useMemo(() => new Map(market.map(item => [item.id, item])), [market])
 
   const categories = useMemo(() => {
@@ -44,10 +46,7 @@ export function InstalledGrid({
   }, [modules])
 
   const activeCategory = categories.some(c => c.key === category) ? category : 'all'
-  const filtered = useMemo(
-    () => (activeCategory === 'all' ? modules : modules.filter(mod => (mod.manifest.category || 'other') === activeCategory)),
-    [modules, activeCategory],
-  )
+  const filtered = useMemo(() => filterInstalledModules(modules, query, activeCategory), [modules, query, activeCategory])
 
   if (modules.length === 0) {
     return (
@@ -75,6 +74,9 @@ export function InstalledGrid({
 
   return (
     <div className="stack-16">
+      <div className="mod-toolbar">
+        <SearchField value={query} onChange={setQuery} placeholder="搜索已安装模块名称、说明或契约…" label="搜索已安装模块" />
+      </div>
       <div className="mod-cat-tabs" role="tablist" aria-label="按分类筛选已安装模块">
         {categories.map(cat => (
           <button
@@ -91,7 +93,11 @@ export function InstalledGrid({
         ))}
       </div>
 
-      <div className="module-grid">
+      {filtered.length === 0 ? (
+        <Panel>
+          <EmptyState title="没有匹配的已安装模块" description="换个分类或关键词试试，或清空筛选条件。" action={<Button onClick={() => { setQuery(''); setCategory('all') }}>清空筛选</Button>} />
+        </Panel>
+      ) : <div className="module-grid">
         {filtered.map(mod => {
           const m = mod.manifest
           const updateOffer = findUpdateOffer(mod, marketById)
@@ -150,7 +156,7 @@ export function InstalledGrid({
             </div>
           )
         })}
-      </div>
+      </div>}
     </div>
   )
 }
