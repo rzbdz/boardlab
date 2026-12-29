@@ -14,6 +14,7 @@ import {
 } from '../../components/index.ts'
 import { HistoryEntryRow } from './HistoryEntryRow.tsx'
 import { buildHistoryEntries, groupHistoryByDay } from './historyModel.ts'
+import { historyLoadErrorMessage, nextHistoryLimit } from './historyRecovery.ts'
 
 const PAGE_STEP = 50
 
@@ -37,7 +38,7 @@ export function HistoryPage() {
       const res = await api.history(nextLimit)
       setData(res)
     } catch (error) {
-      setLoadError((error as Error).message)
+      setLoadError(historyLoadErrorMessage(error))
     } finally {
       if (more) setLoadingMore(false)
     }
@@ -237,9 +238,8 @@ export function HistoryPage() {
               <Button
                 disabled={loadingMore}
                 onClick={() => {
-                  const next = limit + PAGE_STEP
                   loadMoreRef.current = true
-                  setLimit(next)
+                  setLimit(nextHistoryLimit(limit, PAGE_STEP))
                 }}
               >
                 {loadingMore ? '加载中…' : '加载更多'}
