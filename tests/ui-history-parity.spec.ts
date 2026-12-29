@@ -27,7 +27,9 @@ describe('history drill-down', () => {
       ],
     }, viewer)
 
-    const matches = filterHistory(entries, { query: ' TIMEOUT  Bring-up ', kind: 'lease', actor: viewer, board: 'Alpha', failed: true })
+    const leaseActorKey = entries.find(entry => entry.id === 'lease:mine')?.actorKey
+    expect(leaseActorKey).toBeTruthy()
+    const matches = filterHistory(entries, { query: ' TIMEOUT  Bring-up ', kind: 'lease', actor: leaseActorKey!, board: 'Alpha', failed: true })
     expect(matches.map(entry => entry.id)).toEqual(['lease:mine'])
     expect(matches[0]?.steps).toContainEqual(expect.objectContaining({ action: '复位', error: 'USB timeout', fail: true }))
     expect(filterHistory(entries, { ...emptyHistoryFilters, kind: 'action' }).map(entry => entry.id)).toEqual(['action:3'])
