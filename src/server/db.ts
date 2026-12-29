@@ -101,7 +101,8 @@ export function openDatabase(file: string, options: { owner?: string } = {}): Da
   addColumn('modules', 'install_path', 'TEXT')
   addColumn('modules', 'installed_version', 'TEXT')
   addColumn('modules', 'sha256', 'TEXT')
-  // Version 7 adds per-source TLS certificate verification toggle (enabled for internal official GitLab hub).
+  // Version 7 adds a per-source toggle to skip TLS certificate verification, turned on for the official
+  // source while it lived on an internal GitLab; the marketplace turns it off when it moves that source.
   const sourceCols = db.prepare('PRAGMA table_info(module_sources)').all().map(row => String(row.name))
   if (!sourceCols.includes('insecure_tls')) {
     db.exec('ALTER TABLE module_sources ADD COLUMN insecure_tls INTEGER NOT NULL DEFAULT 0')

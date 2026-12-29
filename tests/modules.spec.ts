@@ -716,12 +716,12 @@ rl.on('line', (line) => {
     const { client } = harness
 
     try {
-      // 1. Built-in official source points to real GitLab :8443 and cannot be deleted or edited
+      // 1. Built-in official source points to the GitHub hub, verifies TLS, and cannot be deleted or edited
       const initialSources = (await client.moduleSources()).sources
       const official = initialSources.find(s => s.id === 'official' && s.builtin)
       expect(official).toBeDefined()
-      expect(official?.url).toBe('https://gitlab.dc.com:8443/troy/boardlab-hub/-/raw/main/dist/registry.json')
-      expect(official?.insecureTls).toBe(true)
+      expect(official?.url).toBe('https://raw.githubusercontent.com/troy-mitchell/boardlab-hub/main/dist/registry.json')
+      expect(official?.insecureTls).toBe(false)
       await expect(client.removeModuleSource('official')).rejects.toThrow(/内置官方源不可删除/)
       await expect(client.saveModuleSource({ id: 'official', name: 'Modified Official', url: 'https://gitlab.dc.com:8443/troy/boardlab-hub.git' })).rejects.toThrow(/内置官方源不可编辑/)
 
@@ -802,30 +802,29 @@ createInterface({ input: process.stdin }).on('line', (l) => {
 
   it.skipIf(process.env.BOARDS_TEST_NETWORK !== '1')(
     process.env.BOARDS_TEST_NETWORK === '1'
-      ? 'syncs and installs real modules from GitLab hub and aggregates multi-source packages'
-      : 'syncs and installs real modules from GitLab hub and aggregates multi-source packages (skipped: set BOARDS_TEST_NETWORK=1)',
+      ? 'syncs and installs real modules from the GitHub hub and aggregates multi-source packages'
+      : 'syncs and installs real modules from the GitHub hub and aggregates multi-source packages (skipped: set BOARDS_TEST_NETWORK=1)',
     async () => {
       const harness = await startMarketHarness('market-network')
       const { client } = harness
 
       try {
-        // 1. Sync built-in official source directly from real GitLab (modulesDir is null, so no local fallback)
+        // 1. Sync built-in official source directly from GitHub (modulesDir is null, so no local fallback)
         const officialSync = await client.syncModuleSources('official') as { source: { lastError: string | null }, moduleCount: number }
         expect(officialSync.source.lastError).toBeNull()
         expect(officialSync.moduleCount).toBeGreaterThanOrEqual(4)
 
-        // 2. Add a custom mirror source and sync it from real GitLab
+        // 2. Add a custom mirror source and sync it from GitHub
         await client.saveModuleSource({
-          id: 'gitlab-mirror',
-          name: 'GitLab Custom Mirror',
-          url: 'https://gitlab.dc.com:8443/troy/boardlab-hub.git',
-          insecureTls: true,
+          id: 'github-mirror',
+          name: 'GitHub Custom Mirror',
+          url: 'https://raw.githubusercontent.com/troy-mitchell/boardlab-hub/main/dist/registry.json',
         })
-        const mirrorSync = await client.syncModuleSources('gitlab-mirror') as { source: { lastError: string | null }, moduleCount: number }
+        const mirrorSync = await client.syncModuleSources('github-mirror') as { source: { lastError: string | null }, moduleCount: number }
         expect(mirrorSync.source.lastError).toBeNull()
         expect(mirrorSync.moduleCount).toBeGreaterThanOrEqual(4)
 
-        // 3. Market aggregates all four real GitLab modules across official + gitlab-mirror
+        // 3. Market aggregates all four real hub modules across official + github-mirror
         const market = (await client.moduleMarket()).modules
         const haEntry = market.find(m => m.id === 'control-home-assistant')!
         const customSlotsEntry = market.find(m => m.id === 'control-custom-slots')!
@@ -839,19 +838,19 @@ createInterface({ input: process.stdin }).on('line', (l) => {
         expect(customSlotsEntry.latestVersion).toBe('0.1.1')
         expect(scanEntry.latestVersion).toBe('0.1.0')
         expect(fwEntry.latestVersion).toBe('0.1.0')
-        expect(haEntry.sources.map(s => s.sourceId)).toEqual(['official', 'gitlab-mirror'])
-        expect(customSlotsEntry.sources.map(s => s.sourceId)).toEqual(['official', 'gitlab-mirror'])
+        expect(haEntry.sources.map(s => s.sourceId)).toEqual(['official', 'github-mirror'])
+        expect(customSlotsEntry.sources.map(s => s.sourceId)).toEqual(['official', 'github-mirror'])
 
-        // 4. Install control-custom-slots from real GitLab official source (downloads .tgz + verifies sha256)
+        // 4. Install control-custom-slots from the real official source (downloads .tgz + verifies sha256)
         const installedSlots = await client.installModule({ id: 'control-custom-slots', sourceId: 'official' })
         expect(installedSlots.sourceId).toBe('official')
         expect(installedSlots.installKind).toBe('registry')
         expect(installedSlots.installedVersion).toBe('0.1.1')
         expect(installedSlots.running).toBe(true)
 
-        // 5. Install control-home-assistant from custom GitLab source, then switch source to official
-        const installedHaMirror = await client.installModule({ id: 'control-home-assistant', sourceId: 'gitlab-mirror' })
-        expect(installedHaMirror.sourceId).toBe('gitlab-mirror')
+        // 5. Install control-home-assistant from the custom mirror source, then switch source to official
+        const installedHaMirror = await client.installModule({ id: 'control-home-assistant', sourceId: 'github-mirror' })
+        expect(installedHaMirror.sourceId).toBe('github-mirror')
         expect(installedHaMirror.installedVersion).toBe('0.1.1')
         expect(installedHaMirror.running).toBe(true)
 
@@ -866,51 +865,109 @@ createInterface({ input: process.stdin }).on('line', (l) => {
     30_000,
   )
 
-  it('migrates legacy official source URL to troy/boardlab-hub without touching custom sources', async () => {
-    const { ModuleMarketplace, OFFICIAL_SOURCE_URL } = await import('../src/server/modules/marketplace.ts')
-    const db = openDatabase(join(tempDir, 'market-migrate.sqlite'))
-    const managedDir = join(tempDir, 'managed-migrate')
-    try {
-      const now = new Date().toISOString()
+  describe('official source migration', () => {
+    const GITHUB_REGISTRY_URL = 'https://raw.githubusercontent.com/troy-mitchell/boardlab-hub/main/dist/registry.json'
+    const cachedIndex = (id: string) => JSON.stringify({ schemaVersion: 1, name: id, modules: [{
+      id: `${id}-mod`,
+      name: `${id} module`,
+      category: 'control',
+      description: '',
+      author: 'test',
+      contracts: ['lab.power@1'],
+      versions: [{ version: '0.1.0', minBoardlabVersion: '0.1.0', downloadUrl: `https://${id}.invalid/pkg.tgz`, sha256: 'ab' }],
+    }] })
+
+    const seed = (prefix: string, officialUrl: string) => {
+      const db = openDatabase(join(tempDir, `${prefix}.sqlite`))
+      const managedDir = join(tempDir, `managed-${prefix}`)
+      const cacheDir = join(managedDir, 'cache', 'sources')
+      mkdirSync(cacheDir, { recursive: true })
       db.prepare(`
         INSERT INTO module_sources(id, name, url, auth_token, builtin, enabled, insecure_tls, last_sync_at, last_error, created_at)
-        VALUES(?, ?, ?, NULL, 1, 1, 0, NULL, ?, ?)
-      `).run(
-        'official',
-        'BoardLab 官方源 (boardlab-hub)',
-        'https://gitlab.dc.com:8443/ai-tools/boardlab-hub/-/raw/main/dist/registry.json',
-        'previous sync error',
-        now,
-      )
+        VALUES(?, ?, ?, NULL, 1, 0, 1, ?, ?, ?)
+      `).run('official', 'BoardLab 官方源 (boardlab-hub)', officialUrl, '2026-12-01T00:00:00.000Z', 'previous sync error', '2026-11-01T00:00:00.000Z')
       db.prepare(`
         INSERT INTO module_sources(id, name, url, auth_token, builtin, enabled, insecure_tls, last_sync_at, last_error, created_at)
-        VALUES(?, ?, ?, NULL, 0, 1, 0, NULL, ?, ?)
-      `).run(
-        'custom-team',
-        'Team Registry',
-        'https://example.invalid/custom/registry.json',
-        'keep this error',
-        now,
-      )
-
-      const market = new ModuleMarketplace(db, managedDir)
-      const sources = market.listSources()
-      const official = sources.find(s => s.id === 'official')
-      const custom = sources.find(s => s.id === 'custom-team')
-
-      expect(official).toBeDefined()
-      expect(official?.url).toBe(OFFICIAL_SOURCE_URL)
-      expect(official?.url).toBe('https://gitlab.dc.com:8443/troy/boardlab-hub/-/raw/main/dist/registry.json')
-      expect(official?.insecureTls).toBe(true)
-      expect(official?.lastError).toBeNull()
-
-      expect(custom).toBeDefined()
-      expect(custom?.url).toBe('https://example.invalid/custom/registry.json')
-      expect(custom?.insecureTls).toBe(false)
-      expect(custom?.lastError).toBe('keep this error')
-    } finally {
-      db.close()
+        VALUES(?, ?, ?, NULL, 0, 1, 1, ?, ?, ?)
+      `).run('custom-team', 'Team Registry', 'https://example.invalid/custom/registry.json', '2026-12-02T00:00:00.000Z', 'keep this error', '2026-11-02T00:00:00.000Z')
+      writeFileSync(join(cacheDir, 'official.json'), cachedIndex('official'))
+      writeFileSync(join(cacheDir, 'custom-team.json'), cachedIndex('custom-team'))
+      return { db, managedDir, cacheDir }
     }
+
+    const customUntouched = (sources: Array<{ id: string, url: string, insecureTls: boolean, enabled: boolean, lastSyncAt: string | null, lastError: string | null }>, cacheDir: string) => {
+      expect(sources.find(s => s.id === 'custom-team')).toMatchObject({
+        url: 'https://example.invalid/custom/registry.json',
+        insecureTls: true,
+        enabled: true,
+        lastSyncAt: '2026-12-02T00:00:00.000Z',
+        lastError: 'keep this error',
+      })
+      expect(readFileSync(join(cacheDir, 'custom-team.json'), 'utf8')).toBe(cachedIndex('custom-team'))
+    }
+
+    it.each([
+      'https://gitlab.dc.com/troy/boardlab-hub/-/raw/main/dist/registry.json',
+      'https://gitlab.dc.com:8443/ai-tools/boardlab-hub/-/raw/main/dist/registry.json',
+      'https://gitlab.dc.com:8443/troy/boardlab-hub/-/raw/main/dist/registry.json',
+    ])('moves the official source from %s to GitHub with TLS verification and drops its cached index', async previousUrl => {
+      const { existsSync } = await import('node:fs')
+      const { ModuleMarketplace, OFFICIAL_SOURCE_URL } = await import('../src/server/modules/marketplace.ts')
+      const { db, managedDir, cacheDir } = seed('market-migrate', previousUrl)
+      try {
+        const market = new ModuleMarketplace(db, managedDir)
+        const sources = market.listSources()
+        expect(OFFICIAL_SOURCE_URL).toBe(GITHUB_REGISTRY_URL)
+        expect(sources.find(s => s.id === 'official')).toMatchObject({
+          url: GITHUB_REGISTRY_URL,
+          builtin: true,
+          enabled: false,
+          insecureTls: false,
+          lastSyncAt: null,
+          lastError: null,
+        })
+        expect(existsSync(join(cacheDir, 'official.json'))).toBe(false)
+        customUntouched(sources, cacheDir)
+        expect(market.listCachedMarket([]).map(m => m.id)).toEqual(['custom-team-mod'])
+
+        // A later start leaves the migrated row and a freshly synced index alone.
+        db.prepare("UPDATE module_sources SET last_sync_at=? WHERE id='official'").run('2026-12-03T00:00:00.000Z')
+        writeFileSync(join(cacheDir, 'official.json'), cachedIndex('official'))
+        const again = new ModuleMarketplace(db, managedDir).listSources()
+        expect(again.find(s => s.id === 'official')).toMatchObject({
+          url: GITHUB_REGISTRY_URL,
+          enabled: false,
+          insecureTls: false,
+          lastSyncAt: '2026-12-03T00:00:00.000Z',
+          lastError: null,
+        })
+        expect(readFileSync(join(cacheDir, 'official.json'), 'utf8')).toBe(cachedIndex('official'))
+        customUntouched(again, cacheDir)
+      } finally {
+        db.close()
+      }
+    })
+
+    it('leaves an official source on a custom address alone', async () => {
+      const { ModuleMarketplace } = await import('../src/server/modules/marketplace.ts')
+      const customUrl = 'https://hub.example.invalid/boardlab-hub/dist/registry.json'
+      const { db, managedDir, cacheDir } = seed('market-custom-official', customUrl)
+      try {
+        const sources = new ModuleMarketplace(db, managedDir).listSources()
+        expect(sources.find(s => s.id === 'official')).toMatchObject({
+          url: customUrl,
+          builtin: true,
+          enabled: false,
+          insecureTls: true,
+          lastSyncAt: '2026-12-01T00:00:00.000Z',
+          lastError: 'previous sync error',
+        })
+        expect(readFileSync(join(cacheDir, 'official.json'), 'utf8')).toBe(cachedIndex('official'))
+        customUntouched(sources, cacheDir)
+      } finally {
+        db.close()
+      }
+    })
   })
 
   it('migrates legacy power-* IDs to control-*, supports module file upload/restore, tools-scan gating, and firmware-default single-file boot auto-prepend', async () => {

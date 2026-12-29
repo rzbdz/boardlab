@@ -25,11 +25,13 @@ import type {
 export const OFFICIAL_SOURCE_ID = 'official'
 export const OFFICIAL_SOURCE_NAME = 'BoardLab 官方源 (boardlab-hub)'
 export const OFFICIAL_SOURCE_URL = process.env.BOARDS_OFFICIAL_REGISTRY_URL
-  || 'https://gitlab.dc.com:8443/troy/boardlab-hub/-/raw/main/dist/registry.json'
+  || 'https://raw.githubusercontent.com/troy-mitchell/boardlab-hub/main/dist/registry.json'
 
+/** Earlier default addresses of the official source, all on an internal GitLab with a private certificate. */
 const PREVIOUS_OFFICIAL_SOURCE_URLS: readonly string[] = [
   'https://gitlab.dc.com/troy/boardlab-hub/-/raw/main/dist/registry.json',
   'https://gitlab.dc.com:8443/ai-tools/boardlab-hub/-/raw/main/dist/registry.json',
+  'https://gitlab.dc.com:8443/troy/boardlab-hub/-/raw/main/dist/registry.json',
 ]
 
 const FETCH_TIMEOUT_MS = 12_000
@@ -159,12 +161,14 @@ export class ModuleMarketplace {
     if (!existing) {
       this.db.prepare(`
         INSERT INTO module_sources(id, name, url, auth_token, builtin, enabled, insecure_tls, created_at)
-        VALUES(?, ?, ?, NULL, 1, 1, 1, ?)
+        VALUES(?, ?, ?, NULL, 1, 1, 0, ?)
       `).run(OFFICIAL_SOURCE_ID, OFFICIAL_SOURCE_NAME, OFFICIAL_SOURCE_URL, new Date().toISOString())
     } else {
       this.db.prepare('UPDATE module_sources SET builtin=1 WHERE id=?').run(OFFICIAL_SOURCE_ID)
-      if (PREVIOUS_OFFICIAL_SOURCE_URLS.includes(existing.url)) {
-        this.db.prepare('UPDATE module_sources SET url=?, insecure_tls=1, last_error=NULL WHERE id=?').run(OFFICIAL_SOURCE_URL, OFFICIAL_SOURCE_ID)
+      if (existing.url !== OFFICIAL_SOURCE_URL && PREVIOUS_OFFICIAL_SOURCE_URLS.includes(existing.url)) {
+        // The cached index names packages on the old host; drop it so the next listing or install fetches the new one.
+        this.db.prepare('UPDATE module_sources SET url=?, insecure_tls=0, last_sync_at=NULL, last_error=NULL WHERE id=?').run(OFFICIAL_SOURCE_URL, OFFICIAL_SOURCE_ID)
+        rmSync(this.cachePath(OFFICIAL_SOURCE_ID), { force: true })
       }
     }
   }
@@ -363,7 +367,7 @@ export class ModuleMarketplace {
       return { source: this.toSource(this.getSourceRow(id)!), moduleCount: doc.modules.length }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
-      // For the built-in official source, fall back to the local hub build when GitLab HTTP is unreachable.
+      // For the built-in official source, fall back to the local hub build when the remote registry is unreachable.
       if (row.builtin === 1) {
         const localReg = this.localHubRegistryPath()
         if (localReg) {
@@ -498,7 +502,7 @@ export class ModuleMarketplace {
     try {
       archiveBuf = await this.fetchBytes(targetVer.downloadUrl, row.auth_token, row.insecure_tls === 1)
     } catch (err) {
-      // Fallback to local hub packages dir for builtin official source when remote GitLab HTTP is unreachable
+      // Fallback to local hub packages dir for builtin official source when the remote package is unreachable
       if (row.builtin === 1 && this.localHubDir) {
         const filename = basename(new URL(targetVer.downloadUrl).pathname)
         const localPkg = join(this.localHubDir, 'dist', 'packages', filename)
