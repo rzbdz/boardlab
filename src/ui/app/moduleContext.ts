@@ -6,6 +6,11 @@ export interface ModuleHostContext {
   basePath: string
 }
 
+export function deploymentBasePath(pathname: string): string {
+  const clean = pathname.split(/[?#]/, 1)[0]!.replace(/\/+/g, '/').replace(/\/$/, '')
+  return clean === '/' ? '' : clean
+}
+
 export function moduleContext(theme: 'light' | 'dark', user: string, basePath = ''): ModuleHostContext {
   return { type: 'boardlab:module-context', theme, user, basePath }
 }

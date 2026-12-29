@@ -27,11 +27,12 @@ export function ModuleTabPage({
   const frameRef = useRef<HTMLIFrameElement>(null)
   const initialThemeRef = useRef(theme)
   const relEntry = entry.replace(/^\/+/, '').replace(/^ui\//, '') || 'index.html'
+  const basePath = workbenchRoot()
   const src = appPath(`/api/modules/${encodeURIComponent(moduleId)}/ui/${relEntry}?theme=${initialThemeRef.current}`)
   const [loadedSrc, setLoadedSrc] = useState('')
   const ready = loadedSrc === src
   const sendContext = () => {
-    frameRef.current?.contentWindow?.postMessage(moduleContext(theme, user, workbenchRoot()), window.location.origin)
+    frameRef.current?.contentWindow?.postMessage(moduleContext(theme, user, basePath), window.location.origin)
     frameRef.current?.contentWindow?.postMessage({ type: 'boardlab:theme', theme }, window.location.origin)
   }
 
