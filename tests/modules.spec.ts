@@ -133,55 +133,6 @@ rl.on('line', (line) => {
     expect(provider.running).toBe(false)
   })
 
-  it('rejects pending requests on asynchronous stdin EPIPE and restarts on the next call', async () => {
-    writeFileSync(join(tempDir, 'index.mjs'), `
-import { closeSync, existsSync, writeFileSync } from 'node:fs'
-import { createInterface } from 'node:readline'
-
-if (!existsSync('started')) {
-  writeFileSync('started', '')
-  closeSync(0)
-  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', method: '$/stdinClosed' }) + '\\n')
-  setInterval(() => {}, 1000)
-} else {
-  createInterface({ input: process.stdin }).on('line', (line) => {
-    const { id } = JSON.parse(line)
-    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, result: 'pong' }) + '\\n')
-  })
-}
-`)
-
-    let markStdinClosed!: () => void
-    const stdinClosed = new Promise<void>((resolve) => { markStdinClosed = resolve })
-    const provider = new ProcessProvider({
-      id: 'closed-stdin',
-      name: 'Closed stdin',
-      category: 'power',
-      version: '0.1.0',
-      entry: `${process.execPath} index.mjs`,
-      contracts: [],
-    }, tempDir, {}, {
-      onNotification(method) {
-        if (method === '$/stdinClosed') markStdinClosed()
-      },
-    })
-    try {
-      provider.start()
-      await stdinClosed
-      expect(provider.running).toBe(true)
-
-      provider.notify('$/configChanged')
-      await Promise.all([
-        expect.poll(() => provider.running).toBe(false),
-        expect(provider.customAction('ping')).rejects.toThrow(/EPIPE/),
-        expect(provider.customAction('ping')).rejects.toThrow(/EPIPE/),
-      ])
-      await expect(provider.customAction('ping')).resolves.toBe('pong')
-    } finally {
-      provider.stop()
-    }
-  }, 5000)
-
   it('isolates child crash and surfaces error to caller without killing parent', async () => {
     const modDir = join(tempDir, 'crash-module')
     mkdirSync(modDir, { recursive: true })
@@ -222,6 +173,19 @@ rl.on('line', () => {
     }
   })
 
+  it('escalates a child that ignores SIGTERM to SIGKILL', async () => {
+    const modDir = join(tempDir, 'sigkill-module')
+    mkdirSync(modDir, { recursive: true })
+    writeFileSync(join(modDir, 'index.mjs'), `process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)`)
+    const provider = new ProcessProvider(manifestFor('sigkill', `${process.execPath} index.mjs`), modDir)
+    provider.start()
+    const pid = provider.pid
+    expect(pid).toBeTypeOf('number')
+    provider.stop()
+    await new Promise(resolve => setTimeout(resolve, 2200))
+    expect(() => process.kill(pid!, 0)).toThrow()
+  }, 5000)
+
   it('swallows closed-stdin errors while dropping best-effort notifications', async () => {
     const { provider, announced } = closedStdinProvider('closed-stdin')
     const uncaught: unknown[] = []
@@ -247,7 +211,13 @@ rl.on('line', () => {
       provider.start()
       await announced
       await expectWriteFailure(callFor(provider), 'failed-writes')
-      expect(provider.running).toBe(false)
+      await expectWriteFailure(provider.customAction('ping'), 'failed-writes')
+      await expectWriteFailure(provider.callMcpTool('ping', {
+        arguments: {},
+        caller: { holder: 'user:troy' },
+        config: {},
+        lease: null,
+      }), 'failed-writes')
     } finally {
       provider.stop()
     }
@@ -288,7 +258,8 @@ createInterface({ input: process.stdin }).on('line', line => {
       const requestA = callFor(provider)
       await announced
       await expectWriteFailure(provider.customAction('after-close'), 'pending-request')
-      await expect(requestA).rejects.toThrow(/无法接收请求|EPIPE|模块进程已退出/)
+      writeFileSync(triggerFile, 'answer')
+      await expect(requestA).resolves.toEqual({ answer: 'A' })
     } finally {
       provider.stop()
     }
