@@ -9,13 +9,6 @@ export function workbenchRoot(): string {
 }
 
 const USER_KEY = 'boards.user'
-/** A selected module is served below the API mount, while its assets stay relative to its entry. */
-export function workbenchRoot(): string {
-  if (typeof document === 'undefined') return '/'
-  const { pathname } = new URL(document.baseURI)
-  const entry = pathname.indexOf('/api/modules/')
-  return entry < 0 ? pathname : pathname.slice(0, entry + 1)
-}
 export function appPath(path: string): string {
   if (typeof document === 'undefined') return path
   const url = new URL(path.replace(/^\/+/, ''), new URL(workbenchRoot(), document.baseURI))
@@ -63,7 +56,7 @@ async function call<T>(method: 'GET' | 'POST', path: string, body?: unknown): Pr
 }
 
 export const api = {
-  frontends: () => call<{ frontends: Array<{ id: string, name: string, builtin: boolean }> }>('GET', workbenchRoot() + 'api/frontends'),
+  frontends: () => call<{ frontends: Array<{ id: string, name: string, builtin: boolean }> }>('GET', '/api/frontends'),
   state: () => call<State>('GET', '/api/state'),
   board: (name: string) => call<BoardDetail>('GET', `/api/board?name=${encodeURIComponent(name)}`),
   history: (limit?: number) => call<HistoryResponse>('GET', limit ? `/api/history?limit=${limit}` : '/api/history'),
