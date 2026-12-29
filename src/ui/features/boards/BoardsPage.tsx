@@ -1,5 +1,5 @@
-/** Boards page: segmented tabs (local / remote / empty slots), board cards grouped by host, board sheet and dialogs. */
-import { useId, useMemo, useState } from 'react'
+/** Boards page: segmented tabs (local / remote / empty slots), grouped list, board sheet and dialogs. */
+import { useMemo, useState } from 'react'
 import type { Board } from '../../../shared/types.ts'
 import { api } from '../../api.ts'
 import { useShell } from '../../app/context.ts'
@@ -20,8 +20,8 @@ import {
 import { boardConsoleTabs, type BoardSheetTab } from './boardConsole.ts'
 import { buildBoardMenu } from './boardMenu.ts'
 import { BoardPromptDialog, type BoardPrompt } from './BoardPromptDialog.tsx'
-import { BoardSheet, type BoardSheetTab } from './BoardSheet.tsx'
-import { getBoardRowMeta, groupBoards, holderOn } from './boardState.ts'
+import { BoardSheet } from './BoardSheet.tsx'
+import { getBoardRowMeta, holderOn } from './boardState.ts'
 
 export function BoardsPage() {
   const { state, modules, you, busy, subRoute, run, confirm, navigate } = useShell()
@@ -38,7 +38,6 @@ export function BoardsPage() {
       .filter(b => !!b.remote)
       .sort((a, b) =>
         a.remote!.peerLabel.localeCompare(b.remote!.peerLabel)
-        || (a.remote!.peerId ?? '').localeCompare(b.remote!.peerId ?? '')
         || ((a.remote!.remoteSlot ?? Infinity) - (b.remote!.remoteSlot ?? Infinity))
         || a.name.localeCompare(b.name),
       ),
@@ -64,9 +63,6 @@ export function BoardsPage() {
   }
 
   const shownBoards = activeView === 'remote' ? remoteBoards : localBoards
-
-  const boardGroups = useMemo(() => groupBoards(shownBoards), [shownBoards])
-  const groupIdBase = useId()
 
   const freeCount = state.boards.filter(b => !b.lease).length
   const mineCount = state.boards.filter(b => b.lease?.holder === you).length
@@ -126,29 +122,23 @@ export function BoardsPage() {
 
       {activeView !== 'empty' ? (
         shownBoards.length > 0 ? (
-          <div className="board-groups">
-            {boardGroups.map((group, index) => <section key={group.key} className="board-group" aria-labelledby={`${groupIdBase}-${index}`}>
-              <h2 className="board-group-heading" id={`${groupIdBase}-${index}`}>
-                <span className="board-group-label">{group.label}</span>
-                {group.hint && <span className="board-group-hint">{group.hint}</span>}
-                <span className="board-group-count">{group.boards.length}</span>
-              </h2>
-              <div className="board-card-grid">
-              {group.boards.map(board => {
+          <Panel>
+            <GroupedList>
+              {shownBoards.map(board => {
                 const meta = getBoardRowMeta(board, state.slots, you)
                 const nextWaiter = board.waiters[0]
                 const nextLabel = nextWaiter ? holderOn(board, nextWaiter.holder, you).label : null
                 return (
                   <Row
                     key={board.name}
-                    className="board-card"
+                    className="board-row"
                     data-board={board.name}
                     onActivate={() => setSheet({ boardName: board.name, tab: meta.mine && meta.canConsole ? 'console' : 'overview' })}
                   >
                     <SlotGlyph label={meta.glyphText} tone={meta.tone} />
                     <div className="board-main">
                       <div className="board-name">{board.name}</div>
-                      <div className="board-meta" title={meta.secondaryLine}>{meta.secondaryLine}</div>
+                      <div className="board-meta">{meta.secondaryLine}</div>
                     </div>
                     <StatusDot
                       tone={meta.tone === 'empty' ? 'other' : meta.tone}
@@ -205,9 +195,8 @@ export function BoardsPage() {
                   </Row>
                 )
               })}
-              </div>
-            </section>)}
-          </div>
+            </GroupedList>
+          </Panel>
         ) : (
           <Panel>
             <EmptyState
