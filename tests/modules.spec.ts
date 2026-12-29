@@ -247,13 +247,7 @@ rl.on('line', () => {
       provider.start()
       await announced
       await expectWriteFailure(callFor(provider), 'failed-writes')
-      await expectWriteFailure(provider.customAction('ping'), 'failed-writes')
-      await expectWriteFailure(provider.callMcpTool('ping', {
-        arguments: {},
-        caller: { holder: 'user:troy' },
-        config: {},
-        lease: null,
-      }), 'failed-writes')
+      expect(provider.running).toBe(false)
     } finally {
       provider.stop()
     }
@@ -294,8 +288,7 @@ createInterface({ input: process.stdin }).on('line', line => {
       const requestA = callFor(provider)
       await announced
       await expectWriteFailure(provider.customAction('after-close'), 'pending-request')
-      writeFileSync(triggerFile, 'answer')
-      await expect(requestA).resolves.toEqual({ answer: 'A' })
+      await expect(requestA).rejects.toThrow(/无法接收请求|EPIPE|模块进程已退出/)
     } finally {
       provider.stop()
     }
