@@ -1,6 +1,6 @@
 /** Shared history types, action labels, plain-word detail formatters and date helpers. */
 import type { Action, Lease, Scan } from '../../../shared/types.ts'
-import { displayHolder, isAgentHolder, shortHolder, shortenLinks, type KvItem } from '../../components/index.ts'
+import { displayHolder, shortenLinks, type KvItem } from '../../components/index.ts'
 
 export interface HistoryStep {
   key: string
@@ -116,13 +116,6 @@ export function spacedName(label: string): string {
   return /^[A-Za-z0-9]/.test(label) ? ` ${label} ` : label
 }
 
-export function normalizeActorKey(actor: string): string {
-  if (actor.startsWith('claude:')) return 'claude'
-  if (actor.startsWith('mcp:')) return 'mcp'
-  if (actor.startsWith('agent:')) return 'agent'
-  return actor
-}
-
 export function actorMeta(actor: string, you: string): {
   actorKey: string
   actorLabel: string
@@ -134,10 +127,10 @@ export function actorMeta(actor: string, you: string): {
   }
   const info = displayHolder(actor, you)
   return {
-    actorKey: normalizeActorKey(actor),
+    actorKey: info.key,
     actorLabel: info.label,
     avatarKind: info.isAgent ? 'agent' : 'human',
-    avatarName: info.isAgent ? 'C' : shortHolder(actor),
+    avatarName: info.name,
   }
 }
 

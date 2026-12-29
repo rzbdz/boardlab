@@ -8,6 +8,7 @@ import { openDatabase } from '../src/server/db.ts'
 import { serve } from '../src/server/http.ts'
 import { BoardService } from '../src/server/service.ts'
 import type { CurrentBuildInfo, SourceBuildInfo, UpdateCheckResult, UpdateDriver } from '../src/server/updates.ts'
+import { isPerson } from '../src/shared/holder.ts'
 import { compareSemver } from '../src/shared/semver.ts'
 import type { UpdateChannel, UpgradeResult } from '../src/shared/types.ts'
 import { Bench } from '../tests/fakes/bench.ts'
@@ -475,7 +476,7 @@ export async function main(argv: string[]): Promise<void> {
           const locked = svc.boards().filter(b => b.lease !== null)
           for (const b of locked) {
             const holder = b.lease!.holder
-            if (holder.startsWith('user:')) {
+            if (isPerson(holder)) {
               await svc.unlockTarget(b.name, { holder })
             } else {
               const stolen = await svc.stealTarget(b.name, 'user:debug-sim', '预览模式一键释放全部锁')

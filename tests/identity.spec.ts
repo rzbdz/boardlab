@@ -9,6 +9,8 @@ import { isPerson } from '../src/shared/holder.ts'
 import { openDatabase } from '../src/server/db.ts'
 import { serve } from '../src/server/http.ts'
 import { BoardService } from '../src/server/service.ts'
+import { buildHistoryEntries } from '../src/ui/features/history/historyModel.ts'
+import { getBoardRowMeta, holderOn } from '../src/ui/features/boards/boardState.ts'
 import { Bench } from './fakes/bench.ts'
 import { mcpPost } from './helpers/mcp-env.ts'
 import { freePort } from './helpers/ports.ts'
@@ -221,7 +223,7 @@ describe('MCP identity', () => {
 })
 
 describe('four actors on one board', () => {
-  it('stay apart in locks, queue and history', async () => {
+  it('stay apart in locks, queue, history and on the page', async () => {
     const env = await start()
     // a and a's agent come from another host, in the form the peer module gives them on the host.
     const four = ['user:b', 'agent:b:codex/s1', 'user:a@lab~n_1~tk_1', 'agent:a:codex/s2@lab~n_1~tk_1']
@@ -233,6 +235,9 @@ describe('four actors on one board', () => {
     }
     const board = env.svc.board('com260')
     expect([board.lease!.holder, ...board.waiters.map(w => w.holder)]).toEqual(four)
+    const labels = [board.lease!.holder, ...board.waiters.map(w => w.holder)].map(holder => holderOn(board, holder, 'user:b').label)
+    expect(labels).toEqual(['你', '你的 codex', 'a（lab）', 'a 的 codex（lab）'])
+    expect(getBoardRowMeta(board, env.svc.state(four[2]!).slots, four[2]!).stateLabel).toBe('b 在用，你排第 2 位')
 
     // Each one acts when its turn comes, then hands the board on.
     await b!.reset('com260', first.token)
@@ -249,5 +254,10 @@ describe('four actors on one board', () => {
       expect(history.leases.filter(lease => lease.holder === holder)).toHaveLength(1)
       expect(history.actions.filter(action => action.actor === holder).map(action => action.kind).sort()).toEqual(holder === 'user:b' ? ['lock', 'reset', 'unlock'] : ['lock', 'queue', 'reset', 'unlock'])
     }
+    const entries = buildHistoryEntries({ ...history, actions: history.actions.filter(action => four.includes(action.actor)) }, 'user:b')
+    const actors = new Map(entries.map(entry => [entry.actorKey, entry.actorLabel]))
+    expect(actors.size).toBe(4)
+    expect([...actors.values()].sort()).toEqual(['a 的 codex（lab）', 'a（lab）', '你', '你的 codex'].sort())
+    expect([...new Set(entries.filter(entry => entry.avatarKind === 'agent').map(entry => entry.actorLabel))].sort()).toEqual(['a 的 codex（lab）', '你的 codex'].sort())
   }, 30_000)
 })

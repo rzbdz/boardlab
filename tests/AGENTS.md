@@ -11,7 +11,7 @@ Vitest suites (`*.spec.ts`), run with `pnpm test`. They run against fake hardwar
 | `kernel.spec.ts` | Contracts, schema validation, registry, runs, router, and the architecture boundary of `src/kernel` and `src/contracts`. |
 | `boardd.spec.ts` | The service and HTTP API on the fake bench: boards, slots, locks and queue, consoles, boot, scan, migrations, history. |
 | `modules.spec.ts` | Module loading, exclusive groups, installs, sources, files and firmware. |
-| `remote-peer.spec.ts` | Two boardd instances sharing boards through the peer module. |
+| `remote-peer.spec.ts` | Two boardd instances sharing boards through the peer module. The people-and-agents test needs remote-peer 0.2.0 and says so when it skips. |
 | `mcp.spec.ts`, `mcp-safety.spec.ts` | The MCP server; see [`src/server/mcp/AGENTS.md`](../src/server/mcp/AGENTS.md). |
 | `updates.spec.ts` | Self-update on temporary git repositories. |
 | `fakes/bench.ts` | `Bench`: fake `lab.power@1` providers, `ConsoleBackend`, serial ports, USB devices and fastboot wired per slot, with `press` and `emit` to drive them. |

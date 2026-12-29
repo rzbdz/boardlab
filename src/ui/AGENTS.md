@@ -19,7 +19,7 @@ Allowed imports, and only these:
 - `app/` may import `components/`, each feature's `index.ts`, and `api.ts`.
 - `features/<x>/` may import `components/`, `api.ts`, `app/context.ts` (the read-only context the shell provides: live state, current user, `run`, `toast`, `confirm`, `navigate`) and its own files. A feature never imports another feature.
 - `components/` imports nothing from `app/` or `features/`; components get their data through props.
-- `src/ui` imports types from `src/shared/types.ts` only, never from `src/server/`.
+- `src/ui` imports types from `src/shared/types.ts` only, never from `src/server/`. `components/format.ts` alone imports `src/shared/holder.ts`; features show holders through `displayHolder` (and `holderOn` for one board's lease and queue).
 
 What the shell may know: the list of sections, taken from each feature's `index.ts` (`id`, `label`, `icon`, `order`, an optional `badge`, `previewOnly`), and the sidebar tabs modules contribute through `manifest.ui.navTabs`, which it renders in `ModuleTabPage`. The shell never knows what is inside a feature.
 

@@ -1,12 +1,18 @@
 /** Pure helpers for board status, slot capabilities, problems, and display strings. */
 import type { Board, ModuleInfo, Slot } from '../../../shared/types.ts'
-import { displayHolder, type SlotTone } from '../../components/index.ts'
+import { beforeChinese, displayHolder, type HolderDisplay, type SlotTone } from '../../components/index.ts'
 
 export const BOARD_MODE_LABEL: Record<Board['mode'], string> = {
   unknown: '状态未知',
   normal: '已复位',
   resetting: '复位中',
   fastboot: 'fastboot 模式',
+}
+
+/** A holder shown on one board: runs of one client in its lease and queue are told apart by session. */
+export function holderOn(board: Board, holder: string, you: string): HolderDisplay {
+  const together = [...(board.lease ? [board.lease.holder] : []), ...board.waiters.map(waiter => waiter.holder)]
+  return displayHolder(holder, you, together, { remote: Boolean(board.remote) })
 }
 
 export interface BoardRowMeta {
@@ -67,14 +73,14 @@ export function getBoardRowMeta(board: Board, slots: Slot[], you: string): Board
     stateLabel = board.waiters.length ? `你在用，${board.waiters.length} 人排队` : '你在用'
   } else if (board.lease) {
     tone = 'other'
-    const holder = displayHolder(board.lease.holder, you)
+    const holder = holderOn(board, board.lease.holder, you)
     stateTooltip = holder.tooltip
     const queueSuffix = queuePosition >= 0
       ? `，你排第 ${queuePosition + 1} 位`
       : board.waiters.length > 0
         ? `，${board.waiters.length} 人排队`
         : ''
-    stateLabel = `${holder.label} 在用${queueSuffix}`
+    stateLabel = `${beforeChinese(holder.label)}在用${queueSuffix}`
   } else {
     tone = 'free'
     stateLabel = '空闲'
@@ -87,7 +93,7 @@ export function getBoardRowMeta(board: Board, slots: Slot[], you: string): Board
 
   let secondaryLine: string
   if (board.lease && !problem) {
-    const holder = displayHolder(board.lease.holder, you)
+    const holder = holderOn(board, board.lease.holder, you)
     secondaryLine = board.lease.purpose
       ? `${productText}，${holder.label}：${board.lease.purpose}`
       : `${productText}，${locationText}`

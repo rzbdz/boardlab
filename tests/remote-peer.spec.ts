@@ -13,11 +13,22 @@ import { openDatabase } from '../src/server/db.ts'
 import { serve } from '../src/server/http.ts'
 import { BoardService } from '../src/server/service.ts'
 import type { ConsoleBackend, ConsoleSession } from '../src/server/console.ts'
+import { compareSemver } from '../src/shared/semver.ts'
+import { buildHistoryEntries } from '../src/ui/features/history/historyModel.ts'
+import { holderOn } from '../src/ui/features/boards/boardState.ts'
 import { HUB_DIR, hubModule } from './helpers/hub.ts'
 
 const REMOTE_PEER_MODULE_DIR = hubModule('remote/peer')
 const CUSTOM_SLOTS_MODULE_DIR = hubModule('control/custom-slots')
 const HAS_REMOTE_PEER_HUB = REMOTE_PEER_MODULE_DIR !== null && CUSTOM_SLOTS_MODULE_DIR !== null
+// remote-peer 0.2.0 is the first to carry agents and their owners across hosts.
+const REMOTE_PEER_VERSION = REMOTE_PEER_MODULE_DIR
+  ? String(JSON.parse(readFileSync(join(REMOTE_PEER_MODULE_DIR, 'manifest.json'), 'utf8')).version)
+  : null
+const HAS_AGENT_PEER = HAS_REMOTE_PEER_HUB && REMOTE_PEER_VERSION !== null && compareSemver(REMOTE_PEER_VERSION, '0.2.0') >= 0
+if (HAS_REMOTE_PEER_HUB && !HAS_AGENT_PEER) {
+  console.warn(`[remote-peer.spec] remote-peer ${REMOTE_PEER_VERSION} under ${HUB_DIR} predates 0.2.0: the cross-host people and agents test is skipped`)
+}
 
 let tempRoot: string
 const cleanups: Array<() => Promise<void> | void> = []
@@ -630,5 +641,97 @@ describe.skipIf(!HAS_REMOTE_PEER_HUB)(
     await waitFor(() => nodeA.service.board('k3-s0').lease === null, 8000, 'Slot 0 lock released on token disable')
     const ovFinal = await nodeA.proxy('GET', '/ui/overview')
     expect(ovFinal.tokens.find((t: any) => t.id === tkB.record.id)?.status).toBe('disabled')
+  }, 45_000)
+})
+
+describe.skipIf(!HAS_AGENT_PEER)(
+  HAS_AGENT_PEER
+    ? 'remote-peer people and agents across hosts'
+    : `remote-peer people and agents across hosts (skipped: needs remote-peer 0.2.0 or later, found ${REMOTE_PEER_VERSION ?? 'none'} under ${HUB_DIR}; set BOARDS_TEST_HUB)`,
+  () => {
+  it('keeps b, b\'s agent, a and a\'s agent apart on one shared board on both hosts, and refuses an agent that steals', async () => {
+    const host = await startNode('node-h', { boards: [{ name: 'k3-s1', slot: 1, usbPath: '1-1.1' }] })
+    const consumer = await startNode('node-c', { boards: [] })
+    const share = await host.proxy('POST', '/ui/tokens', {
+      remark: 'lab-c',
+      slots: [1],
+      expiresAt: null,
+      permissions: { consoleRead: true, control: true, ramBoot: true, flash: false, steal: true },
+    })
+    await consumer.proxy('POST', '/ui/peers', { address: `127.0.0.1:${host.peerPort}`, token: share.token, alias: 'lab-h' })
+    const shared = 'lab-h-k3-s1'
+    await waitFor(() => consumer.service.boards().some(b => b.name === shared), 8000, 'shared board on the consumer')
+
+    // b and b's agent sit at the host; a and a's agent at the consumer.
+    const b = host.client('user:b')
+    const bAgent = host.client('agent:b:codex/s1')
+    const a = consumer.client('user:a')
+    const aAgent = consumer.client('agent:a:codex/s2')
+
+    const first = await b.lock('k3-s1', 'b 调试')
+    expect((await a.lock(shared, 'a 远端看日志', 'join')).queued).not.toBeNull()
+    expect((await bAgent.lock('k3-s1', 'b 的 codex 跑测试', 'join')).queued).not.toBeNull()
+    expect((await aAgent.lock(shared, 'a 的 codex 远端复位', 'join')).queued).not.toBeNull()
+
+    // On the host, the consumer's two arrive in the host form with an origin from the token's remark and no local owner.
+    const fromConsumer = (holder: string) => new RegExp(`^${holder.replace(/[/.]/g, '\\$&')}@lab-c~n_[0-9a-f]+~tk_[0-9a-f]+$`)
+    const onHost = host.service.board('k3-s1')
+    const hostHolders = [onHost.lease!.holder, ...onHost.waiters.map(w => w.holder)]
+    expect(hostHolders[0]).toBe('user:b')
+    expect(hostHolders[1]).toMatch(fromConsumer('user:a'))
+    expect(hostHolders[2]).toBe('agent:b:codex/s1')
+    expect(hostHolders[3]).toMatch(fromConsumer('agent:a:codex/s2'))
+    expect(hostHolders.map(holder => holderOn(onHost, holder, 'user:b').label)).toEqual(['你', 'a（lab-c）', '你的 codex', 'a 的 codex（lab-c）'])
+    const [remotePerson, remoteAgent] = [hostHolders[1]!, hostHolders[3]!]
+
+    // On the consumer, its own holders come back unchanged and the host's carry the peer's alias.
+    const onConsumer = await waitFor(() => {
+      const board = consumer.service.boards().find(item => item.name === shared)
+      return board?.waiters.length === 3 ? board : null
+    }, 8000, 'queue on the consumer')
+    const consumerHolders = [onConsumer.lease!.holder, ...onConsumer.waiters.map(w => w.holder)]
+    expect(consumerHolders).toEqual(['user:b@lab-h', 'user:a', 'agent:b:codex/s1@lab-h', 'agent:a:codex/s2'])
+    expect(consumerHolders.map(holder => holderOn(onConsumer, holder, 'user:a').label)).toEqual(['b（lab-h）', '你', 'b 的 codex（lab-h）', '你的 codex'])
+
+    // An agent may not steal: not through its own boardd, not through the peer protocol, not in the host's boardd.
+    await expect(aAgent.steal(shared, '急用')).rejects.toMatchObject({ status: 403 })
+    const viaPeer = await fetch(`http://127.0.0.1:${host.peerPort}/peer/v1/boards/k3-s1/steal`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${share.token}`, 'Content-Type': 'application/json', 'x-boardlab-caller': 'agent:a:codex/s2' },
+      body: JSON.stringify({ reason: '急用' }),
+    })
+    expect(viaPeer.status).toBe(403)
+    await expect(host.service.stealTarget('k3-s1', remoteAgent, '急用')).rejects.toThrow(/只有人可以抢锁/)
+    expect(host.service.board('k3-s1').lease!.holder).toBe('user:b')
+
+    // Each one uses the board when its turn comes and hands it on.
+    await b.reset('k3-s1', first.token)
+    await b.unlock('k3-s1', first.token)
+    const turns: Array<[ReturnType<typeof host.client>, string, string]> = [
+      [a, shared, remotePerson],
+      [bAgent, 'k3-s1', 'agent:b:codex/s1'],
+      [aAgent, shared, remoteAgent],
+    ]
+    for (const [client, board, hostHolder] of turns) {
+      await waitFor(() => host.service.board('k3-s1').lease?.holder === hostHolder, 8000, `${hostHolder} promoted`)
+      const turn = await client.lock(board, '轮到了')
+      await client.reset(board, turn.token)
+      await client.unlock(board, turn.token)
+    }
+    await waitFor(() => host.service.board('k3-s1').lease === null, 8000, 'board free')
+    expect(host.readScriptCalls().filter(call => call.action === 'reset')).toHaveLength(4)
+
+    // Host history: four leases and four actors, shown as the four people and agents they are.
+    const hostHistory = host.service.history()
+    expect(hostHistory.leases.filter(lease => lease.board === 'k3-s1').map(lease => lease.holder).sort()).toEqual([...hostHolders].sort())
+    const hostEntries = buildHistoryEntries(hostHistory, 'user:b').filter(entry => entry.board === 'k3-s1' && entry.actor !== 'user:setup')
+    const hostActors = new Map(hostEntries.map(entry => [entry.actorKey, entry.actorLabel]))
+    expect([...hostActors.values()].sort()).toEqual(['a 的 codex（lab-c）', 'a（lab-c）', '你', '你的 codex'].sort())
+
+    // Consumer history records what its own two did on the shared board, as themselves.
+    const consumerEntries = buildHistoryEntries(consumer.service.history(), 'user:a').filter(entry => entry.board === shared)
+    const consumerActors = new Map(consumerEntries.map(entry => [entry.actorKey, entry.actorLabel]))
+    expect([...consumerActors.values()].sort()).toEqual(['你', '你的 codex'].sort())
+    expect(consumer.service.history().actions.filter(action => action.board === shared).every(action => ['user:a', 'agent:a:codex/s2'].includes(action.actor))).toBe(true)
   }, 45_000)
 })
