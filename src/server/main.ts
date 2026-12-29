@@ -8,7 +8,7 @@ import { serve } from './http.ts'
 import { BoardService } from './service.ts'
 import { createGitUpdateDriver } from './updates.ts'
 
-export async function startBoardd(options: { stateDir: string, port?: number, hosts?: string[], uiDir?: string | null, frontend?: string, modulesDir?: string | null }) {
+export async function startBoardd(options: { stateDir: string, port?: number, hosts?: string[], origin?: string, basePath?: string, uiDir?: string | null, frontend?: string, modulesDir?: string | null }) {
   const db = openDatabase(join(options.stateDir, 'boards.sqlite'))
   const socketPath = socketPathFor(options.stateDir)
   const service = new BoardService({

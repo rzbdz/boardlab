@@ -40,7 +40,7 @@ const USAGE = `用法：boards <命令> [参数] [--json] [--as <持有人>]
   mcp [--as <持有人>] [--state-dir <dir>]   启动 MCP stdio 服务（供 Agent 接入）
   mcp config [--port ${DEFAULT_PORT}]            打印 MCP 客户端接入配置（stdio 与 HTTP）
   remove <board> | export
-  serve [--port ${DEFAULT_PORT}] [--host <额外监听地址,…>] [--state-dir <dir>] [--frontend <模块 ID>]
+  serve [--port ${DEFAULT_PORT}] [--host <额外监听地址,…>] [--origin <安全来源>] [--base-path <路径>] [--state-dir <dir>] [--frontend <模块 ID>]
 
 持有人默认是 user:$USER；agent 用 --as agent:<客户端>/<会话>（主人默认是 $USER，例如 --as agent:codex/s1）
 或环境变量 BOARDS_HOLDER。旧写法 claude:<会话> 等同于 agent:$USER:claude/<会话>。`
