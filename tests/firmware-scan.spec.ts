@@ -24,7 +24,7 @@ function moduleAt(root: string, id: string, soc: string, purpose: string, conten
 }
 
 describe('firmware and scan module targets', () => {
-  it('filters firmware by SoC and rejects ambiguity or changed content', () => {
+  it('filters firmware by SoC, rejects ambiguity, and recalculates changed-content hashes', () => {
     const root = mkdtempSync(join(tmpdir(), 'firmware-scan-'))
     roots.push(root)
     moduleAt(join(root, 'modules'), 'firmware-k3', 'k3', 'fsbl', 'k3 fsbl')
