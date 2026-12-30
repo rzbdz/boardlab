@@ -29,6 +29,34 @@ export interface BoardRowMeta {
   glyphText: string
 }
 
+export interface BoardArtwork {
+  key: string
+  large: string
+  icon: string
+}
+
+const BOARD_ARTWORK: Record<string, BoardArtwork> = {
+  generic: { key: 'generic', large: 'assets/board-generic.svg', icon: 'assets/board-generic.svg' },
+  compact: { key: 'compact', large: 'assets/board-compact.svg', icon: 'assets/board-compact.svg' },
+  carrier: { key: 'carrier', large: 'assets/board-carrier.svg', icon: 'assets/board-carrier.svg' },
+  evb: { key: 'evb', large: 'assets/board-evb.svg', icon: 'assets/board-evb.svg' },
+  compute: { key: 'compute', large: 'assets/board-compute.svg', icon: 'assets/board-compute.svg' },
+}
+
+const normalized = (value: string) => value.toLowerCase().replace(/[^a-z0-9]/g, '')
+
+/** Select artwork from public board identity fields, with a safe generic fallback for unknown products. */
+export function boardArtwork(product: string | null | undefined, soc?: string | null): BoardArtwork {
+  if (!product) return BOARD_ARTWORK.generic
+  const model = normalized(product)
+  const family = normalized(soc ?? '')
+  if (model.includes('musecard') && (!family || family.startsWith('k1'))) return BOARD_ARTWORK.compute
+  if ((model.includes('bapif3') || model.includes('bpif3')) && (!family || family.startsWith('k1'))) return BOARD_ARTWORK.compact
+  if ((model.includes('picodeb1') || model.includes('com260')) && (!family || family.startsWith('k3'))) return BOARD_ARTWORK.carrier
+  if (model.includes('evb') && !model.includes('k1') && (!family || family.startsWith('k3'))) return BOARD_ARTWORK.evb
+  return BOARD_ARTWORK.generic
+}
+
 export function boardProblem(board: Board): string | null {
   if (board.remote && !board.remote.connected) return '远端已断连'
   if (!board.chips.length) return '没有登记串口'

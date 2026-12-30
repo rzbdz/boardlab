@@ -21,7 +21,7 @@ import { boardConsoleTabs, type BoardSheetTab } from './boardConsole.ts'
 import { buildBoardMenu } from './boardMenu.ts'
 import { BoardPromptDialog, type BoardPrompt } from './BoardPromptDialog.tsx'
 import { BoardSheet } from './BoardSheet.tsx'
-import { boardCardInitials, boardCardPalette, getBoardRowMeta, groupBoardsByHost } from './boardState.ts'
+import { boardArtwork, boardCardInitials, boardCardPalette, getBoardRowMeta, groupBoardsByHost } from './boardState.ts'
 
 export function BoardsPage() {
   const { state, modules, you, busy, subRoute, run, confirm, navigate } = useShell()
@@ -146,6 +146,7 @@ export function BoardsPage() {
               <div className="board-card-grid">
               {group.boards.map(board => {
                 const meta = getBoardRowMeta(board, state.slots, you)
+                const artwork = boardArtwork(board.product, board.soc)
                 const nextWaiter = board.waiters[0]
                 const nextLabel = nextWaiter ? displayHolder(nextWaiter.holder, you).label : null
                 return (
@@ -156,7 +157,8 @@ export function BoardsPage() {
                     onActivate={() => setSheet({ boardName: board.name, tab: meta.mine && meta.canConsole ? 'console' : 'overview' })}
                   >
                     <div className={`board-card-art ${meta.tone} ${boardCardPalette(board)}`} aria-hidden="true">
-                      {boardCardInitials(board, meta.glyphText)}
+                      <img src={artwork.icon} alt="" />
+                      <span>{boardCardInitials(board, meta.glyphText)}</span>
                     </div>
                     <div className="board-main">
                       <div className="board-card-location">{board.remote?.peerLabel ?? board.lab?.id ?? '本机工作台'} · {meta.glyphText}</div>

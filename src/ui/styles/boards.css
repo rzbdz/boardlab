@@ -91,6 +91,22 @@
   box-shadow: inset 0 1px 0 color-mix(in srgb, white 22%, transparent), 0 6px 14px color-mix(in srgb, var(--board-art-end) 18%, transparent);
 }
 
+.board-card-art img,
+.board-detail-art img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  border-radius: inherit;
+  opacity: .92;
+}
+
+.board-card-art span,
+.board-detail-art span {
+  position: absolute;
+  color: transparent;
+  user-select: none;
+}
+
 .board-card-art.free,
 .board-detail-art.free { background: linear-gradient(145deg, var(--board-art-free-start), var(--board-art-free-end)); }
 .board-card-art.mine,

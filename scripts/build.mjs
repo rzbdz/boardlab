@@ -33,4 +33,5 @@ await build({ entryPoints: ['src/ui/main.tsx'], outfile: `${uiDir}/main.js`, bun
 await copyFile('src/ui/index.html', `${uiDir}/index.html`)
 await copyDir('src/ui/styles', `${uiDir}/styles`)
 await copyDir('src/ui/fonts', `${uiDir}/fonts`)
+await copyDir('src/ui/assets', `${uiDir}/assets`)
 console.log('Built the boards CLI, its client and the web page.')

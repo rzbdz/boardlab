@@ -15,7 +15,7 @@ import {
 import { boardConsoleTabs, boardDetailStage, resolveBoardConsole, type BoardSheetTab } from './boardConsole.ts'
 import { buildBoardMenu } from './boardMenu.ts'
 import type { BoardPrompt } from './BoardPromptDialog.tsx'
-import { BOARD_MODE_LABEL, boardCardInitials, boardControlLabel, getBoardRowMeta } from './boardState.ts'
+import { BOARD_MODE_LABEL, boardArtwork, boardCardInitials, boardControlLabel, getBoardRowMeta } from './boardState.ts'
 import { ModuleConsoleFrame } from './ModuleConsoleFrame.tsx'
 import { BoardLogs } from './BoardLogs.tsx'
 
@@ -34,6 +34,7 @@ export function BoardSheet({
 }) {
   const { state, modules, you, busy, run, toast, confirm, refresh } = useShell()
   const meta = getBoardRowMeta(board, state.slots, you)
+  const artwork = boardArtwork(board.product, board.soc)
   const consoleTabs = boardConsoleTabs(modules, meta.canConsole)
   const resolvedConsole = resolveBoardConsole(consoleTabs, tab)
   const effectiveTab = resolvedConsole?.key ?? (tab === 'logs' || tab === 'conn' ? tab : 'overview')
@@ -131,7 +132,8 @@ export function BoardSheet({
           <button type="button" className="board-detail-back" onClick={onClose}>← 板子</button>
           <div className="board-detail-hero">
             <div className={`board-detail-art ${meta.tone}`} aria-hidden="true">
-              {boardCardInitials(board, meta.glyphText)}
+              <img src={artwork.icon} alt="" />
+              <span>{boardCardInitials(board, meta.glyphText)}</span>
             </div>
             <div>
               <p className="board-detail-eyebrow">{board.product ?? '开发板'} · {board.soc?.toUpperCase() ?? 'SOC 未知'}</p>
