@@ -6,7 +6,7 @@
 import { request as httpRequest, type ClientRequest, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { Board, BoardEvent, FastbootStatus, LockResult, SendResult } from '../../shared/types.ts'
 import type { ConsoleSession } from '../console.ts'
-import { EXTERNAL_BOARDS_PROTOCOL, EXTERNAL_BOARDS_PROTOCOL_HEADER, parseExternalBoards } from './external-protocol.ts'
+import { parseExternalBoards } from './external-protocol.ts'
 
 export class ExternalBridgeError extends Error {
   constructor(
@@ -74,7 +74,8 @@ export class ExternalBoardBridge {
       try {
         const res = await this.callJson<{ boards?: Board[] }>('GET', '/boards', undefined, { timeoutMs: 8000 })
         if (this.stopped) return
-        const list = parseExternalBoards(res) ?? []
+        const list = parseExternalBoards(res)
+        if (list === null) return
         const normalized: Board[] = list.map(board => ({
           ...board,
           source: 'remote',
@@ -99,7 +100,7 @@ export class ExternalBoardBridge {
       this.sseReq.destroy()
       this.sseReq = null
     }
-      const req = httpRequest({ socketPath: this.socketPath, method: 'GET', path: '/events', headers: { [EXTERNAL_BOARDS_PROTOCOL_HEADER]: EXTERNAL_BOARDS_PROTOCOL } }, response => {
+    const req = httpRequest({ socketPath: this.socketPath, method: 'GET', path: '/events',  }, response => {
       if (this.stopped) {
         response.destroy()
         return
@@ -176,7 +177,6 @@ export class ExternalBoardBridge {
         path,
         signal: options.signal,
         headers: {
-          [EXTERNAL_BOARDS_PROTOCOL_HEADER]: EXTERNAL_BOARDS_PROTOCOL,
           ...(options.holder ? { 'x-boards-holder': options.holder } : {}),
           ...(payload ? { 'Content-Type': 'application/json', 'Content-Length': String(Buffer.byteLength(payload)) } : {}),
         },
@@ -350,7 +350,7 @@ export class ExternalBoardBridge {
         for (const fn of closeListeners) fn(reason)
       }
 
-      const req = httpRequest({ socketPath: this.socketPath, method: 'GET', path: `/boards/console?${q.toString()}`, headers: { [EXTERNAL_BOARDS_PROTOCOL_HEADER]: EXTERNAL_BOARDS_PROTOCOL } }, response => {
+      const req = httpRequest({ socketPath: this.socketPath, method: 'GET', path: `/boards/console?${q.toString()}`,  }, response => {
         const status = response.statusCode ?? 500
         if (status >= 400) {
           const chunks: Buffer[] = []
