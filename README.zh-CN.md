@@ -120,7 +120,7 @@ After=network.target
 Type=simple
 WorkingDirectory=/path/to/boardlab
 ExecStart=/usr/bin/env node /path/to/boardlab/dist/cli.js serve
-Restart=on-failure
+Restart=always
 RestartSec=3
 
 [Install]
@@ -330,7 +330,9 @@ boards updates --check
 boards upgrade --channel preview
 ```
 
-执行升级会自动拉取目标版本、安装依赖、重新构建 `dist/` 并在 `systemd` 托管下重启 `boardd`。为保护正在进行的调试现场，只要有任何板卡处于持锁状态或正在执行扫描，`boardd` 均拒绝升级重启。已安装模块的可用更新也会一并列出。
+升级会检出目标 Tag 或 `main`，执行 `pnpm install --frozen-lockfile` 与 `pnpm run build`；`boardd` 由 `systemd` 托管时随后自行退出，由服务管理器启动新构建（服务单元需设置 `Restart=always`）。只要有任何板卡处于持锁状态或正在执行扫描，`boardd` 就拒绝升级；构建期间若有人拿锁，新构建会留待手动重启后生效。`boards updates` 也会列出已安装模块的新版本，可用 `boards module install` 安装。
+
+备份状态目录、确认实验室空闲、手动回退到早先的 Tag 以及发布模块源，请参阅 [更新、备份与回退](docs/migration.md)（英文）。
 
 ## 安全模型
 

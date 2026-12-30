@@ -32,7 +32,6 @@ BoardLab consists of four components:
 - [Remote Boards](#remote-boards)
 - [Configuration](#configuration)
 - [Updating](#updating)
-  - [Migration and operations](#migration-and-operations)
 - [Security Model](#security-model)
 - [Development](#development)
 - [Contributing](#contributing)
@@ -121,7 +120,7 @@ After=network.target
 Type=simple
 WorkingDirectory=/path/to/boardlab
 ExecStart=/usr/bin/env node /path/to/boardlab/dist/cli.js serve
-Restart=on-failure
+Restart=always
 RestartSec=3
 
 [Install]
@@ -331,9 +330,9 @@ boards updates --check
 boards upgrade --channel preview
 ```
 
-Upgrading fetches the target revision, installs dependencies, rebuilds `dist/`, and restarts `boardd` (when supervised by `systemd`). To protect active debugging sessions, `boardd` refuses to upgrade or restart while any board is locked or a scan is in progress. Available module updates are reported alongside core updates.
+Upgrading checks out the target tag or `main`, runs `pnpm install --frozen-lockfile` and `pnpm run build`, and, when `boardd` runs under `systemd`, ends it so the service manager starts the new build (the unit needs `Restart=always`). `boardd` refuses to upgrade while any board is locked or a scan is running, and leaves a finished build waiting for a manual restart if the lab became busy during the build. `boards updates` also lists newer versions of installed modules; install them with `boards module install`.
 
-See [Migration and operations](docs/migration.md) for release handover, rollback, registry onboarding, and compatibility guidance.
+See [Updating, backup and rollback](docs/migration.md) for backing up the state directory, checking that the lab is idle, rolling back to an earlier tag by hand, and publishing a module registry.
 
 ## Security Model
 
