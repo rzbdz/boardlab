@@ -1,4 +1,4 @@
-/* Sticky header with measured navigation overflow. */
+/* Deep navy Modern header with measured navigation overflow. */
 
 .topbar {
   position: sticky;
@@ -10,23 +10,25 @@
   grid-template-columns: auto minmax(0, 1fr) auto;
   grid-template-areas: "brand sections controls";
   align-items: center;
-  column-gap: var(--space-6);
+  column-gap: var(--space-5);
   padding: 0 var(--space-6);
-  border-bottom: 1px solid var(--hairline);
+  border-bottom: 1px solid var(--topbar-border);
   background: var(--topbar-bg);
-  backdrop-filter: blur(12px);
+  box-shadow: var(--topbar-shadow);
 }
 
 .brand {
   grid-area: brand;
   display: inline-flex;
   align-items: center;
-  gap: var(--space-2);
-  color: var(--fg);
-  font-size: var(--text-md);
+  gap: var(--space-3);
+  color: var(--topbar-fg);
+  font-size: var(--text-sm);
   font-weight: 600;
-  letter-spacing: -0.02em;
+  letter-spacing: 0.20em;
+  text-transform: uppercase;
   text-decoration: none;
+  white-space: nowrap;
 }
 
 .brand-mark {
@@ -36,20 +38,30 @@
   width: var(--brand-mark-size);
   height: var(--brand-mark-size);
   border-radius: var(--radius-sm);
-  background: var(--accent);
-  color: var(--accent-fg);
+  background: var(--topbar-mark-bg);
+  color: var(--topbar-mark-fg);
+  box-shadow: var(--topbar-mark-shadow);
 }
 
 .section-nav {
   grid-area: sections;
   position: relative;
   min-width: 0;
+  overflow: hidden;
 }
 
 .section-nav, .nav-measure-row {
   display: flex;
   align-items: center;
   gap: var(--space-1);
+}
+
+.expanded-nav {
+  scrollbar-width: none;
+}
+
+.expanded-nav::-webkit-scrollbar {
+  display: none;
 }
 
 .nav-measure {
@@ -73,7 +85,7 @@
   padding: 0 var(--space-3);
   border: 0;
   border-radius: var(--radius-control);
-  color: var(--fg-2);
+  color: var(--topbar-muted);
   background: transparent;
   font-size: var(--text-sm);
   font-weight: 500;
@@ -86,15 +98,29 @@
   flex: none;
 }
 
+.nav-item svg {
+  opacity: 0.82;
+}
+
 .nav-item:hover {
-  background: var(--surface-hover);
-  color: var(--fg);
+  background: var(--topbar-hover);
+  color: var(--topbar-fg);
 }
 
 .nav-item[aria-current="page"],
 .nav-item[data-active] {
-  background: var(--accent-soft);
-  color: var(--accent);
+  background: var(--topbar-active);
+  color: var(--topbar-active-fg);
+  box-shadow: var(--topbar-active-shadow);
+}
+
+.nav-item[aria-current="page"] svg,
+.nav-item[data-active] svg {
+  opacity: 1;
+}
+
+.nav-item-more {
+  color: var(--topbar-subtle);
 }
 
 .nav-count {
@@ -118,7 +144,8 @@
   padding: var(--space-1);
   border: 1px solid var(--hairline);
   border-radius: var(--radius-control);
-  background: var(--surface);
+  background: var(--topbar-bg);
+  color: var(--topbar-fg);
   box-shadow: var(--menu-shadow);
 }
 
@@ -146,7 +173,7 @@
 .topbar-sep {
   width: 1px;
   height: 14px;
-  background: var(--hairline);
+  background: var(--topbar-border);
   flex: none;
 }
 
@@ -156,7 +183,7 @@
   gap: var(--space-2);
   font-size: var(--text-xs);
   font-weight: 500;
-  color: var(--fg-2);
+  color: var(--topbar-muted);
   white-space: nowrap;
 }
 
@@ -171,8 +198,8 @@
   padding: 2px;
   height: 28px;
   border-radius: var(--radius-pill);
-  background: var(--surface-subtle);
-  border: 1px solid var(--hairline);
+  background: var(--topbar-control-bg);
+  border: 1px solid var(--topbar-control-border);
 }
 
 .theme-switch button {
@@ -185,18 +212,18 @@
   border: none;
   border-radius: var(--radius-pill);
   background: transparent;
-  color: var(--fg-3);
+  color: var(--topbar-muted);
   cursor: pointer;
   transition: background 0.14s ease, color 0.14s ease;
 }
 
 .theme-switch button:hover {
-  color: var(--fg);
+  color: var(--topbar-fg);
 }
 
 .theme-switch button.active {
-  background: var(--surface);
-  color: var(--fg);
+  background: var(--topbar-active);
+  color: var(--topbar-active-fg);
   box-shadow: var(--control-shadow);
 }
 
@@ -209,14 +236,19 @@
   border: 1px solid transparent;
   border-radius: var(--radius-pill);
   background: transparent;
-  color: var(--fg);
+  color: var(--topbar-fg);
   cursor: pointer;
   transition: background 0.14s ease, border-color 0.14s ease;
 }
 
 .user-btn:hover {
-  background: var(--surface-hover);
-  border-color: var(--hairline);
+  background: var(--topbar-hover);
+  border-color: var(--topbar-border);
+}
+
+@media (max-width: 1120px) {
+  .topbar { column-gap: var(--space-3); padding-inline: var(--space-4); }
+  .daemon-text, .user-name { display: none; }
 }
 
 .user-name {

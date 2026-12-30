@@ -57,6 +57,23 @@ code, pre, time, .mono {
   font-weight: 500;
 }
 
+.modern-notice {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: 10px var(--space-8);
+  background: #f0c64f;
+  color: #24343a;
+  font-size: var(--text-sm);
+  font-weight: 500;
+}
+
+.modern-notice::before {
+  content: '✦';
+  font-size: 18px;
+  line-height: 1;
+}
+
 /* ---------- Main Container & Page Header ---------- */
 
 .main {

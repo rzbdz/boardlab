@@ -261,6 +261,9 @@ export function App() {
       />
 
       {!connected && <p className="conn-banner">与 boardd 的连接中断，正在重试…</p>}
+      {connected && state && state.boards.length > 0 && (
+        <p className="modern-notice">选择一块板子开始工作，单步操作会自动拿锁，长期操作建议先点击拿锁。</p>
+      )}
 
       <main className={`main ${activeModuleTab?.layout === 'full' ? 'main-full' : ''}`.trim()}>
         {!state ? (

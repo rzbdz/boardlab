@@ -34,7 +34,21 @@
   --surface-subtle: #F7F9FC;
   --surface-hover: #F5F7FA;
   --surface-active: #EDF2FF;
-  --topbar-bg: rgba(255, 255, 255, 0.88);
+  --topbar-bg: #102936;
+  --topbar-fg: #F7FBFC;
+  --topbar-muted: rgba(247, 251, 252, 0.72);
+  --topbar-subtle: rgba(247, 251, 252, 0.48);
+  --topbar-hover: rgba(255, 255, 255, 0.10);
+  --topbar-active: #F3F6F4;
+  --topbar-active-fg: #102936;
+  --topbar-border: rgba(255, 255, 255, 0.14);
+  --topbar-mark-bg: #E7BF46;
+  --topbar-mark-fg: #102936;
+  --topbar-control-bg: rgba(255, 255, 255, 0.10);
+  --topbar-control-border: rgba(255, 255, 255, 0.15);
+  --topbar-shadow: 0 8px 24px rgba(4, 15, 22, 0.12);
+  --topbar-mark-shadow: 0 2px 8px rgba(4, 15, 22, 0.18);
+  --topbar-active-shadow: 0 2px 8px rgba(4, 15, 22, 0.16);
   --hairline: #E6E9EF;
   --hairline-soft: #EDF0F5;
   --border-strong: #CFD6E2;
@@ -81,6 +95,18 @@
   --term-border: #242C3D;
   --term-fg: #E2E8F0;
   --term-muted: #8B96AC;
+
+  /* Board card identity colours */
+  --board-art-start: #3856A8;
+  --board-art-end: #172650;
+  --board-art-free-start: #23856C;
+  --board-art-free-end: #155448;
+  --board-art-mine-start: #3F7CF1;
+  --board-art-mine-end: #234B9D;
+  --board-art-other-start: #667085;
+  --board-art-other-end: #3E4655;
+  --board-art-problem-start: #C64B52;
+  --board-art-problem-end: #7D2934;
 
   /* Radii */
   --radius-panel: 16px;
@@ -129,7 +155,21 @@
   --surface-subtle: #1C222D;
   --surface-hover: #1E2530;
   --surface-active: rgba(76, 141, 255, 0.14);
-  --topbar-bg: rgba(18, 22, 30, 0.86);
+  --topbar-bg: #0b202a;
+  --topbar-fg: #F7FBFC;
+  --topbar-muted: rgba(247, 251, 252, 0.72);
+  --topbar-subtle: rgba(247, 251, 252, 0.48);
+  --topbar-hover: rgba(255, 255, 255, 0.10);
+  --topbar-active: #F3F6F4;
+  --topbar-active-fg: #102936;
+  --topbar-border: rgba(255, 255, 255, 0.14);
+  --topbar-mark-bg: #E7BF46;
+  --topbar-mark-fg: #102936;
+  --topbar-control-bg: rgba(255, 255, 255, 0.10);
+  --topbar-control-border: rgba(255, 255, 255, 0.15);
+  --topbar-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+  --topbar-mark-shadow: 0 2px 8px rgba(0, 0, 0, 0.30);
+  --topbar-active-shadow: 0 2px 8px rgba(0, 0, 0, 0.24);
   --hairline: #232A36;
   --hairline-soft: #1E2430;
   --border-strong: #343E50;
@@ -172,4 +212,15 @@
   --term-border: #1E2534;
   --term-fg: #DDE5F0;
   --term-muted: #7C889E;
+
+  --board-art-start: #496FD1;
+  --board-art-end: #1E3269;
+  --board-art-free-start: #2CA77F;
+  --board-art-free-end: #176956;
+  --board-art-mine-start: #5B98FF;
+  --board-art-mine-end: #315FC2;
+  --board-art-other-start: #7C879A;
+  --board-art-other-end: #4B566A;
+  --board-art-problem-start: #E16369;
+  --board-art-problem-end: #963B47;
 }
