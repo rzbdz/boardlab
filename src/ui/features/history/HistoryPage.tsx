@@ -1,6 +1,5 @@
 /** History page: day-grouped usage timeline, search, filter menu, expandable steps and load more. */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { HistoryResponse } from '../../../shared/types.ts'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '../../api.ts'
 import { useShell } from '../../app/context.ts'
 import {
@@ -14,41 +13,38 @@ import {
 } from '../../components/index.ts'
 import { HistoryEntryRow } from './HistoryEntryRow.tsx'
 import { buildHistoryEntries, groupHistoryByDay } from './historyModel.ts'
-import { historyLoadErrorMessage, nextHistoryLimit } from './historyRecovery.ts'
+import { HistoryLoader, initialHistoryLoadState } from './historyRecovery.ts'
 
 const PAGE_STEP = 50
 
 export function HistoryPage() {
   const { you, refreshKey } = useShell()
-  const [limit, setLimit] = useState(PAGE_STEP)
-  const [data, setData] = useState<HistoryResponse | null>(null)
-  const [loadError, setLoadError] = useState<string | null>(null)
-  const [loadingMore, setLoadingMore] = useState(false)
+  const [{ data, error: loadError, loadingMore, retrying }, setLoadState] = useState(() => initialHistoryLoadState(PAGE_STEP))
   const [query, setQuery] = useState('')
   const [onlyFailed, setOnlyFailed] = useState(false)
   const [boardFilter, setBoardFilter] = useState('')
   const [actorFilter, setActorFilter] = useState('')
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set())
-  const loadMoreRef = useRef(false)
+  const loaderRef = useRef<HistoryLoader | null>(null)
 
-  const load = useCallback(async (nextLimit: number, more = false) => {
-    if (more) setLoadingMore(true)
-    setLoadError(null)
-    try {
-      const res = await api.history(nextLimit)
-      setData(res)
-    } catch (error) {
-      setLoadError(historyLoadErrorMessage(error))
-    } finally {
-      if (more) setLoadingMore(false)
+  useEffect(() => {
+    const loader = new HistoryLoader(limit => api.history(limit), setLoadState, PAGE_STEP)
+    loaderRef.current = loader
+    return () => {
+      loader.dispose()
+      loaderRef.current = null
     }
   }, [])
 
   useEffect(() => {
-    const more = loadMoreRef.current
-    loadMoreRef.current = false
-    void load(limit, more)
-  }, [limit, refreshKey, load])
+    loaderRef.current?.reload()
+  }, [refreshKey])
+
+  const retryButton = (
+    <Button disabled={retrying} onClick={() => loaderRef.current?.retry()}>
+      {retrying ? '加载中…' : '重试'}
+    </Button>
+  )
 
   const entries = useMemo(() => (data ? buildHistoryEntries(data, you) : []), [data, you])
 
@@ -198,7 +194,7 @@ export function HistoryPage() {
         <Panel>
           {loadError ? (
             <div role="alert">
-              <EmptyState title="无法加载历史记录" description={loadError} action={<Button onClick={() => void load(limit)}>重试</Button>} />
+              <EmptyState title="无法加载历史记录" description={loadError} action={retryButton} />
             </div>
           ) : <div role="status"><EmptyState description="正在加载历史记录…" /></div>}
         </Panel>
@@ -214,7 +210,7 @@ export function HistoryPage() {
           {loadError && (
             <div className="hist-recovery">
               <span role="alert">无法刷新历史记录，当前仍显示上次加载的记录。</span>
-              <Button onClick={() => void load(limit)}>重试</Button>
+              {retryButton}
             </div>
           )}
           {dayGroups.map(group => (
@@ -237,10 +233,7 @@ export function HistoryPage() {
             <div className="hist-more">
               <Button
                 disabled={loadingMore}
-                onClick={() => {
-                  loadMoreRef.current = true
-                  setLimit(nextHistoryLimit(limit, PAGE_STEP))
-                }}
+                onClick={() => loaderRef.current?.loadMore()}
               >
                 {loadingMore ? '加载中…' : '加载更多'}
               </Button>
