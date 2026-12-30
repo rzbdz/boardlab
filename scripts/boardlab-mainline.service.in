@@ -8,7 +8,7 @@ Type=simple
 User=@USER@
 WorkingDirectory=@PREFIX@/current
 Environment=BOARDS_STATE_DIR=@STATE_DIR@
-ExecStart=@NODE@ @PREFIX@/current/dist/cli.js serve --port @PORT@ --state-dir @STATE_DIR@ --origin @ORIGIN@ --base-path @BASE_PATH@
+ExecStart=@NODE@ @PREFIX@/current/dist/cli.js serve --port @PORT@ --state-dir @STATE_DIR@ --origin @ORIGIN@ --base-path @BASE_PATH@ --frontend @FRONTEND@
 Restart=on-failure
 RestartSec=3
 UMask=0077

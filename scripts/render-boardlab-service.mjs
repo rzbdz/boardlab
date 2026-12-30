@@ -11,6 +11,7 @@ const defaults = {
   port: '38128',
   origin: 'http://127.0.0.1:38128',
   basePath: '/boardlab-mainline',
+  frontend: 'modern-workbench',
   node: null,
 }
 
@@ -20,7 +21,7 @@ function args(argv) {
     const arg = argv[index]
     if (!arg.startsWith('--')) throw new Error(`未知参数：${arg}`)
     const key = arg.slice(2).replaceAll('-', '')
-    const names = { output: 'output', user: 'user', prefix: 'prefix', statedir: 'stateDir', port: 'port', origin: 'origin', basepath: 'basePath', node: 'node' }
+    const names = { output: 'output', user: 'user', prefix: 'prefix', statedir: 'stateDir', port: 'port', origin: 'origin', basepath: 'basePath', frontend: 'frontend', node: 'node' }
     const name = names[key]
     if (!name || index + 1 >= argv.length) throw new Error(`参数不完整：${arg}`)
     values[name] = argv[++index]
@@ -37,6 +38,7 @@ function validate(values) {
   const origin = new URL(values.origin)
   if (!['http:', 'https:'].includes(origin.protocol) || origin.pathname !== '/' || origin.search || origin.hash) throw new Error('--origin 必须是没有路径的 http 或 https URL')
   if (!values.basePath.startsWith('/') || values.basePath.includes('?') || values.basePath.includes('#')) throw new Error('--base-path 必须是 URL 路径')
+  if (!/^[A-Za-z0-9_-]+$/.test(values.frontend)) throw new Error('--frontend 格式不合法')
   if (values.node && !isAbsolute(values.node)) throw new Error('--node 必须是绝对路径')
   values.node ||= join(values.prefix, 'node/bin/node')
   return values
@@ -51,6 +53,7 @@ const replacements = {
   '@PORT@': values.port,
   '@ORIGIN@': values.origin,
   '@BASE_PATH@': values.basePath.replace(/\/$/, '') || '/',
+  '@FRONTEND@': values.frontend,
   '@NODE@': values.node,
 }
 let output = template
