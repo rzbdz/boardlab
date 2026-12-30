@@ -86,7 +86,7 @@ export function SectionNav({ items, activeId }: { items: NavItem[], activeId: Se
   return (
     <nav
       ref={nav}
-      className="section-nav"
+      className="section-nav expanded-nav"
       aria-label="主导航"
       onBlur={event => {
         if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false)
@@ -102,7 +102,7 @@ export function SectionNav({ items, activeId }: { items: NavItem[], activeId: Se
       <div className="nav-measure" aria-hidden="true">
         <div className="nav-measure-row" ref={measure}>
           {items.map(item => <span key={item.id} className="nav-item"><TabLabel item={item} /></span>)}
-          <span className="nav-item"><span>更多</span><IconChevronDown size={14} /></span>
+          <span className="nav-item nav-item-more"><span>更多</span><IconChevronDown size={14} /></span>
         </div>
       </div>
 
@@ -112,7 +112,7 @@ export function SectionNav({ items, activeId }: { items: NavItem[], activeId: Se
           <button
             ref={trigger}
             type="button"
-            className="nav-item"
+            className="nav-item nav-item-more"
             aria-expanded={expanded}
             aria-controls={popupId}
             data-active={overflowActive || undefined}

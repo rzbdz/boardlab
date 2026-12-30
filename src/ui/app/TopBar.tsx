@@ -28,9 +28,9 @@ export function TopBar({
 
   return (
     <header className="topbar">
-      <a className="brand" href={sectionHash('boards')}>
+      <a className="brand" href={sectionHash('boards')} aria-label="BoardLab 首页">
         <span className="brand-mark"><IconCpu size={16} /></span>
-        <span>BoardLab</span>
+        <span>BOARD LAB</span>
       </a>
 
       <SectionNav items={items} activeId={activeId} />
