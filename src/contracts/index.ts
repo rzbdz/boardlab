@@ -152,34 +152,6 @@ export const CONTRACTS: Record<string, ContractSpec> = {
       status: { about: '查询下载口设备状态', mutating: false, input: { type: 'object', properties: { usbPath: { type: 'string', minLength: 1 } }, required: ['usbPath'], additionalProperties: false } },
     },
   },
-  'lab.debug@1': {
-    version: '1.0',
-    about: '调试适配器会话',
-    methods: {
-      open: { about: '打开调试会话', mutating: true, input: {
-        type: 'object',
-        properties: {
-          transport: { type: 'string', enum: ['jtag', 'swd'] },
-          adapter: { type: 'string', pattern: '^[A-Za-z0-9_.:-]{1,64}$' },
-          frequencyKhz: { type: 'integer', minimum: 1 },
-        },
-        required: ['transport', 'adapter'],
-        additionalProperties: false,
-      } },
-      command: { about: '执行受控调试命令', mutating: true, cancellable: true, input: {
-        type: 'object',
-        properties: {
-          sessionId: { type: 'string', minLength: 1 },
-          action: { type: 'string', enum: ['scan', 'halt', 'reset', 'read-id'] },
-          address: { type: 'string', pattern: '^0x[0-9a-fA-F]{1,16}$' },
-          timeoutMs: { type: 'integer', minimum: 1 },
-        },
-        required: ['sessionId', 'action'],
-        additionalProperties: false,
-      } },
-      close: { about: '关闭调试会话', mutating: true, input: { type: 'object', properties: { sessionId: { type: 'string', minLength: 1 } }, required: ['sessionId'], additionalProperties: false } },
-    },
-  },
 }
 
 /** The contract `text` names, whatever minor version it carries; throws when there is no such contract. */
