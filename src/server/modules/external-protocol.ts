@@ -8,6 +8,5 @@ export const EXTERNAL_BOARDS_PROTOCOL_HEADER = 'x-boardlab-external-boards'
 export function parseExternalBoards(value: unknown): Board[] | null {
   if (!value || typeof value !== 'object' || !Array.isArray((value as { boards?: unknown }).boards)) return null
   const boards = (value as { boards: unknown[] }).boards
-  if (!boards.every(board => board && typeof board === 'object' && typeof (board as { name?: unknown }).name === 'string')) return null
-  return boards as Board[]
+  return boards.filter(board => board && typeof board === 'object' && typeof (board as { name?: unknown }).name === 'string') as Board[]
 }

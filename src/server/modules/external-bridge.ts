@@ -74,7 +74,7 @@ export class ExternalBoardBridge {
       try {
         const res = await this.callJson<{ boards?: Board[] }>('GET', '/boards', undefined, { timeoutMs: 8000 })
         if (this.stopped) return
-        const list = parseExternalBoards(res)?.map(board => board) ?? []
+        const list = parseExternalBoards(res) ?? []
         const normalized: Board[] = list.map(board => ({
           ...board,
           source: 'remote',

@@ -31,7 +31,7 @@ describe('external-boards IPC protocol', () => {
   it('accepts a generic board inventory envelope and rejects malformed modules', () => {
     expect(EXTERNAL_BOARDS_PROTOCOL).toBe('boardlab.external-boards/1')
     expect(parseExternalBoards({ boards: [{ name: 'usbtest-s1' }] })).toEqual([{ name: 'usbtest-s1' }])
-    expect(parseExternalBoards({ boards: [{ id: 'missing-name' }] })).toBeNull()
+    expect(parseExternalBoards({ boards: [{ name: 'good' }, { id: 'missing-name' }] })).toEqual([{ name: 'good' }])
     expect(parseExternalBoards({ boards: 'usbtest-s1' })).toBeNull()
   })
 })
