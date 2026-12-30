@@ -1,3 +1,4 @@
+/** Filters for the history page: record type, board (all boards of a grouped action or scan), person, failures, search terms. */
 import type { HistoryEntry } from './historyModel.ts'
 
 export interface HistoryFilters {

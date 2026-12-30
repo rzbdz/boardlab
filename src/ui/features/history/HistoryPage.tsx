@@ -12,11 +12,13 @@ import {
   type MenuItem,
 } from '../../components/index.ts'
 import { HistoryEntryRow } from './HistoryEntryRow.tsx'
-import { buildHistoryEntries, groupHistoryByDay } from './historyModel.ts'
+import { buildHistoryEntries, groupHistoryByDay, type HistoryEntry } from './historyModel.ts'
 import { HistoryLoader, initialHistoryLoadState } from './historyRecovery.ts'
 import { filterHistory, historyBoards } from './historyFilters.ts'
 
 const PAGE_STEP = 50
+
+const KIND_LABELS: Array<[HistoryEntry['kind'], string]> = [['lease', '使用板子'], ['action', '其他操作'], ['scan', '扫描']]
 
 export function HistoryPage() {
   const { you, refreshKey } = useShell()
@@ -25,7 +27,7 @@ export function HistoryPage() {
   const [onlyFailed, setOnlyFailed] = useState(false)
   const [boardFilter, setBoardFilter] = useState('')
   const [actorFilter, setActorFilter] = useState('')
-  const [kindFilter, setKindFilter] = useState<'' | 'lease' | 'action' | 'scan'>('')
+  const [kindFilter, setKindFilter] = useState<HistoryEntry['kind'] | ''>('')
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set())
   const loaderRef = useRef<HistoryLoader | null>(null)
 
@@ -65,7 +67,7 @@ export function HistoryPage() {
   const dayGroups = useMemo(() => groupHistoryByDay(filtered), [filtered])
 
   const activeFilters: string[] = []
-  if (kindFilter) activeFilters.push(kindFilter === 'lease' ? '用板记录' : kindFilter === 'action' ? '独立操作' : '扫描记录')
+  if (kindFilter) activeFilters.push(KIND_LABELS.find(([kind]) => kind === kindFilter)![1])
   if (onlyFailed) activeFilters.push('只看失败')
   if (boardFilter) activeFilters.push(boardFilter)
   if (actorFilter) {
@@ -80,11 +82,9 @@ export function HistoryPage() {
       : `筛选（${activeFilters.length}）`
 
   const filterItems: MenuItem[] = [
-    { kind: 'section', label: '记录类型' },
+    { kind: 'section', label: '按类型' },
     { label: '全部类型', checked: !kindFilter, onSelect: () => setKindFilter('') },
-    { label: '用板记录', checked: kindFilter === 'lease', onSelect: () => setKindFilter('lease') },
-    { label: '独立操作', checked: kindFilter === 'action', onSelect: () => setKindFilter('action') },
-    { label: '扫描记录', checked: kindFilter === 'scan', onSelect: () => setKindFilter('scan') },
+    ...KIND_LABELS.map(([kind, label]) => ({ label, checked: kindFilter === kind, onSelect: () => setKindFilter(kind) })),
     { kind: 'separator' },
     { kind: 'section', label: '状态' },
     {
