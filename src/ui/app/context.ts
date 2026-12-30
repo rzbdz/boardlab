@@ -28,6 +28,8 @@ export interface ConfirmOptions {
 export interface ShellContextValue {
   state: State
   modules: ModuleInfo[]
+  /** Why the module list could not be read, while it never has been; null once a list is known, even a stale one. */
+  modulesError: string | null
   connected: boolean
   you: string
   busy: boolean

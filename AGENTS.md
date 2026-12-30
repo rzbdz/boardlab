@@ -28,7 +28,7 @@ Dependencies flow downward only. Details live in each directory's `AGENTS.md`.
 | [`src/contracts/`](src/contracts/AGENTS.md) | Versioned capability contracts and their input schemas. No internal imports. |
 | [`src/kernel/`](src/kernel/AGENTS.md) | Target registry, run store and the router every provider call goes through. Imports only `src/contracts/`. |
 | [`src/shared/`](src/shared/AGENTS.md) | Client library and the types shared by the server, CLI, web page and other programs. |
-| [`src/server/`](src/server/AGENTS.md) | boardd: service, HTTP API, database, hardware and lab drivers, providers, scan, updates. |
+| [`src/server/`](src/server/AGENTS.md) | boardd: service, HTTP API, database, local USB/fastboot hardware, slots, console contract, providers, scan, updates. |
 | [`src/server/modules/`](src/server/modules/AGENTS.md) | Out-of-process modules: manager, process protocol, bridges, marketplace, module firmware. |
 | [`src/server/mcp/`](src/server/mcp/AGENTS.md) | The MCP server: transports, sessions, identity and tool groups. |
 | [`src/cli/`](src/cli/AGENTS.md) | The `boards` CLI. |
@@ -52,10 +52,9 @@ Firmware is not part of this repository. Boot firmware and the scan probe ship i
 These hold across the whole codebase; the directory guides say where each is enforced.
 
 - HTTP listens on `127.0.0.1` unless `--host` / `BOARDS_HOSTS` adds addresses. Unknown `Host` headers and cross-site writes are rejected.
-- `/mcp` is served on loopback and the Unix socket; on any other address only when `BOARDS_MCP_TOKEN` is set, with `Authorization: Bearer <token>` required.
+- `/mcp` is served on loopback and the Unix socket; on any other address only when `BOARDS_MCP_TOKEN` is set, with `Authorization: Bearer <token>` required. With `--origin` or `--base-path` set, boardd sits behind a reverse proxy that forwards outside requests to loopback, so every TCP listener counts as another address; only the Unix socket stays open without the token.
 - An MCP session never acts as a person (`user:*`), so human-only actions such as taking a lock by force stay unreachable over MCP. Ending a session releases its leases and withdraws its queue entries.
-- The state database and the Unix socket are mode `0600`. Credentials (Home Assistant tokens, module source tokens, lab passwords) are write-only: never returned by the API, shown on the page, logged or recorded in history.
-- A Home Assistant call is retried only when the connection could not be opened; once connected it is never sent again.
+- The state database and the Unix socket are mode `0600`. Credentials (`password` fields in module configurations and module source tokens) are write-only: never returned by the API, shown on the page, logged or recorded in history.
 
 ## Reference implementations (`ref/`)
 

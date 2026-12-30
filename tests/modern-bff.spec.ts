@@ -19,8 +19,6 @@ function service(bench = new Bench([])) {
   const db = openDatabase(join(dir, 'boards.sqlite'))
   const svc = new BoardService(bench.options(db, { modulesDir: join(dir, 'modules') }))
   services.push(svc)
-  db.prepare(`INSERT INTO settings(key, value) VALUES('ha.url', 'http://ha.test:8123'), ('ha.token', 'secret-token-value')`).run()
-  svc.confirmSlots('user:troy', [0, 1].map(slot => ({ slot, resetEntity: `switch.ctrl_001_board_${slot}_reset`, fastbootEntity: `button.ctrl_001_board_${slot}_fastboot_mode` })))
   svc.addBoard('user:troy', { name: 'com260', slot: 1, product: 'k3_com260', chips: [{ serialPath: '/dev/ttyUSB1', alias: 'com260', downloadUsbPath: '3-2.3' }] })
   return svc
 }

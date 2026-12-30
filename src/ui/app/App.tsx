@@ -15,6 +15,7 @@ import {
   Panel,
   Toasts,
   displayHolder,
+  inChinese,
   type ToastItem,
 } from '../components/index.ts'
 import { BoardsPage, boardsFeature } from '../features/boards/index.ts'
@@ -31,7 +32,7 @@ import { type NavItem } from './SectionNav.tsx'
 import { parseHash, sectionHash } from './navigation.ts'
 import { useTheme } from './theme.ts'
 import { TopBar } from './TopBar.tsx'
-import { refreshErrorMessage } from './refreshError.ts'
+import { modulesFailureNotice, refreshFailureNotice, type RefreshHealth } from './refreshError.ts'
 
 const FEATURES: FeatureDescriptor[] = [boardsFeature, scanFeature, modulesFeature, historyFeature, settingsFeature, debugFeature]
 
@@ -72,7 +73,11 @@ export function App() {
   const [toasts, setToasts] = useState<ToastItem[]>([])
   const [confirmOpts, setConfirmOpts] = useState<ConfirmOptions | null>(null)
   const [identityOpen, setIdentityOpen] = useState(false)
+  const [retrying, setRetrying] = useState(false)
   const youRef = useRef('')
+  const healthRef = useRef<RefreshHealth>({ loaded: false, failing: false })
+  const modulesHealthRef = useRef<RefreshHealth>({ loaded: false, failing: false })
+  const [modulesError, setModulesError] = useState<string | null>(null)
 
   const toast = useCallback((text: string, error = false) => {
     const id = Date.now() + Math.random()
@@ -86,21 +91,42 @@ export function App() {
     try {
       const [next, mods] = await Promise.all([
         api.state(),
-        api.modules().catch(() => ({ modules: [] as ModuleInfo[] })),
+        api.modules().then(res => res.modules, (error: unknown) => ({ error })),
       ])
       youRef.current = next.you
+      healthRef.current = { loaded: true, failing: false }
       setState(next)
-      setModules(mods.modules)
+      if (Array.isArray(mods)) {
+        modulesHealthRef.current = { loaded: true, failing: false }
+        setModules(mods)
+        setModulesError(null)
+      } else {
+        // Keep the last list read: an empty one would drop module tabs and console views and claim nothing is installed.
+        const notice = modulesFailureNotice(mods.error, modulesHealthRef.current)
+        modulesHealthRef.current = { ...modulesHealthRef.current, failing: true }
+        setModulesError(notice.panel)
+        if (notice.toast) toast(notice.toast, true)
+      }
       setConnected(true)
       setLoadError(null)
     } catch (error) {
       setConnected(false)
-      const message = refreshErrorMessage(error)
-      setLoadError(message)
-      toast(message, true)
+      const notice = refreshFailureNotice(error, healthRef.current)
+      healthRef.current = { ...healthRef.current, failing: true }
+      if (notice.panel) setLoadError(notice.panel)
+      if (notice.toast) toast(notice.toast, true)
     }
     setRefreshKey(key => key + 1)
-  }, [])
+  }, [toast])
+
+  const retry = useCallback(async () => {
+    setRetrying(true)
+    try {
+      await refresh()
+    } finally {
+      setRetrying(false)
+    }
+  }, [refresh])
 
   useEffect(() => {
     void refresh()
@@ -125,7 +151,7 @@ export function App() {
     source.addEventListener('lease-stolen', event => {
       const data = JSON.parse((event as MessageEvent).data) as { board: string, from: string, by: string, reason: string }
       if (data.from === youRef.current) {
-        toast(`${data.board} 的锁被 ${displayHolder(data.by).label} 抢走：${data.reason}`, true)
+        toast(`${data.board} 的锁被${inChinese(displayHolder(data.by).label)}抢走：${data.reason}`, true)
       }
       soon()
     })
@@ -258,6 +284,7 @@ export function App() {
         onOpenIdentity={() => setIdentityOpen(true)}
         items={navItems}
         activeId={route.section}
+        onNavigate={id => navigate(id)}
       />
 
       {!connected && <p className="conn-banner">与 boardd 的连接中断，正在重试…</p>}
@@ -271,7 +298,9 @@ export function App() {
             <EmptyState
               title={loadError ? '工作台暂时不可用' : undefined}
               description={loadError ?? '加载中…'}
-              action={loadError ? <Button variant="primary" onClick={() => void refresh()}>重试</Button> : undefined}
+              action={loadError
+                ? <Button variant="primary" disabled={retrying} onClick={() => void retry()}>{retrying ? '正在重试…' : '重试'}</Button>
+                : undefined}
             />
           </Panel>
         ) : (
@@ -279,6 +308,7 @@ export function App() {
             value={{
               state,
               modules,
+              modulesError,
               connected,
               you: state.you,
               busy,

@@ -1,11 +1,12 @@
 /**
  * Generic IPC bridge for out-of-process `console-backend` modules (e.g. console-serial-mux or third-party serial daemons).
- * Communicates over a module-owned Unix domain socket with HTTP JSON + SSE streaming, exposing BoardLab's Mux interface.
+ * Communicates over a module-owned Unix domain socket with HTTP JSON + SSE streaming, exposing BoardLab's ConsoleBackend interface.
  */
 import { request as httpRequest, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { BoardEvent } from '../../shared/types.ts'
+import type { ConsoleBackend, ConsoleSession } from '../console.ts'
 import type { SerialAdapter } from '../hardware.ts'
-import type { MuxSession } from '../serial-mux.ts'
+import { parseOnlineEvent, parseSessionEvent } from './console-protocol.ts'
 
 export class ConsoleBridgeError extends Error {
   constructor(readonly status: number, message: string, readonly code?: string) {
@@ -13,8 +14,9 @@ export class ConsoleBridgeError extends Error {
   }
 }
 
-export class ConsoleBackendBridge {
+export class ConsoleBackendBridge implements ConsoleBackend {
   private onlineAliases = new Set<string>()
+  private lastSkippedAliases = 0
   private stopped = false
   private eventReq: ReturnType<typeof httpRequest> | null = null
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null
@@ -25,12 +27,12 @@ export class ConsoleBackendBridge {
     private readonly onEvent: (event: BoardEvent) => void,
   ) {}
 
-  start(): void {
+  connect(): void {
     this.stopped = false
     this.connectEvents()
   }
 
-  stop(): void {
+  close(): void {
     this.stopped = true
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer)
@@ -39,6 +41,7 @@ export class ConsoleBackendBridge {
     this.eventReq?.destroy()
     this.eventReq = null
     this.onlineAliases.clear()
+    this.lastSkippedAliases = 0
   }
 
   online(alias: string): boolean {
@@ -80,8 +83,14 @@ export class ConsoleBackendBridge {
         eventName = 'message'
         try {
           const payload = JSON.parse(raw)
-          if (type === 'online' && Array.isArray(payload.aliases)) {
-            this.onlineAliases = new Set(payload.aliases.map(String))
+          if (type === 'online') {
+            const online = parseOnlineEvent(payload)
+            if (!online) return
+            if (online.skipped !== this.lastSkippedAliases) {
+              this.lastSkippedAliases = online.skipped
+              if (online.skipped) console.error(`[modules] ${this.moduleId}: skipped ${online.skipped} online alias entries that are not non-empty strings`)
+            }
+            this.onlineAliases = new Set(online.aliases)
             this.onEvent({ type: 'changed', board: null })
           }
         } catch {}
@@ -137,19 +146,19 @@ export class ConsoleBackendBridge {
     })
   }
 
-  async startAlias(adapter: SerialAdapter, alias: string): Promise<string> {
+  async start(adapter: SerialAdapter, alias: string): Promise<string> {
     const res = await this.requestJson<{ alias?: string }>('POST', '/console/start', { adapter, alias })
     const out = res.alias || alias
     this.onlineAliases.add(out)
     return out
   }
 
-  async stopAlias(alias: string): Promise<void> {
+  async stop(alias: string): Promise<void> {
     await this.requestJson('POST', '/console/stop', { alias })
     this.onlineAliases.delete(alias)
   }
 
-  async stopAllAliases(): Promise<string[]> {
+  async stopAll(): Promise<string[]> {
     const res = await this.requestJson<{ stopped?: string[] }>('POST', '/console/stop-all', {})
     this.onlineAliases.clear()
     return Array.isArray(res.stopped) ? res.stopped.map(String) : []
@@ -159,7 +168,7 @@ export class ConsoleBackendBridge {
     await this.requestJson('POST', '/console/gate', { alias, gate })
   }
 
-  open(alias: string, token?: string | null): Promise<MuxSession> {
+  open(alias: string, token?: string | null): Promise<ConsoleSession> {
     return new Promise((resolve, reject) => {
       const outputs = new Set<(data: Buffer) => void>()
       const closes = new Set<(reason: string) => void>()
@@ -189,7 +198,7 @@ export class ConsoleBackendBridge {
           return
         }
 
-        const session: MuxSession = {
+        const session: ConsoleSession = {
           get hello() { return hello },
           get history() { return history },
           send: (data: string | Uint8Array) => {
@@ -225,25 +234,19 @@ export class ConsoleBackendBridge {
           eventName = 'message'
           try {
             const parsed = JSON.parse(raw)
-            if (type === 'hello' && parsed && typeof parsed === 'object') {
-              hello = {
-                alias: String(parsed.alias ?? alias),
-                device: typeof parsed.device === 'string' ? parsed.device : null,
-                baud: typeof parsed.baud === 'number' ? parsed.baud : 115200,
-                transport: String(parsed.transport ?? this.moduleId),
-              }
-            } else if (type === 'history') {
-              history = Array.isArray(parsed) ? parsed.map(String) : []
+            const event = parseSessionEvent(type, parsed, alias, this.moduleId)
+            if (!event) return
+            if (event.type === 'hello') {
+              hello = event.value
+            } else if (event.type === 'history') {
+              history = event.value
               if (!settled) { settled = true; resolve(session) }
-            } else if (type === 'output') {
-              const bytes = typeof parsed?.dataBase64 === 'string'
-                ? Buffer.from(parsed.dataBase64, 'base64')
-                : Buffer.from(String(parsed ?? ''), 'utf8')
-              for (const fn of outputs) fn(bytes)
-            } else if (type === 'closed') {
+            } else if (event.type === 'output') {
+              for (const fn of outputs) fn(event.value)
+            } else if (event.type === 'closed') {
               if (!closed) {
                 closed = true
-                for (const fn of closes) fn(typeof parsed === 'string' ? parsed : 'closed')
+                for (const fn of closes) fn(event.value)
               }
             }
           } catch {}

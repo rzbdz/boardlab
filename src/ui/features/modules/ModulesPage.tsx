@@ -21,7 +21,7 @@ function parseTab(subRoute: string): ModulesTab {
 }
 
 export function ModulesPage() {
-  const { state, modules, busy, refreshKey, subRoute, run, toast, navigate, refresh } = useShell()
+  const { state, modules, modulesError, busy, refreshKey, subRoute, run, toast, navigate, refresh } = useShell()
   const activeTab = parseTab(subRoute)
 
   const [sources, setSources] = useState<ModuleSource[]>([])
@@ -80,7 +80,7 @@ export function ModulesPage() {
   const activeCount = modules.filter(mod => mod.enabled).length
 
   const tabOptions: Array<SegmentedOption<ModulesTab>> = [
-    { key: 'installed', label: '已安装', count: modules.length },
+    { key: 'installed', label: '已安装', count: modulesError === null ? modules.length : undefined },
     { key: 'market', label: '模块市场', count: market.length },
     { key: 'sources', label: '来源', count: sources.length },
   ]
@@ -90,7 +90,7 @@ export function ModulesPage() {
       <div className="page-header">
         <div className="page-title-group">
           <h1 className="page-title">模块</h1>
-          <span className="page-sub">{activeCount} 个已启用</span>
+          {modulesError === null && <span className="page-sub">{activeCount} 个已启用</span>}
         </div>
         <div className="mod-head-actions">
           {activeTab === 'sources' ? (

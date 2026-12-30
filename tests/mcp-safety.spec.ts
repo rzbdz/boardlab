@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { request as httpRequest } from 'node:http'
+import { userInfo } from 'node:os'
 import { join, resolve } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { describe, expect, it, vi } from 'vitest'
@@ -8,6 +9,9 @@ import { resolveStdioHolder } from '../src/server/mcp/identity.ts'
 import { MCP_SESSION_END_REASON } from '../src/server/mcp/sessions.ts'
 import { runMcpStdio } from '../src/server/mcp/stdio.ts'
 import { mcpPost, setupEnv } from './helpers/mcp-env.ts'
+
+// Loopback and Unix-socket agents work for the user running boardd unless they name another owner.
+const me = userInfo().username
 
 async function initSession(
   baseUrl: string,
@@ -79,7 +83,7 @@ describe('BoardLab MCP safety and session behaviour', () => {
         purpose: 'session A exclusive work',
       }, { 'Mcp-Session-Id': sidA })
       expect(lockA.json.result.isError).toBeUndefined()
-      expect(lockA.json.result.structuredContent.lease.holder).toBe('claude:a')
+      expect(lockA.json.result.structuredContent.lease.holder).toBe(`agent:${me}:claude/a`)
 
       const resetB = await callTool(env.baseUrl, 3, 'board_reset', {
         board: 'k3_com260-slot1',
@@ -103,7 +107,7 @@ describe('BoardLab MCP safety and session behaviour', () => {
       expect(unlockB.json.result.content[0].text).toContain('[locked]')
 
       // Session A still holds the lease and can operate the board
-      expect(env.service.detail('k3_com260-slot1').board.lease?.holder).toBe('claude:a')
+      expect(env.service.detail('k3_com260-slot1').board.lease?.holder).toBe(`agent:${me}:claude/a`)
       const resetA = await callTool(env.baseUrl, 6, 'board_reset', {
         board: 'k3_com260-slot1',
       }, { 'Mcp-Session-Id': sidA })
@@ -138,7 +142,7 @@ describe('BoardLab MCP safety and session behaviour', () => {
       while (env.service.detail('k3_com260-slot1').board.waiters.length === 0 && Date.now() < deadline) {
         await new Promise(r => setTimeout(r, 10))
       }
-      expect(env.service.detail('k3_com260-slot1').board.waiters.map(w => w.holder)).toContain('claude:b')
+      expect(env.service.detail('k3_com260-slot1').board.waiters.map(w => w.holder)).toContain(`agent:${me}:claude/b`)
 
       // A unlocks -> B is promoted and receives its own lease token
       const unlockA = await callTool(env.baseUrl, 4, 'board_unlock', {
@@ -148,8 +152,8 @@ describe('BoardLab MCP safety and session behaviour', () => {
 
       const lockB = await lockBPromise
       expect(lockB.json.result.isError).toBeUndefined()
-      expect(lockB.json.result.structuredContent.lease.holder).toBe('claude:b')
-      expect(env.service.detail('k3_com260-slot1').board.lease?.holder).toBe('claude:b')
+      expect(lockB.json.result.structuredContent.lease.holder).toBe(`agent:${me}:claude/b`)
+      expect(env.service.detail('k3_com260-slot1').board.lease?.holder).toBe(`agent:${me}:claude/b`)
 
       // B's subsequent board_reset succeeds using its own session token
       const resetB = await callTool(env.baseUrl, 5, 'board_reset', {
@@ -607,12 +611,12 @@ rl.on('line', line => {
   it('never accepts user: holder from HTTP header, Unix-socket default caller, or stdio', async () => {
     const env = await setupEnv(false)
     try {
-      // 1. HTTP X-Boards-Holder: user:troy falls back to mcp:<client>-<sid8>
+      // 1. HTTP X-Boards-Holder: user:troy falls back to agent:<owner>:<client>/<sid8>
       const sidHttp = await initSession(env.baseUrl, 'user:troy', 'my-agent')
       const listHttp = await callTool(env.baseUrl, 2, 'board_list', {}, { 'Mcp-Session-Id': sidHttp })
-      expect(listHttp.json.result.structuredContent.you).toMatch(/^mcp:my-agent-[0-9a-f]{8}$/)
+      expect(listHttp.json.result.structuredContent.you).toMatch(new RegExp(`^agent:${me}:my-agent/[0-9a-f]{8}$`))
 
-      // 2. Unix socket without X-Boards-Holder (http.ts passes local user:<name>) falls back to mcp:<client>-<sid8>
+      // 2. Unix socket without X-Boards-Holder (http.ts passes local user:<name>) falls back to agent:<owner>:<client>/<sid8>
       const unixPost = (payload: unknown, headers: Record<string, string> = {}) => new Promise<{ status: number, sessionId: string | null, json: any }>((resolveReq, rejectReq) => {
         const req = httpRequest({
           socketPath: env.socketPath,
@@ -645,9 +649,9 @@ rl.on('line', line => {
         method: 'tools/call',
         params: { name: 'board_list', arguments: {} },
       }, { 'Mcp-Session-Id': initUnix.sessionId! })
-      expect(listUnix.json.result.structuredContent.you).toMatch(/^mcp:unix-client-[0-9a-f]{8}$/)
+      expect(listUnix.json.result.structuredContent.you).toMatch(new RegExp(`^agent:${me}:unix-client/[0-9a-f]{8}$`))
 
-      // 3. stdio passing user:alice falls back to mcp:<client>-<sid8>
+      // 3. stdio passing user:alice falls back to agent:<owner>:<client>/<sid8>
       const stdin = new PassThrough()
       const stdout = new PassThrough()
       const stderr = new PassThrough()
@@ -673,7 +677,7 @@ rl.on('line', line => {
       await waitLines(1)
       stdin.write(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'board_list', arguments: {} } }) + '\n')
       await waitLines(2)
-      expect(JSON.parse(lines[1]!).result.structuredContent.you).toMatch(/^mcp:stdio-u-[0-9a-f]{8}$/)
+      expect(JSON.parse(lines[1]!).result.structuredContent.you).toMatch(new RegExp(`^agent:${me}:stdio-u/[0-9a-f]{8}$`))
       stdin.end()
       await done
     } finally {
@@ -682,39 +686,47 @@ rl.on('line', line => {
   })
 
   it('selects stdio holder in priority order and rejects user: via --as or warns on BOARDS_HOLDER', () => {
-    expect(resolveStdioHolder('codex:explicit', { USER: 'troy' }, 42)).toEqual({ holder: 'codex:explicit' })
+    expect(resolveStdioHolder('codex:explicit', { USER: 'troy' }, 42)).toEqual({ holder: 'agent:troy:codex/explicit' })
+    expect(resolveStdioHolder('agent:codex/explicit', { USER: 'troy' }, 42)).toEqual({ holder: 'agent:troy:codex/explicit' })
+    expect(resolveStdioHolder('agent:lin:codex/explicit', { USER: 'troy' }, 42)).toEqual({ holder: 'agent:lin:codex/explicit' })
 
     expect(resolveStdioHolder('claude:explicit', {
       BOARDS_HOLDER: 'mcp:from-env',
       CLAUDE_CODE_SESSION_ID: 'sess-1',
       USER: 'troy',
-    }, 42)).toEqual({ holder: 'claude:explicit' })
+    }, 42)).toEqual({ holder: 'agent:troy:claude/explicit' })
 
     expect(() => resolveStdioHolder('user:troy', { USER: 'troy' }, 42)).toThrow(/人类身份|user:/)
+    expect(() => resolveStdioHolder(' user:troy ', { USER: 'troy' }, 42)).toThrow(/人类身份/)
+    expect(() => resolveStdioHolder('gemini:x', { USER: 'troy' }, 42)).toThrow(/--as 持有人格式不对：gemini:x.*agent:<主人>:<客户端>\/<会话>/)
 
     const envRes = resolveStdioHolder(undefined, {
       BOARDS_HOLDER: 'agent:ci-bot',
       CLAUDE_CODE_SESSION_ID: 'sess-1',
       USER: 'troy',
     }, 42)
-    expect(envRes).toEqual({ holder: 'agent:ci-bot' })
+    expect(envRes).toEqual({ holder: 'agent:troy:ci-bot' })
 
     const userEnvToClaude = resolveStdioHolder(undefined, {
       BOARDS_HOLDER: 'user:troy',
       CLAUDE_CODE_SESSION_ID: 'sess-123',
       USER: 'troy',
     }, 42)
-    expect(userEnvToClaude.holder).toBe('claude:sess-123')
+    expect(userEnvToClaude.holder).toBe('agent:troy:claude/sess-123')
     expect(userEnvToClaude.warning).toContain('BOARDS_HOLDER')
+
+    const badEnv = resolveStdioHolder(undefined, { BOARDS_HOLDER: 'gemini:x', USER: 'troy' }, 42)
+    expect(badEnv.holder).toBe('agent:troy:mcp/42')
+    expect(badEnv.warning).toMatch(/BOARDS_HOLDER.*gemini:x/)
 
     const userEnvToFallback = resolveStdioHolder(undefined, {
       BOARDS_HOLDER: 'user:troy',
       USER: 'troy',
     }, 42)
-    expect(userEnvToFallback.holder).toBe('mcp:troy-42')
+    expect(userEnvToFallback.holder).toBe('agent:troy:mcp/42')
     expect(userEnvToFallback.warning).toContain('BOARDS_HOLDER')
 
-    expect(resolveStdioHolder(undefined, { USER: 'troy' }, 99)).toEqual({ holder: 'mcp:troy-99' })
+    expect(resolveStdioHolder(undefined, { USER: 'troy' }, 99)).toEqual({ holder: 'agent:troy:mcp/99' })
 
     // Real CLI rejects `--as user:troy` at startup
     const cli = spawnSync(process.execPath, [resolve('dist/cli.js'), 'mcp', '--as', 'user:troy'], {
@@ -784,17 +796,17 @@ rl.on('line', line => {
 
       // C ends while still in queue -> C is withdrawn
       await fetch(`${env.baseUrl}/mcp`, { method: 'DELETE', headers: { 'Mcp-Session-Id': sidC } })
-      expect(env.service.detail('k3_com260-slot1').board.waiters.map(w => w.holder)).toEqual(['claude:b'])
+      expect(env.service.detail('k3_com260-slot1').board.waiters.map(w => w.holder)).toEqual([`agent:${me}:claude/b`])
 
       // A unlocks -> B is promoted from its queue entry (B never called board_lock again so B has no stored token)
       await callTool(env.baseUrl, 5, 'board_unlock', { board: 'k3_com260-slot1' }, { 'Mcp-Session-Id': sidA })
-      expect(env.service.detail('k3_com260-slot1').board.lease?.holder).toBe('claude:b')
+      expect(env.service.detail('k3_com260-slot1').board.lease?.holder).toBe(`agent:${me}:claude/b`)
 
       // B ends -> promoted lease is released and recorded with session-end reason
       await fetch(`${env.baseUrl}/mcp`, { method: 'DELETE', headers: { 'Mcp-Session-Id': sidB } })
       const detail = env.service.detail('k3_com260-slot1')
       expect(detail.board.lease).toBeNull()
-      expect(detail.actions.some(a => a.actor === 'claude:b' && a.kind === 'unlock' && a.detail === MCP_SESSION_END_REASON)).toBe(true)
+      expect(detail.actions.some(a => a.actor === `agent:${me}:claude/b` && a.kind === 'unlock' && a.detail === MCP_SESSION_END_REASON)).toBe(true)
     } finally {
       await env.cleanup()
     }
@@ -805,7 +817,7 @@ rl.on('line', line => {
     try {
       const sid1 = await initSession(env.baseUrl, 'claude:s1', 's1')
       await callTool(env.baseUrl, 2, 'board_lock', { board: 'k3_com260-slot1', purpose: 's1 hold' }, { 'Mcp-Session-Id': sid1 })
-      expect(env.service.detail('k3_com260-slot1').board.lease?.holder).toBe('claude:s1')
+      expect(env.service.detail('k3_com260-slot1').board.lease?.holder).toBe(`agent:${me}:claude/s1`)
 
       // Create 2 more sessions so s1 is evicted (maxSessions=2)
       const sid2 = await initSession(env.baseUrl, 'claude:s2', 's2')
@@ -814,7 +826,7 @@ rl.on('line', line => {
 
       // Lock with s2 then close server -> lease is released before db.close()
       await callTool(env.baseUrl, 3, 'board_lock', { board: 'k3_com260-slot1', purpose: 's2 hold' }, { 'Mcp-Session-Id': sid2 })
-      expect(env.service.detail('k3_com260-slot1').board.lease?.holder).toBe('claude:s2')
+      expect(env.service.detail('k3_com260-slot1').board.lease?.holder).toBe(`agent:${me}:claude/s2`)
 
       await env.server.close()
       expect(env.service.detail('k3_com260-slot1').board.lease).toBeNull()
@@ -869,14 +881,14 @@ rl.on('line', line => {
         method: 'tools/call',
         params: { name: 'board_lock', arguments: { board: 'k3_com260-slot1', purpose: 'sse grace test' } },
       }, { 'Mcp-Session-Id': sid })
-      expect(env.service.detail('k3_com260-slot1').board.lease?.holder).toBe('mcp:sse-test')
+      expect(env.service.detail('k3_com260-slot1').board.lease?.holder).toBe(`agent:${me}:mcp/sse-test`)
 
       // Close SSE and reconnect within grace period -> lease stays held
       sse1.close()
       await new Promise(r => setTimeout(r, 20))
       const sse2 = await openUnixSse(sid)
       await new Promise(r => setTimeout(r, 120))
-      expect(env.service.detail('k3_com260-slot1').board.lease?.holder).toBe('mcp:sse-test')
+      expect(env.service.detail('k3_com260-slot1').board.lease?.holder).toBe(`agent:${me}:mcp/sse-test`)
 
       // Close SSE and do NOT reconnect -> lease is released after grace period
       sse2.close()
@@ -916,7 +928,7 @@ rl.on('line', line => {
       expect(waitRes.json.result.isError).toBe(true)
       const errText = waitRes.json.result.content[0].text as string
       expect(errText).toContain('已退出队列')
-      expect(errText).toContain('claude:a')
+      expect(errText).toContain(`agent:${me}:claude/a`)
       expect(errText).toContain('long kernel test')
       expect(env.service.detail('k3_com260-slot1').board.waiters).toHaveLength(0)
 
@@ -937,7 +949,7 @@ rl.on('line', line => {
         while (envLong.service.detail('k3_com260-slot1').board.waiters.length === 0 && Date.now() < d1) {
           await new Promise(r => setTimeout(r, 10))
         }
-        expect(envLong.service.detail('k3_com260-slot1').board.waiters.map(w => w.holder)).toContain('claude:y')
+        expect(envLong.service.detail('k3_com260-slot1').board.waiters.map(w => w.holder)).toContain(`agent:${me}:claude/y`)
         ctrl.abort()
         await waitPromise
         const d2 = Date.now() + 2000
@@ -984,18 +996,18 @@ rl.on('line', line => {
       await callTool(env.baseUrl, 7, 'board_unlock', { board: 'k3_com260-slot1' }, { 'Mcp-Session-Id': sidOther })
       const lockB1 = await callTool(env.baseUrl, 8, 'board_lock', { board: 'k3_com260-slot1', purpose: 'B using slot1' }, { 'Mcp-Session-Id': sidB })
       expect(lockB1.json.result.isError).toBeUndefined()
-      expect(env.service.detail('k3_com260-slot1').board.lease?.holder).toBe('claude:shared')
+      expect(env.service.detail('k3_com260-slot1').board.lease?.holder).toBe(`agent:${me}:claude/shared`)
 
       // DELETE session A -> must NOT release B's lease on slot1 or withdraw B's shared queue entry on slot2
       const delA = await fetch(`${env.baseUrl}/mcp`, { method: 'DELETE', headers: { 'Mcp-Session-Id': sidA } })
       expect(delA.status).toBe(204)
 
-      expect(env.service.detail('k3_com260-slot1').board.lease?.holder).toBe('claude:shared')
+      expect(env.service.detail('k3_com260-slot1').board.lease?.holder).toBe(`agent:${me}:claude/shared`)
       const resetB1 = await callTool(env.baseUrl, 9, 'board_reset', { board: 'k3_com260-slot1' }, { 'Mcp-Session-Id': sidB })
       expect(resetB1.json.result.isError).toBeUndefined()
       expect(resetB1.json.result.structuredContent.ok).toBe(true)
 
-      expect(env.service.detail('k3_com260-slot2').board.waiters.map(w => w.holder)).toContain('claude:shared')
+      expect(env.service.detail('k3_com260-slot2').board.waiters.map(w => w.holder)).toContain(`agent:${me}:claude/shared`)
     } finally {
       await env.cleanup()
     }

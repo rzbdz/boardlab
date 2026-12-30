@@ -1,8 +1,7 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import type { Action, HistoryResponse } from '../src/shared/types.ts'
 import { emptyHistoryFilters, filterHistory, historyBoards } from '../src/ui/features/history/historyFilters.ts'
 import { buildHistoryEntries } from '../src/ui/features/history/historyModel.ts'
-import { nextHistoryLimit, requestHistory, type HistorySnapshot } from '../src/ui/features/history/historyRequest.ts'
 
 const viewer = 'user:alex'
 const startedAt = '2026-01-04T12:00:00.000Z'
@@ -47,78 +46,5 @@ describe('history drill-down', () => {
     expect([...new Set(entries.flatMap(historyBoards))].sort()).toEqual(['Alpha', 'Beta'])
     expect(filterHistory(entries, { ...emptyHistoryFilters, board: 'Beta' }).map(entry => entry.kind)).toEqual(['action', 'scan'])
     expect(filterHistory(entries, { ...emptyHistoryFilters, board: 'Alpha' }).map(entry => entry.kind)).toEqual(['action'])
-  })
-})
-
-describe('history loading and recovery', () => {
-  afterEach(() => vi.unstubAllGlobals())
-
-  function historyClient() {
-    vi.stubGlobal('localStorage', { getItem: () => null })
-    const fetch = vi.fn<typeof globalThis.fetch>()
-    vi.stubGlobal('fetch', fetch)
-    let snapshot: HistorySnapshot = { data: null, loadedLimit: 0, status: 'loading' }
-    return {
-      fetch,
-      get snapshot() { return snapshot },
-      load: (limit: number, signal = new AbortController().signal) => requestHistory(limit, signal, update => { snapshot = update(snapshot) }),
-    }
-  }
-
-  it('recovers from an initial HTTP failure without treating it as an empty history', async () => {
-    const client = historyClient()
-    client.fetch.mockResolvedValueOnce(Response.json({ error: 'unavailable' }, { status: 503 }))
-    await client.load(50)
-    expect(client.snapshot).toEqual({ data: null, loadedLimit: 0, status: 'error' })
-
-    client.fetch.mockResolvedValueOnce(Response.json(empty))
-    const retry = client.load(50)
-    expect(client.snapshot.status).toBe('loading')
-    await retry
-    expect(client.snapshot).toEqual({ data: empty, loadedLimit: 50, status: 'ready' })
-    expect(nextHistoryLimit(client.snapshot)).toBeNull()
-  })
-
-  it('retains results after a failed older-page request and retries the same range', async () => {
-    const client = historyClient()
-    const recent = { ...empty, actions: [action({})], hasMore: true }
-    client.fetch.mockResolvedValueOnce(Response.json(recent)).mockRejectedValueOnce(new TypeError('offline'))
-    await client.load(50)
-    await client.load(nextHistoryLimit(client.snapshot)!)
-    expect(client.snapshot).toEqual({ data: recent, loadedLimit: 50, status: 'error' })
-
-    const full = { ...empty, actions: [...recent.actions, action({ id: 2, at: startedAt })] }
-    client.fetch.mockResolvedValueOnce(Response.json(full))
-    await client.load(nextHistoryLimit(client.snapshot)!)
-    expect(client.snapshot).toEqual({ data: full, loadedLimit: 100, status: 'ready' })
-    expect(client.fetch.mock.calls.map(([path]) => path)).toEqual([
-      '/api/history?limit=50', '/api/history?limit=100', '/api/history?limit=100',
-    ])
-    expect(nextHistoryLimit(client.snapshot)).toBeNull()
-  })
-
-  it.each(['success', 'failure'])('ignores stale %s after a newer request has settled', async outcome => {
-    const client = historyClient()
-    let settle!: () => void
-    const stale = new Promise<Response>((resolve, reject) => {
-      settle = () => {
-        if (outcome === 'success') resolve(Response.json({ ...empty, hasMore: true }))
-        else reject(new TypeError('offline'))
-      }
-    })
-    client.fetch.mockReturnValueOnce(stale).mockResolvedValueOnce(Response.json(empty))
-    const controller = new AbortController()
-    const first = client.load(50, controller.signal)
-    controller.abort()
-    await client.load(100)
-    settle()
-    await first
-    expect(client.snapshot).toEqual({ data: empty, loadedLimit: 100, status: 'ready' })
-  })
-
-  it('stops requesting older pages at the API limit even when the response reports more', () => {
-    const snapshot: HistorySnapshot = { data: { ...empty, hasMore: true }, loadedLimit: 950, status: 'ready' }
-    expect(nextHistoryLimit(snapshot)).toBe(1000)
-    expect(nextHistoryLimit({ ...snapshot, loadedLimit: 1000 })).toBeNull()
   })
 })

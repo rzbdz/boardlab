@@ -96,7 +96,7 @@
   flex-wrap: wrap;
 }
 
-/* ---------- Installed 2-column Soft Cards ---------- */
+/* ---------- Installed Soft Cards: as many columns as fit, like the board grid ---------- */
 
 .module-grid {
   display: grid;
@@ -355,6 +355,12 @@
   line-height: 1.5;
 }
 
+.mod-run-error {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
 .mod-action-result {
   padding: var(--space-3) var(--space-4);
   border-radius: var(--radius-control);
@@ -483,10 +489,6 @@
 /* ---------- Mobile ---------- */
 
 @media (max-width: 820px) {
-  .module-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
   .mod-form-row-2 {
     grid-template-columns: 1fr;
   }

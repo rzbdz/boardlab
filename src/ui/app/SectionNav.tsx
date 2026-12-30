@@ -1,7 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { IconChevronDown } from '../components/index.ts'
 import type { SectionId } from './context.ts'
-import { sectionHash, visibleTabCount } from './navigation.ts'
+import { visibleTabCount } from './navigation.ts'
 
 export interface NavItem {
   id: SectionId
@@ -20,7 +20,7 @@ function TabLabel({ item }: { item: NavItem }) {
   )
 }
 
-export function SectionNav({ items, activeId }: { items: NavItem[], activeId: SectionId }) {
+export function SectionNav({ items, activeId, onNavigate }: { items: NavItem[], activeId: SectionId, onNavigate: (id: SectionId) => void }) {
   const nav = useRef<HTMLElement>(null)
   const measure = useRef<HTMLDivElement>(null)
   const trigger = useRef<HTMLButtonElement>(null)
@@ -68,19 +68,21 @@ export function SectionNav({ items, activeId }: { items: NavItem[], activeId: Se
   }, [expanded])
 
   const link = (item: NavItem, inOverflow = false) => (
-    <a
+    <button
       key={item.id}
+      type="button"
       className="nav-item"
-      href={sectionHash(item.id)}
       aria-current={item.id === activeId ? 'page' : undefined}
-      onClick={inOverflow ? event => {
-        if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
-        setOpen(false)
-        trigger.current?.focus()
-      } : undefined}
+      onClick={() => {
+        onNavigate(item.id)
+        if (inOverflow) {
+          setOpen(false)
+          trigger.current?.focus()
+        }
+      }}
     >
       <TabLabel item={item} />
-    </a>
+    </button>
   )
 
   return (

@@ -58,7 +58,7 @@ export async function modernCompatGet(path: string, query: Query, service: Board
     case '/api/nexus-images/autocache/cache': return { entries: [], usage: null }
     case '/api/boardctrl/site': return { ready: false, hosts: [], images: [], problems: [], skills: [], socs: [] }
     case '/api/boardctrl/boards': return { boards: [] }
-    case '/api/labs/kinds': return service.labSettings().map(lab => ({ kind: lab.kind, title: lab.kind, about: '', module: lab.kind }))
+    case '/api/labs/kinds': return []
     case '/api/labs/slots': return { at: new Date().toISOString(), error: null, hosts: [], refreshing: false }
     case '/api/openapi.json': return { openapi: '3.1.0', info: { title: 'boardlab', version: service.updatesSummary().boardlab.runningVersion }, paths: {} }
     case '/api':

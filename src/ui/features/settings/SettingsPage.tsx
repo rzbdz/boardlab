@@ -1,7 +1,7 @@
-/** Platform settings page: BoardLab version & update channel + module source scheduled auto-sync. */
+/** Platform settings page: workbench frontends, BoardLab version & update channel, module source scheduled auto-sync. */
 import { useEffect, useState, type FormEvent } from 'react'
 import type { BoardlabUpdateInfo, UpdateChannel, UpgradeResult } from '../../../shared/types.ts'
-import { api, frontendPath, selectedFrontend } from '../../api.ts'
+import { api } from '../../api.ts'
 import { useShell } from '../../app/context.ts'
 import { checkBoardlabUpdate, formatSourceVersion, parseSyncInterval, syncModuleSources } from './settingsState.ts'
 import {
@@ -16,6 +16,7 @@ import {
   type KvItem,
   type SegmentedOption,
 } from '../../components/index.ts'
+import { FrontendSection } from './FrontendSection.tsx'
 
 const CHANNEL_OPTIONS: Array<SegmentedOption<UpdateChannel>> = [
   { key: 'stable', label: '稳定版 (Tag)' },
@@ -59,16 +60,6 @@ function formatRemoteStatus(info: BoardlabUpdateInfo): { text: string, problem?:
 
 export function SettingsPage() {
   const { state, refreshKey, busy, run, confirm } = useShell()
-  const activeFrontend = selectedFrontend(window.location.pathname)
-  const [frontends, setFrontends] = useState<Awaited<ReturnType<typeof api.frontends>>['frontends']>([])
-  const [frontendError, setFrontendError] = useState(false)
-  useEffect(() => {
-    let active = true
-    void api.frontends().then(result => {
-      if (active) { setFrontends(result.frontends); setFrontendError(false) }
-    }, () => { if (active) setFrontendError(true) })
-    return () => { active = false }
-  }, [refreshKey])
   const syncCfg = state.moduleSync
   const boardlab = state.updates.boardlab
 
@@ -195,26 +186,9 @@ export function SettingsPage() {
         </div>
       </div>
 
-      <Panel padded className="settings-panel settings-frontend-panel">
-        <div className="stack-16">
-          <div className="settings-card-title-wrap">
-            <h2 className="settings-card-title">工作台外观</h2>
-            <p className="settings-card-sub">选择已启用的前端。切换后会打开所选工作台。</p>
-          </div>
-          <fieldset className="settings-frontend-list" aria-label="前端工作台">
-            <legend className="sr-only">前端工作台</legend>
-            {frontendError && <p role="alert">无法读取前端列表。</p>}
-            {frontends.map(frontend => (
-              <label key={frontend.id} className="settings-frontend-option">
-                <input type="radio" name="frontend" value={frontend.id} checked={activeFrontend === frontend.id} onChange={() => { window.location.assign(frontendPath(frontend.id)) }} />
-                <span className="settings-frontend-copy"><strong>{frontend.name}</strong><span>{frontend.builtin ? 'BoardLab 随附的内置工作台' : '已启用的模块前端'}</span></span>
-              </label>
-            ))}
-          </fieldset>
-        </div>
-      </Panel>
+      <FrontendSection />
 
-      <Panel padded className="settings-panel settings-update-panel">
+      <Panel padded>
         <div className="stack-20">
           <div className="settings-card-head">
             <div className="settings-card-title-wrap">

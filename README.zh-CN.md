@@ -27,7 +27,7 @@ BoardLab 由四个核心部分组成：
   - [串口输入闸门](#串口输入闸门)
   - [内存启动与模块固件](#内存启动与模块固件)
   - [一键硬件扫描](#一键硬件扫描)
-  - [自定义脚本槽位](#自定义脚本槽位)
+  - [手动控制槽位](#手动控制槽位)
 - [模块系统](#模块系统)
 - [远程开发板](#远程开发板)
 - [配置参考](#配置参考)
@@ -40,11 +40,11 @@ BoardLab 由四个核心部分组成：
 ## 核心特性
 
 - **统一的租约锁与排队** — 每块开发板一把锁，Web 界面、CLI 与 MCP Agent 全局共享。板子繁忙时支持先来先得（FIFO）排队，前序持有人放锁后自动移交并通知下一位等待者。
-- **串口输入闸门** — 所有人随时可只读查看实时串口输出与历史回滚，而串口写入在 `serial-mux` 层按闸门令牌严格限制为当前持锁人。
+- **串口输入闸门** — 所有人随时可只读查看实时串口输出与历史回滚，而串口写入由当前启用的 `console-backend` 模块按闸门令牌严格限制为持锁人。
 - **内存启动与 Fastboot 控制** — 支持复位、进入 Boot ROM / `fastboot` 下载模式、校验 SHA-256 后按序向内存加载多阶段引导镜像（`FSBL`、`U-Boot/OpenSBI`、内核 FIT）直接启动，或使用 `fastboot` 刷写分区。
 - **无损一键扫描** — 通过双次探测隔离法自动关联物理串口、USB 下载口与控制器槽位，向 RAM 加载探测固件读取 K3 板卡型号，并以改动建议（Proposal）形式交由人工确认后入库。
-- **进程外模块生态** — 电源与复位控制（Home Assistant、自定义脚本）、串口工作台、默认引导固件、硬件扫描与对等互联均作为独立 JSON-RPC 2.0 进程模块运行，支持多源市场安装或本地目录链接。
-- **对等互联与远程实验室** — 支持在多个 BoardLab 实例之间点对点共享开发板，或接入 SpacemiT BMC 集群与 Firefly aBMC 机架，操作体验和锁规则与本机 USB 开发板完全一致。
+- **纯进程外模块生态** — 电源与复位控制（`lab.power@1`）、串口后端（`console-backend`）、默认引导固件（`lab.firmware@1`）、硬件扫描（`lab.scan@1`）与对等互联（`external-boards`）均作为独立 JSON-RPC 2.0 进程模块运行，核心守护进程零内置厂商驱动。
+- **对等节点互联** — 支持在多个 BoardLab 实例之间点对点共享开发板，锁规则、实时串口与启动/刷写命令与本机 USB 开发板完全一致。
 - **原生 AI Agent 支持** — 内置 MCP 服务（`boards mcp` 与 `/mcp`），会话自动托管租约令牌、断开时自动放锁并退出排队、动态暴露已启用模块的 `mod_*` 工具，并在协议层禁止冒用人类身份。
 - **持锁安全的自更新** — 内置 `stable`（正式版本标签）与 `preview`（跟踪 `main` 分支）双更新通道；只要任意板卡持锁或正在扫描，系统即拒绝重启升级。
 
@@ -52,25 +52,23 @@ BoardLab 由四个核心部分组成：
 
 ```text
   Web 界面 ───────┐
-  boards CLI ─────┼──► boardd ──┬──► 模块进程 (JSON-RPC) ──► Home Assistant（复位 / 下载模式）
-  MCP Agents ─────┘   (SQLite、 │                           serial-mux（带输入闸门的串口）
-                       租约锁、 │                           自定义脚本（智能插座 / GPIO）
-                       等待队列、│                           remote-peer（BoardLab 节点互联）
-                       审计记录) ├──► fastboot ────────────► 本机 USB 下载口
-                                └──► 远程实验室驱动 ───────► 外部 BMC 接口与 SSH 跳板机
+  boards CLI ─────┼──► boardd ──┬──► 模块进程 (JSON-RPC) ──► 电源控制（lab.power@1：Home Assistant、脚本等）
+  MCP Agents ─────┘   (SQLite、 │                           串口后端（console-backend：带输入闸门的串口守护进程）
+                       租约锁、 │                           固件与扫描探针（lab.firmware@1、lab.scan@1）
+                       等待队列、│                           节点对等互联（external-boards：remote-peer）
+                       审计记录) └──► 本机 sysfs 与 fastboot ► USB/串口拓扑枚举与 USB 下载口
 ```
 
-`boardd` 是唯一的协调中心：它只通过 Home Assistant、`serial-mux`（或自定义槽位脚本）和 `fastboot` 接触本机硬件，只通过实验室自身接口与 SSH 跳板机接触远程集群板卡。所有改变硬件状态的操作都必须经过 `boardd` 校验租约锁并写入审计记录。
+`boardd` 是与具体厂商解耦的协调内核：在本机它仅直接访问 `sysfs` USB/串口拓扑枚举与 `fastboot`，所有电源复位控制、串口守护进程、引导/探测固件以及跨机共享均由进程外模块提供。所有改变硬件状态的操作都必须经过 `boardd` 校验租约锁并写入审计记录。
 
 ## 环境要求
 
 - **操作系统**：Linux（依赖 `/dev/serial/by-path` 与 `sysfs` USB 拓扑进行确定性端口绑定）
 - **运行环境**：Node.js `>= 24`，`pnpm` `11`
 - **宿主机工具**：`PATH` 中已安装 `fastboot`（Android Platform Tools）
-- **本机实验台硬件** *（仅连接远程节点或远程实验室时无需配置）*：
-  - 接入 Home Assistant 的复位/下载模式控制器，或每个槽位对应的控制脚本（见[自定义脚本槽位](#自定义脚本槽位)）
-  - 连接开发板的 USB 转串口线
-  - `serial-mux`（若系统已安装则直接复用，否则由 `console-serial-mux` 模块自动安装到用户态独立虚拟环境）
+- **本机实验台硬件** *（仅连接远程对等节点时无需配置）*：
+  - 由已安装 `lab.power@1` 控制模块驱动的复位/下载模式控制器（如 Home Assistant 或槽位脚本，见[手动控制槽位](#手动控制槽位)）
+  - 连接开发板的 USB 转串口线，由已安装的 `console-backend` 模块托管（如 `console-serial-mux`，若系统已有 `serial-mux` 则直接复用，否则自动安装到用户态独立虚拟环境）
 
 ## 快速开始
 
@@ -93,14 +91,17 @@ boards serve
 在浏览器打开 `http://127.0.0.1:38127/`：
 
 1. 进入 **模块** 页面，从模块市场安装并启用所需模块——本机实验台通常启用 `console-serial-mux`、`control-home-assistant`（或 `control-custom-slots`）、`firmware-default` 与 `tools-scan`。
-2. 在 **模块 → 已安装** 中点击 **Home Assistant 电源控制** 卡片打开右侧配置面板，填写 Home Assistant 服务地址与个人长期访问令牌并保存，受权槽位会自动同步。
+2. 在 **模块 → 已安装** 中点击对应的电源控制模块卡片打开右侧配置面板（例如在 `control-home-assistant` 中填写地址与令牌并执行「发现槽位」，或在 `control-custom-slots` 中添加脚本槽位）。
 3. 进入 **扫描** 页面探测槽位，核对发现的开发板建议后点击登记。
 
-以上步骤同样可以通过命令行完成：
+也可以通过命令行安装模块、登记手动槽位并执行扫描：
 
 ```sh
-echo "$HA_TOKEN" | boards ha set http://homeassistant.local:8123 --token-stdin
-boards scan
+boards module market --refresh
+boards module install console-serial-mux --source official
+boards module install control-custom-slots --source official
+boards slot set 1 --module control-custom-slots --reset-script ./reset.sh
+boards scan --yes
 boards proposals apply --all
 boards list
 ```
@@ -119,7 +120,7 @@ After=network.target
 Type=simple
 WorkingDirectory=/path/to/boardlab
 ExecStart=/usr/bin/env node /path/to/boardlab/dist/cli.js serve
-Restart=on-failure
+Restart=always
 RestartSec=3
 
 [Install]
@@ -141,8 +142,12 @@ systemctl --user enable --now boardd.service
 
 `boardd` 默认在 `http://127.0.0.1:38127/` 提供网页端：
 
-- **板子** — 按本地槽位、远程实验室与空槽位分组展示板卡状态。点击任意开发板可在右侧抽屉面板（`概览` / `控制台` / `连接`）中拿锁、排队、复位、进入下载模式、上传镜像执行内存启动或 `fastboot` 刷写，以及直接操作带锁保护的实时串口终端。
+- **板子** — 按本地槽位、远端对等节点与空槽位分组展示板卡状态。点击任意开发板可在右侧抽屉面板（`概览` / `控制台` / `日志` / `连接`）中拿锁、排队、复位、进入下载模式、上传镜像执行内存启动或 `fastboot` 刷写，以及直接操作带锁保护的实时串口终端。有在线串口的板子在未启用模块控制台视图时使用内置实时串口终端。`日志` 页签显示可搜索的最近串口输出。
 - **历史** — 按「单次板卡使用（租约从拿锁到放锁）」折叠展示期间发生的复位、内存启动、刷写与串口输入次数，同时记录配置变更、扫描与模块事件，可结合搜索和记录类型、板卡、操作者、失败状态筛选，也可继续加载较早的记录。
+- **导航** — 顶栏链接到各个分区。窄屏时链接另起一行，放不下的收进 **更多**。Hash 链接支持书签与浏览器前进后退。
+- **模块扩展视图** — 已启用模块可向导航注入独立工作台，例如多板同屏的 **控制台**（`console-serial-mux`）、**扫描**（`tools-scan`）与 **远程互联**（`remote-peer`）。
+- **模块** — 按名称、说明或契约搜索已安装模块和模块市场、同步多源模块市场、添加自定义源、链接本地开发目录，并在模块详情面板中配置模块参数、自定义脚本槽位或替换内置固件文件。
+- **设置** — 切换 BoardLab 的 `stable` / `preview` 更新通道、执行安全升级，以及配置模块源后台定时同步。BoardLab 更新检查和模块源手动同步分别执行并显示结果。
 - **模块扩展视图** — 已启用模块可向侧栏注入独立工作台，例如多板同屏的 **控制台**（`console-serial-mux`）、**扫描**（`tools-scan`）与 **远程互联**（`remote-peer`）。
 - **模块** — 按名称、说明或契约搜索已安装模块和模块市场、同步模块源、添加自定义源、链接本地开发目录，并在模块详情面板中配置模块参数、自定义脚本槽位或替换内置固件文件。
 - **设置** — 切换 BoardLab 的 `stable` / `preview` 更新通道、执行安全升级，以及配置模块源后台定时同步。BoardLab 更新检查和模块源手动同步分别执行并显示结果。
@@ -165,8 +170,7 @@ systemctl --user enable --now boardd.service
 | `boards firmware` / `boards stage <板子>[.<die>] <固件名>` | 列出已启用模块提供的固件；将单个固件加载到芯片内存 |
 | `boards boot <板子>[.<die>] <固件名\|文件>...` | 按顺序将引导文件与内核加载到内存并启动（不写闪存） |
 | `boards flash <板子>[.<die>] <分区> <文件> [--reboot]` | 使用 `fastboot` 刷写分区（本地与远端开发板通用） |
-| `boards ha set <url> [--token-stdin]` / `boards ha test` | 配置并验证 Home Assistant 连接，自动同步受权控制器槽位 |
-| `boards slot set <n> --reset-script <文件> [...]` | 新建或修改自定义脚本槽位（`boards slot remove <n>` 删除） |
+| `boards slot set <n> --module <模块ID> [...]` | 新建或修改由控制模块管理的槽位（`boards slot remove <n>` 删除） |
 | `boards scan` / `boards proposals [apply\|reject]` | 扫描槽位发现板卡；查看、应用或忽略改动建议 |
 | `boards module <子命令>` | `list`、`sources`、`market`、`install`、`link`、`import`、`reload`、`uninstall` |
 | `boards updates [--check]` / `boards upgrade` | 检查 BoardLab 与模块可用更新；在全部无锁时升级 `boardd` |
@@ -190,7 +194,7 @@ boards mcp config
 针对 AI Agent 的关键机制与安全约束（详见 [src/server/mcp/AGENTS.md](src/server/mcp/AGENTS.md)）：
 
 - **动态工具与只读资源** — 自动暴露内置 `board_*`、`boardlab_*` 工具与已启用模块动态注册的 `mod_*` 工具，并提供 `boardlab://state`、`boardlab://updates`、`boardlab://firmware`、`boardlab://boards/{name}/log` 等只读资源。
-- **非人类身份隔离** — MCP 会话的持有人固定为 `claude:<会话>`、`dsh:...`、`workspace:...`、`agent:...` 或 `mcp:...`，严禁使用 `user:*` 身份，从协议层杜绝 Agent 调用抢锁（`steal`）等仅限人工的操作。
+- **非人类身份隔离** — MCP 会话始终以 agent 身份 `agent:<主人>:<客户端>/<会话>` 行事，从不是人：请求的 `user:*` 持有人会被替换为生成的 agent 持有人，`boards mcp --as user:*` 直接拒绝，从协议层杜绝 Agent 调用抢锁（`steal`）等仅限人工的操作。
 - **会话级租约托管与自动回收** — `board_lock` 成功后，租约令牌由会话在服务端自动保管，后续工具调用无需手动传参。当会话断开、关闭或过期时，`boardd` 会自动释放该会话持有的全部锁并撤销其排队（不自动复位开发板）。
 - **受限等待时长** — `board_lock` 开启 `wait: true` 时最长等待 1 小时，超时自动退出队列并返回明确错误。
 
@@ -205,7 +209,7 @@ ln -sf "$PWD/skills/boards" ~/.claude/skills/boards
 
 ### 槽位、板子与芯片
 
-- **槽位（Slot）** — 复位控制器上的一路通道，包含复位动作及可选的下载模式（`fastboot`）动作。控制器槽位从 Home Assistant 中形如 `switch.*board_<N>_reset` 与 `button.*board_<N>_fastboot_mode` 的实体自动归并发现；非控制器硬件可使用[自定义脚本槽位](#自定义脚本槽位)。
+- **槽位（Slot）** — 由某个已启用 `lab.power@1` 控制模块管理的一路电源/复位通道（`slot.module`），保存一组键值配置（`slot.config`）：以 `reset` 开头的非空键表示支持复位，以 `fastboot` 开头的非空键表示支持进入下载模式。带有 `discover` 动作的模块（如 `control-home-assistant`）会自动发现并同步槽位；不含 `discover` 的模块使用[手动控制槽位](#手动控制槽位)。
 - **板子（Board）** — 占用一个槽位，板上可包含一颗或多颗芯片。由于复位会影响整块板卡，租约锁统一加在整块板上。
 - **芯片（Chip / `die`）** — 每颗芯片拥有独立的串口，以及可选的 USB 下载口物理路径（如 `3-2.3`）。多芯片板卡以 `<板名>.<die>` 寻址单颗芯片（例如 `evb.die0`）。串口统一按 `/dev/serial/by-path/...` 登记而非 `by-id`，从而保证无序列号的串口转接头也不会重名；扫描时会自动跳过属于复位控制器本身的 Espressif USB 串口。
 
@@ -218,7 +222,7 @@ ln -sf "$PWD/skills/boards" ~/.claude/skills/boards
 | 查看状态、实时读取串口输出、查看串口回滚日志与操作历史 | 否 |
 | 串口输入、硬件复位、进入下载模式、内存启动、刷写分区 | 是 |
 
-- **持有人标识** — 格式为 `user:<名字>`、`claude:<会话>`、`dsh:<对话>`、`workspace:<项目>/<成员>`、`agent:<id>` 或 `mcp:<客户端>-<会话>`。
+- **持有人标识** — 人是 `user:<名字>`，agent 是 `agent:<主人>:<客户端>/<会话>`；来自其他 BoardLab 主机的持有人以 `@<来源>` 结尾。调用方可以省略主人（`agent:codex/s1`）；旧写法 `claude:<id>`、`codex:<id>`、`mcp:<id>`、`dsh:<id>`、`workspace:<id>` 仍然可用，等同于 `agent:<主人>:claude/<id>` 等。详见 [docs/identity.md](docs/identity.md)。
 - **无硬性超时** — 租约锁不设固定倒计时，一直维持到持有人主动放锁（或 MCP 会话结束）或被人工抢锁为止。
 - **哈希租约凭证** — 拿锁时签发随机凭证并在数据库中仅保存其 SHA-256 哈希；Agent CLI 调用写操作时须携带凭证，重复拿锁会轮换新凭证并使旧凭证即刻失效。
 - **FIFO 队列移交** — 板卡被占用时可排队（`boards queue` 或 `boards lock --wait`）；当前持有人放锁时，锁自动移交给队首等待者并发送通知。
@@ -227,12 +231,12 @@ ln -sf "$PWD/skills/boards" ~/.claude/skills/boards
 
 ### 串口输入闸门
 
-板卡持锁期间，`boardd` 会为该板所有芯片的串口开启 `serial-mux` 输入闸门：
+板卡持锁期间，`boardd` 会通知当前启用的 `console-backend` 模块为该板所有芯片的串口开启输入闸门：
 
 - 所有人仍可无阻碍地查看实时串口输出与历史日志；
 - 经由 `boardd` 的输入（网页控制台、`boards send`、MCP `board_send`）由服务端自动附带闸门令牌；
-- 直接在终端使用 `smtty` 输入时须传入 `--token <令牌>`（或环境变量 `SERIAL_MUX_TOKEN`，令牌在 `boards lock` 时打印），未带令牌的输入会被拦截并提示当前持锁人；
-- 板卡无锁时串口完全放开。若宿主机上的旧版 `serial-mux` 不支持 `input-gate`，拿锁仍会成功，但界面与审计记录会明确标记「闸门未生效」。`serial-mux` 或 `boardd` 重启后会自动按当前锁状态恢复闸门。
+- 直接通过底层串口守护进程客户端输入时须传入 `boards lock` 打印的闸门令牌，未带令牌的输入会被拦截并提示当前持锁人；
+- 板卡无锁时串口完全放开。若当前串口后端不支持输入闸门，拿锁仍会成功，但界面与审计记录会明确标记「闸门未生效」。串口守护进程或 `boardd` 重启后会自动按当前锁状态恢复闸门。
 
 ### 内存启动与模块固件
 
@@ -240,7 +244,7 @@ ln -sf "$PWD/skills/boards" ~/.claude/skills/boards
 
 1. 先持锁并执行 `boards fastboot <板子>` 让板卡进入下载模式。
 2. 对每个镜像（通常依次为 `FSBL`、`U-Boot/OpenSBI` 与内核 FIT 镜像 `Image.itb`），`boardd` 先计算并记录 SHA-256，执行 `fastboot stage` 与 `fastboot continue`，并等待 USB 下载口重新枚举就绪后再加载下一阶段。
-3. 参数既可以是本地绝对路径，也可以是已启用模块提供的固件名称。启用 `firmware-default` 模块后，只传入内核镜像即可自动前置加载默认的 `fsbl` 与 `u-boot-opensbi`。
+3. 参数既可以是本地绝对路径，也可以是已启用模块提供的固件名称。当已启用固件模块提供了匹配当前芯片架构的 `fsbl` 与 `u-boot-opensbi` 时，只传入内核镜像即可自动前置加载这两个引导阶段。
 
 内存启动全程只写 RAM，不刷写闪存，也不改动板载持久配置。
 
@@ -257,27 +261,30 @@ ln -sf "$PWD/skills/boards" ~/.claude/skills/boards
 
 一键扫描用于自动建立控制器槽位、物理串口与 USB 下载口的对应关系：
 
-1. **前置保护** — 扫描前须确认；只要实验室中有**任意**一块板卡处于持锁状态即拒绝启动。开始扫描时一次性锁住目标范围内的全部板卡，并为每个物理串口启动干净的临时 `serial-mux` 守护进程。
+1. **前置保护** — 扫描前须确认，且需启用 `lab.scan@1` 扫描模块与 `console-backend` 串口模块；只要实验室中有**任意**一块板卡处于持锁状态即拒绝启动。开始扫描时一次性锁住目标范围内的全部板卡，并为每个物理串口启动干净的临时串口监听会话。
 2. **双次探测关联** — 对每个槽位连续触发两次下载模式。由于进入 Boot ROM 下载模式的板卡只打印一次启动横幅便保持静默，已扫过的槽位不会干扰后续槽位。两次均有响应的串口以及新枚举出现的 USB 下载口即归入该槽位。
 3. **型号识别** — 对 K3 Boot ROM 下载口（USB `361c:1001`），向内存加载 `minor-board-info` 并从对应串口解析板卡型号。仅支持复位的自定义槽位改为连续两次复位探测（每次复位前等待所有串口静默），应用结果时由用户指定板名。
 4. **改动建议与恢复** — 扫描结束前会将所有触碰过的槽位复位回正常系统。发现的新板、换板或端口迁移连同原始串口片段与 USB 变化证据一并保存为改动建议，经人工确认应用后才写入数据库。扫描绝不擦写闪存或持久配置。
 
-### 自定义脚本槽位
+### 手动控制槽位
 
-对于不受 Home Assistant 控制器管理的开发板（例如接在智能插座、PDU 或本地继电器上靠断电重启的板卡），可在 `control-custom-slots` 模块面板中或通过命令行登记自定义脚本槽位：
+任何未声明 `discover` 自动发现动作的 `lab.power@1` 控制模块（例如用于智能插座、PDU 或本地继电器脚本的 `control-custom-slots`）都会在 **模块** 详情抽屉中提供手动槽位编辑器，也可通过命令行配置：
 
 ```sh
 boards slot set 10 \
+  --module control-custom-slots \
   --reset-script ./scripts/plug-cycle.sh \
   --fastboot-script ./scripts/enter-fastboot.sh \
   --label "bench-plug-1"
 
+# 也可为任意控制模块传入通用键值配置：
+boards slot set 11 --module my-power-mod --config resetOutlet=pdu-3 --config-file fastbootCmd=./fb.txt
+
 boards slot remove 10
 ```
 
-- 脚本在 `boardd` 所在主机上以运行 `boardd` 的系统用户身份执行（首行有 `#!` 时按指定解释器执行，否则默认使用 `bash`），并通过环境变量 `BOARDS_SLOT`、`BOARDS_ACTION`（`reset` 或 `fastboot`）和 `BOARDS_BOARD` 传入上下文。
-- 未配置 `--fastboot-script` 的槽位仅支持复位，调用 `fastboot` 会直接报错拒绝。
-- 脚本运行超过 2 分钟会连同整个子进程组一并终止；退出码非 0 视为失败，末尾输出会记入操作历史。
+- 槽位能力由 `config` 键名统一推导：存在任意以 `reset` 开头的非空键即可复位，存在任意以 `fastboot` 开头的非空键即可进入下载模式（否则仅支持复位）。
+- 使用 `control-custom-slots` 时，脚本以运行 `boardd` 的系统用户身份执行（识别 `#!` 解释器，默认使用 `bash`），注入环境变量 `BOARDS_SLOT`、`BOARDS_ACTION`（`reset` 或 `fastboot`）与 `BOARDS_BOARD`，超时时间为 2 分钟。
 
 ## 模块系统
 
@@ -301,37 +308,44 @@ boards module link /path/to/my-module
 
 ## 远程开发板
 
-BoardLab 支持两种跨机开发板接入方式，拿锁、串口、内存启动与刷写命令均与本机开发板完全一致：
-
-### 对等节点互联（`remote-peer` 模块）
-
-安装并启用 `remote-peer` 模块后，多个 BoardLab 实例可直接点对点互联：节点既可以选择性地向对端共享本机开发板，也可以将远端节点共享的开发板挂载到本地列表，端到端转发租约校验、串口流与电源/下载操作。
-
-### 外部实验室集群
-
-`boardd` 同时内置了面向第三方机架集群管理系统的远程驱动（通过 `/api/labs` 接口配置，启用后在 **板子** 页面展示为独立分组标签）：
-
-| 集群类型 | 复位与下载模式 | 串口终端 | 内存启动与 Fastboot |
-| --- | --- | --- | --- |
-| **SpacemiT BMC 集群** | BMC HTTP 接口（Basic 认证） | BMC WebSocket 实时流 | 经 SSH 在集群主机上执行 `fastboot` |
-| **Firefly aBMC 机架** | 经 `ssh -W` 转发访问 aBMC 接口 | 经 `ssh -W` 转发访问 aBMC WebTTY | 经 SSH 在 aBMC 主机上执行 `fastboot` |
-
-- 外部集群板卡登记为 `<实验室>-<设备名>`，支持按通配模式（如 `sub0-*`）批量筛选或按设备名 / IP 手动固定。
-- SSH 连接复用运行 `boardd` 用户的密钥与 `~/.ssh/config`（`BatchMode`）；启动镜像按 SHA-256 缓存在跳板机的 `~/.cache/troy-boards/files/` 下，校验通过后使用，闲置满 3 天自动清理。
-- **注意**：外部实验室集群的串口没有本机 `serial-mux` 输入闸门，任何可直接登录实验室后台的人都能输入；BoardLab 的锁仅约束经由 `boardd` 发起的操作。
+安装并启用声明了 `external-boards` 能力的模块（如官方 `remote-peer` 模块）后，多个 BoardLab 实例可直接点对点互联：节点既可以按令牌权限选择性地向对端共享本机槽位，也可以将远端节点共享的开发板挂载到本地列表，端到端转发租约校验、FIFO 排队、实时串口流、`fastboot` 刷写与内存启动操作，CLI、Web 界面与 MCP 工具用法与本机板卡完全一致。
 
 ## 配置参考
 
 | 命令行参数 | 环境变量 | 默认值 | 说明 |
 | --- | --- | --- | --- |
-| `--state-dir <目录>` | `BOARDS_STATE_DIR` | `~/.local/state/troy-boards` | SQLite 数据库、Unix Socket、SSH 复用套接口与已安装模块目录 |
+| `--state-dir <目录>` | `BOARDS_STATE_DIR` | `~/.local/state/troy-boards` | SQLite 数据库、Unix Socket、模块数据与已安装模块目录 |
 | `--port <端口>` | — | `38127` | Web 界面、HTTP API 与 `/mcp` 监听端口 |
 | `--host <地址,...>` | `BOARDS_HOSTS` | *（仅 `127.0.0.1`）* | 除 `127.0.0.1` 外额外监听的网卡地址（例如 Tailscale 地址） |
-| `--as <持有人>` | `BOARDS_HOLDER` | `user:$USER` | CLI 调用者的锁持有人标识（`boards mcp` 会按会话规则单独推导） |
-| — | `BOARDS_MCP_TOKEN` | — | 在非回环地址上开放 `/mcp` 时必须配置的 Bearer 访问令牌 |
+| `--origin <URL>` | — | — | `boardd` 前面反向代理的公开来源（例如 `https://lab.example`），其主机名可出现在 `Host` 与 `Origin` 请求头中；设置后所有 HTTP 监听地址上的 `/mcp` 都需要 `BOARDS_MCP_TOKEN` |
+| `--base-path <路径>` | — | *（无）* | 反向代理发布 BoardLab 所用的 URL 前缀（例如 `/lab`），`/` 表示没有前缀；设置后所有 HTTP 监听地址上的 `/mcp` 都需要 `BOARDS_MCP_TOKEN` |
+| `--frontend <模块 ID>` | — | *（内置页面）* | `/` 打开的页面：用已启用模块提供的前端代替内置页面；访问时可用 `?frontend=<ID>` 临时换一个 |
+| `--as <持有人>` | `BOARDS_HOLDER` | `user:$USER` | CLI 调用者的锁持有人标识，例如 `agent:codex/s1`（主人默认是 `$USER`）；`boards mcp` 会按会话规则单独推导 |
+| — | `BOARDS_MCP_TOKEN` | — | 在非回环地址上开放 `/mcp` 时必须配置的 Bearer 访问令牌；设置了 `--origin` 或 `--base-path` 时，所有 HTTP 监听地址都需要它 |
 | — | `BOARDS_MODULES_DIR` | — | 本地模块目录（如 `boardlab-hub` 检出路径），直接加载并在官方源离线时作后备 |
 | — | `BOARDS_OFFICIAL_REGISTRY_URL` | *（官方模块源）* | 覆盖内置 `official` 模块源的 `registry.json` 地址 |
-| — | `SERIAL_MUX_HOME` | `~/.serial-mux` | `serial-mux` 守护进程运行目录 |
+
+### 通过反向代理发布
+
+用 `--origin` 和 `--base-path` 可以让同一台机器上的反向代理发布 BoardLab，例如发布在 `https://lab.example/lab/`：
+
+```sh
+BOARDS_MCP_TOKEN=<token> boards serve --origin https://lab.example --base-path /lab
+```
+
+```nginx
+location /lab/ {
+    proxy_pass http://127.0.0.1:38127;   # 不带 URI，/lab 前缀原样转发
+    proxy_http_version 1.1;
+    proxy_set_header Connection '';
+    proxy_buffering off;                 # 保证 server-sent events（/api/events、串口、/mcp）实时推送
+    proxy_read_timeout 1h;
+}
+```
+
+- 网页本身没有登录：能打开网页的人都以运行 `boardd` 的系统用户身份操作。必须由反向代理限制访问（身份认证、客户端证书或私有网络）。
+- 所有请求都由代理从回环地址转发进来，`Host` 也常被改写，`boardd` 无法区分外部请求和本机请求。因此设置了 `--origin` 或 `--base-path` 后，所有 HTTP 监听地址上的 `/mcp` 都需要 `BOARDS_MCP_TOKEN`（未配置时返回 `404`）。本机的 Agent 继续使用 `boards mcp`（经 Unix Socket 的 stdio），不需要令牌。
+- `boards mcp config --base-path /lab` 打印带前缀的 HTTP 接入地址。
 
 ## 版本更新
 
@@ -345,15 +359,17 @@ boards updates --check
 boards upgrade --channel preview
 ```
 
-执行升级会自动拉取目标版本、安装依赖、重新构建 `dist/` 并在 `systemd` 托管下重启 `boardd`。为保护正在进行的调试现场，只要有任何板卡处于持锁状态或正在执行扫描，`boardd` 均拒绝升级重启。已安装模块的可用更新也会一并列出。
+升级会检出目标 Tag 或 `main`，执行 `pnpm install --frozen-lockfile` 与 `pnpm run build`；`boardd` 由 `systemd` 托管时随后自行退出，由服务管理器启动新构建（服务单元需设置 `Restart=always`）。只要有任何板卡处于持锁状态或正在执行扫描，`boardd` 就拒绝升级；构建期间若有人拿锁，新构建会留待手动重启后生效。`boards updates` 也会列出已安装模块的新版本，可用 `boards module install` 安装。
+
+备份状态目录、确认实验室空闲、手动回退到早先的 Tag 以及发布模块源，请参阅 [更新、备份与回退](docs/migration.md)（英文）。
 
 ## 安全模型
 
 - **默认仅监听回环地址** — Web 界面与 HTTP API 默认只绑定 `127.0.0.1`。由于任何能访问网页的人都以运行 `boardd` 的本机系统用户身份执行操作（包括编辑自定义槽位 Shell 脚本），通过 `--host` / `BOARDS_HOSTS` 添加的额外监听地址只应开放给受信任的私有网络（如个人 Tailnet）。不在监听白名单内的 `Host` 请求头与跨站写请求一律拒绝。
-- **远程 MCP 强制鉴权** — `/mcp` 在本地回环与 Unix Socket 上默认可用；在其他监听地址上，未配置 `BOARDS_MCP_TOKEN` 时直接返回 `404`，配置后客户端必须携带 `Authorization: Bearer <token>`。
+- **远程 MCP 强制鉴权** — `/mcp` 在本地回环与 Unix Socket 上默认可用；在其他监听地址上，未配置 `BOARDS_MCP_TOKEN` 时直接返回 `404`，配置后客户端必须携带 `Authorization: Bearer <token>`。在反向代理后（设置了 `--origin` 或 `--base-path`），代理会把外部请求转发到回环地址，因此回环地址也按其他地址处理，只有 Unix Socket 不需要令牌。
+- **反向代理** — 网页本身没有登录；通过反向代理发布时，必须由代理限制谁能访问。
 - **本地套接口与数据库权限** — CLI 通过状态目录内权限为 `0600` 的 Unix Domain Socket 访问 `boardd`，SQLite 状态库文件权限同样限制为 `0600`。
-- **凭据只写不回显** — Home Assistant 令牌、模块源访问令牌与远程实验室密码均为只写存储，绝不出现在接口响应、前端页面、日志或审计记录中。
-- **硬件触发至多一次** — Home Assistant 服务调用每次新建连接，仅在底层 TCP 连接尚未建立、请求确定未送达时才重试；连接一旦建立绝不重发，防止单次复位触发两次按键。
+- **凭据只写不回显** — 模块配置中声明为 `type: "password"` 的字段（如控制器访问令牌）以及模块源访问令牌均为只写存储，绝不出现在接口响应、前端页面、日志或审计记录中。
 - **防误操作与系统权限边界** — 租约锁与串口输入闸门用于防止人与 Agent 之间的并发误操作，而非操作系统级的权限隔离边界；同一系统用户下的其他本地进程始终可以绕过 `boardd` 直接访问硬件设备。
 
 ## 开发指南
@@ -366,13 +382,15 @@ pnpm test               # 基于模拟硬件环境运行 Vitest 测试套件
 pnpm run preview        # 使用模拟硬件与预置数据启动 Web 界面预览（用于前端开发验证）
 ```
 
-> **硬件安全提示**：自动化测试与 `pnpm run preview` 全程使用内存模拟硬件（模拟 Home Assistant、`serial-mux`、USB `sysfs` 与 `fastboot`），切勿将测试指向真实的物理实验室。
+> **硬件安全提示**：自动化测试与 `pnpm run preview` 全程使用内存模拟硬件（模拟电源模块、串口后端、USB `sysfs` 与 `fastboot`），切勿将测试指向真实的物理实验室。
 
 ### 目录结构
 
 | 路径 | 说明 |
 | --- | --- |
-| `src/server/` | `boardd` 服务端：核心业务逻辑、SQLite 存储、HTTP/SSE 接口、MCP 服务（`mcp/`）、模块管理器（`modules/`）与远程实验室驱动 |
+| `src/contracts/` | 版本化能力契约（`lab.*@1`）与输入 Schema 校验器 |
+| `src/kernel/` | 与具体厂商无关的目标注册表、运行记录与契约路由器 |
+| `src/server/` | `boardd` 服务端：核心业务逻辑、SQLite 存储、HTTP/SSE 接口、本机 USB/fastboot 硬件、MCP 服务（`mcp/`）与模块管理器（`modules/`） |
 | `src/cli/` | `boards` 命令行客户端 |
 | `src/shared/` | 前后端与外部调用方共享的类型定义（`boardlab/types`）及客户端 SDK（`boardlab/client`） |
 | `src/ui/` | React Web 前端（`app/` 外壳、公共组件 `components/`、按业务划分的 `features/` 与基于设计令牌的 `styles/`） |

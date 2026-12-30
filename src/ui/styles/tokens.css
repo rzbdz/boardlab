@@ -141,6 +141,9 @@
   --nav-control-h: 36px;
   --brand-mark-size: 28px;
   --content-max: 1240px;
+  --sidebar-w: 224px;
+  --topbar-h: 56px;
+  --card-min-w: 300px;
 
   /* Typography */
   --sans: "Inter", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif;

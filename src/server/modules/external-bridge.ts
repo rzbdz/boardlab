@@ -5,7 +5,8 @@
  */
 import { request as httpRequest, type ClientRequest, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { Board, BoardEvent, FastbootStatus, LockResult, SendResult } from '../../shared/types.ts'
-import type { MuxSession } from '../serial-mux.ts'
+import type { ConsoleSession } from '../console.ts'
+import { parseExternalBoards } from './external-protocol.ts'
 
 export class ExternalBridgeError extends Error {
   constructor(
@@ -34,6 +35,7 @@ export class ExternalBoardBridge {
   private sseReq: ClientRequest | null = null
   private reconnectTimer: NodeJS.Timeout | null = null
   private syncInFlight: Promise<void> | null = null
+  private lastSkipped = ''
 
   constructor(
     readonly moduleId: string,
@@ -63,6 +65,7 @@ export class ExternalBoardBridge {
     }
     const hadBoards = this.cachedBoards.length > 0
     this.cachedBoards = []
+    this.lastSkipped = ''
     if (hadBoards) this.onEvent({ type: 'changed', board: null })
   }
 
@@ -71,14 +74,14 @@ export class ExternalBoardBridge {
     if (this.syncInFlight) return this.syncInFlight
     this.syncInFlight = (async () => {
       try {
-        const res = await this.callJson<{ boards?: Board[] }>('GET', '/boards', undefined, { timeoutMs: 8000 })
+        const res = await this.callJson<unknown>('GET', '/boards', undefined, { timeoutMs: 8000 })
         if (this.stopped) return
-        const list = Array.isArray(res?.boards) ? res.boards : []
-        const normalized: Board[] = list.map(board => ({
+        const snapshot = parseExternalBoards(res)
+        if (snapshot === null) return
+        this.reportSkipped(snapshot.skipped)
+        const normalized: Board[] = snapshot.boards.map(board => ({
           ...board,
-          source: 'remote',
-          lab: null,
-          remote: board.remote ? { ...board.remote, moduleId: this.moduleId } : null,
+          remote: { ...board.remote!, moduleId: this.moduleId, peerLabel: board.remote!.peerLabel || this.moduleId },
         }))
         const before = JSON.stringify(this.cachedBoards)
         const after = JSON.stringify(normalized)
@@ -91,6 +94,14 @@ export class ExternalBoardBridge {
       }
     })()
     return this.syncInFlight
+  }
+
+  /** Logs the entries the module sent but boardd cannot use, once each time that list changes. */
+  private reportSkipped(skipped: string[]): void {
+    const key = skipped.join('\n')
+    if (key === this.lastSkipped) return
+    this.lastSkipped = key
+    if (skipped.length) console.error(`[modules] ${this.moduleId}: skipped malformed external board entries:\n  ${skipped.join('\n  ')}`)
   }
 
   private connectEvents(): void {
@@ -339,8 +350,8 @@ export class ExternalBoardBridge {
     await this.syncBoards()
   }
 
-  /** Open a read-only live console stream over the module IPC socket, wrapped as a MuxSession. */
-  openConsole(board: string, die?: string): Promise<MuxSession> {
+  /** Open a read-only live console stream over the module IPC socket, wrapped as a ConsoleSession. */
+  openConsole(board: string, die?: string): Promise<ConsoleSession> {
     const q = new URLSearchParams({ board, ...(die ? { die } : {}) })
     return new Promise((resolve, reject) => {
       const outputListeners = new Set<(data: Buffer) => void>()
@@ -372,7 +383,7 @@ export class ExternalBoardBridge {
           return
         }
 
-        const session: MuxSession = {
+        const session: ConsoleSession = {
           hello: { alias: die ? `${board}-${die}` : board, device: null, baud: 115200, transport: `module:${this.moduleId}` },
           history,
           onOutput(listener) {

@@ -6,7 +6,7 @@
  * optional capabilities are answered with empty shapes. Everything here reads mainline's service and reshapes it; no
  * provider- or site-specific data is added.
  */
-import type { Action, Board, LabSettings, ModuleInfo, State } from '../shared/types.ts'
+import type { Action, Board, ModuleInfo, State } from '../shared/types.ts'
 import { randomUUID } from 'node:crypto'
 import type { BoardService } from './service.ts'
 
@@ -81,43 +81,17 @@ export function modernAction(action: Action): Action & { title: string, data: nu
   return { ...action, title: ACTION_TITLES[action.kind] ?? action.kind, data: null }
 }
 
-export function modernLab(lab: LabSettings): Record<string, unknown> {
-  return {
-    id: lab.id, kind: lab.kind, addedAs: null, module: null, busy: null, about: '', fields: LAB_FIELDS, values: {},
-    canDiscover: true, canRebuild: false, canRediscover: false, canRemove: true, canListPorts: false, canRelay: false,
-    hosts: [], discovery: null,
-    enabled: lab.enabled, url: lab.url, username: lab.username, hasPassword: lab.hasPassword, jump: lab.jump,
-    defaultJump: lab.defaultJump, devices: lab.devices,
-    verifiedAt: lab.verifiedAt, verifyOk: lab.verifyOk, verifyMessage: lab.verifyMessage,
-    syncedAt: lab.syncedAt, syncOk: lab.syncOk, syncMessage: lab.syncMessage,
-  }
-}
-
-function modernBoardInLab(lab: NonNullable<Board['lab']>): Record<string, unknown> {
-  return {
-    id: lab.id, device: lab.device, online: lab.online, ip: lab.ip, stale: null, heldBy: null, leaseError: null,
-    leaseLapsedAt: null, empty: false, slotGone: false, canRefresh: false, mediaBoot: null, sdks: [], progress: null,
-    canFlashPackage: false, packages: null, canPlan: false, can: null, attention: null, attentionRequest: null,
-    canConfirm: false, debug: null,
-  }
-}
-
 type Runs = ReturnType<BoardService['runs']>
 
 export function modernBoard(board: Board, runs: Runs = []): Record<string, unknown> {
-  const lab = board.lab
   const remote = board.remote ?? null
-  const backend = lab ? lab.id : remote ? remote.moduleId : 'local'
-  const slotRef = lab
-    ? `${lab.id}/${lab.device}`
-    : remote
-      ? (remote.remoteSlot !== null ? `${remote.peerLabel}/s${remote.remoteSlot}` : `${remote.peerLabel}/${remote.remoteBoard}`)
-      : board.slot !== null ? `slot:${board.slot}` : null
-  const slotLabel = lab
-    ? lab.device
-    : remote
-      ? (remote.remoteSlot !== null ? `s${remote.remoteSlot}` : remote.remoteBoard)
-      : board.slot !== null ? String(board.slot) : null
+  const backend = remote ? remote.moduleId : 'local'
+  const slotRef = remote
+    ? (remote.remoteSlot !== null ? `${remote.peerLabel}/s${remote.remoteSlot}` : `${remote.peerLabel}/${remote.remoteBoard}`)
+    : board.slot !== null ? `slot:${board.slot}` : null
+  const slotLabel = remote
+    ? (remote.remoteSlot !== null ? `s${remote.remoteSlot}` : remote.remoteBoard)
+    : board.slot !== null ? String(board.slot) : null
   const mine = runs.filter(run => run.target === board.name || run.target === `board:${board.name}`)
   const running = mine.find(run => run.status === 'running')
   const latest = mine[0]
@@ -142,7 +116,7 @@ export function modernBoard(board: Board, runs: Runs = []): Record<string, unkno
     mode: board.mode === 'fastboot' ? 'download' : board.mode,
     chips: board.chips, lease: board.lease, stepping: null, waiters: board.waiters, busy, run,
     lastSeenAt: board.lastSeenAt, backend,
-    lab: lab ? modernBoardInLab(lab) : null, debug: null,
+    lab: null, debug: null,
   }
 }
 
@@ -173,7 +147,7 @@ export function modernState(service: BoardService, you: string): Record<string, 
   })
   return {
     boards: base.boards.map(board => modernBoard(board, runs)),
-    labs: base.labs.map(modernLab),
+    labs: [],
     firmware: base.firmware,
     proposals: base.proposals,
     modules,

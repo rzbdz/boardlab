@@ -54,13 +54,16 @@ describe('contract versions', () => {
   })
 
   it('describes which methods may change hardware and which need a lease', () => {
+    expect(contractFor('module.state@1').methods.get).toMatchObject({ mutating: false })
+    expect(contractFor('module.state@1').methods.put).toMatchObject({ mutating: false })
+    expect(contractFor('module.state@1').methods.delete).toMatchObject({ mutating: false })
+    expect(contractFor('module.events@1').methods.subscribe).toMatchObject({ mutating: false })
     expect(contractFor('lab.power@1').methods.reset).toMatchObject({ mutating: true })
     expect(contractFor('lab.power@1').methods['enter-download']).toMatchObject({ mutating: true })
     expect(contractFor('lab.download@1').methods.stage).toMatchObject({ mutating: true })
     expect(contractFor('lab.download@1').methods.present).toMatchObject({ mutating: false })
     expect(contractFor('lab.console@1').methods.open).toMatchObject({ mutating: false })
     expect(contractFor('lab.console@1').methods.log).toMatchObject({ mutating: false })
-    expect(contractFor('lab.inventory@1').methods.list).toMatchObject({ mutating: false })
     expect(contractFor('lab.run@1').methods.cancel).toMatchObject({ mutating: false })
     expect(() => contractFor('lab.nope@1')).toThrow(/没有这个契约/)
     for (const [name, spec] of Object.entries(CONTRACTS)) {

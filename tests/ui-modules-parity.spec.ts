@@ -1,72 +1,152 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
+import { cleanup, click, fakeDocument, findAll, h, press, render, stubFetch, textOf, typeInto, type FakeElement } from './helpers/ui-dom.ts'
 import type { MarketModule, ModuleInfo } from '../src/shared/types.ts'
-import { filterInstalledModules, filterMarketModules } from '../src/ui/features/modules/moduleDiscovery.ts'
+import { InstalledGrid } from '../src/ui/features/modules/InstalledGrid.tsx'
+import { MarketList } from '../src/ui/features/modules/MarketList.tsx'
+import { moduleCategoryLabel } from '../src/ui/features/modules/moduleHelpers.tsx'
+import { inShell } from './helpers/ui-shell.ts'
 
-function installed(id: string, name: string, category: string, description: string, capabilities: string[] = []): ModuleInfo {
+afterEach(cleanup)
+
+function installed(id: string, category: string, description: string, extra: { contracts?: string[], capabilities?: string[] } = {}): ModuleInfo {
   return {
-    manifest: {
-      id,
-      name,
-      version: '1.0.0',
-      category,
-      description,
-      entry: 'index.js',
-      contracts: [],
-      capabilities,
-    },
-    dir: `/modules/${id}`,
-    enabled: true,
-    running: true,
-    pid: 1,
-    status: 'active',
+    manifest: { id, name: id, version: '1.0.0', category, description, entry: 'index.js', contracts: extra.contracts ?? [], capabilities: extra.capabilities ?? [] },
+    dir: `/modules/${id}`, enabled: true, running: true, pid: 1, status: 'active',
   }
 }
 
-function market(id: string, name: string, category: string, description: string, author: string, contracts: string[] = []): MarketModule {
-  return {
-    id,
-    name,
-    category,
-    description,
-    author,
-    contracts,
-    latestVersion: '1.0.0',
-    sources: [],
-    installed: null,
-  }
+function market(id: string, category: string, description: string, author: string, contracts: string[] = []): MarketModule {
+  return { id, name: id, category, description, author, contracts, latestVersion: '1.0.0', installed: null,
+    sources: [{ sourceId: 'official', sourceName: '官方', builtin: true, latestVersion: '1.0.0', versions: [] }] }
 }
 
-describe('module discovery parity', () => {
-  it('searches installed modules across name, id, description and capabilities', () => {
-    const modules = [
-      installed('serial-tools', '串口工具', 'tools', '串口诊断', ['console-backend']),
-      installed('power-control', '电源控制', 'power', '控制板卡电源'),
-    ]
+const INSTALLED = [
+  installed('serial-tools', 'tools', '串口诊断', { capabilities: ['console-backend'] }),
+  installed('scan-tools', 'tools', '发现设备'),
+  installed('power-control', 'power', '控制板卡电源', { contracts: ['lab.power@1'] }),
+]
 
-    expect(filterInstalledModules(modules, 'console-backend', 'all').map(item => item.manifest.id)).toEqual(['serial-tools'])
-    expect(filterInstalledModules(modules, 'POWER', 'all').map(item => item.manifest.id)).toEqual(['power-control'])
-    expect(filterInstalledModules(modules, '', 'tools').map(item => item.manifest.id)).toEqual(['serial-tools'])
+const MARKET = [
+  market('ha-power', 'power', '智能插座控制', 'BoardLab', ['lab.power@1']),
+  market('scan-tools', 'tools', '发现设备', 'Lab Team', ['lab.scan@1']),
+  market('log-tools', 'tools', '保存日志', 'Lab Team'),
+]
+
+const shown = (attribute: string) => findAll(fakeDocument.body, element => element.getAttribute(attribute) !== null)
+  .map(element => element.getAttribute(attribute))
+const searchBox = (label: string) => findAll(fakeDocument.body, element => element.nodeName === 'INPUT' && element.getAttribute('aria-label') === label)[0]!
+function categoryTabs(label: string): FakeElement[] {
+  const [list] = findAll(fakeDocument.body, element => element.getAttribute('aria-label') === label)
+  return list ? findAll(list, element => element.getAttribute('role') === 'tab') : []
+}
+const counts = (label: string) => categoryTabs(label).map(tab => [textOf(tab.childNodes[0]!), textOf(tab.childNodes[1]!)])
+const pageText = () => textOf(fakeDocument.body)
+
+async function renderInstalled() {
+  stubFetch(() => ({}))
+  const grid = (modules: ModuleInfo[]) => inShell(h(InstalledGrid, {
+    modules, market: [], updateById: new Map(),
+    onSelect: () => {}, onOpenMarket: () => {}, onOpenLocal: () => {}, onReload: async () => {},
+  }))
+  const { rerender } = await render(grid(INSTALLED))
+  return (modules: ModuleInfo[]) => rerender(grid(modules))
+}
+
+async function renderMarket() {
+  stubFetch(() => ({}))
+  await render(inShell(h(MarketList, { market: MARKET, loading: false, onPickSource: () => {}, onOpenSources: () => {}, onReload: async () => {} })))
+}
+
+const TOOLS = moduleCategoryLabel('tools')
+const POWER = moduleCategoryLabel('power')
+const ALL = moduleCategoryLabel('all')
+
+describe('installed modules list', () => {
+  it('shows the modules matching the search in name, description, contracts and capabilities, with counts', async () => {
+    await renderInstalled()
+    const tabs = '按分类筛选已安装模块'
+    expect(shown('data-module-id')).toEqual(['serial-tools', 'scan-tools', 'power-control'])
+    expect(counts(tabs)).toEqual([[ALL, '3'], [TOOLS, '2'], [POWER, '1']])
+
+    await typeInto(searchBox('搜索已安装模块'), 'console-backend')
+    expect(shown('data-module-id')).toEqual(['serial-tools'])
+    expect(counts(tabs)).toEqual([[ALL, '1'], [TOOLS, '1'], [POWER, '0']])
+
+    await typeInto(searchBox('搜索已安装模块'), 'LAB.POWER')
+    expect(shown('data-module-id')).toEqual(['power-control'])
+
+    await typeInto(searchBox('搜索已安装模块'), '不存在')
+    expect(shown('data-module-id')).toEqual([])
+    expect(pageText()).toContain('没有匹配的已安装模块')
   })
 
-  it('returns no installed modules for a non matching query so the view can show its empty state', () => {
-    const modules = [installed('serial-tools', '串口工具', 'tools', '串口诊断')]
-
-    expect(filterInstalledModules(modules, '不存在', 'all')).toEqual([])
+  it('keeps a selected category with no matches selected, and shows only that category', async () => {
+    await renderInstalled()
+    const tabs = '按分类筛选已安装模块'
+    await click(categoryTabs(tabs)[2]!)
+    expect(shown('data-module-id')).toEqual(['power-control'])
+    await typeInto(searchBox('搜索已安装模块'), '串口')
+    expect(shown('data-module-id')).toEqual([])
+    expect(categoryTabs(tabs)[2]!.getAttribute('aria-selected')).toBe('true')
+    expect(counts(tabs)[2]).toEqual([POWER, '0'])
   })
 
-  it('searches market modules across identity, description, author and contracts', () => {
-    const modules = [
-      market('ha-power', '家庭电源', 'power', '智能插座控制', 'BoardLab', ['power-control']),
-      market('scan-tools', '扫描工具', 'tools', '发现设备', 'Lab Team', ['scan']),
-    ]
+  it('falls back to all modules when the selected category has none left', async () => {
+    const update = await renderInstalled()
+    const tabs = '按分类筛选已安装模块'
+    await click(categoryTabs(tabs)[2]!)
+    expect(shown('data-module-id')).toEqual(['power-control'])
+    await update(INSTALLED.filter(mod => mod.manifest.category !== 'power'))
+    expect(shown('data-module-id')).toEqual(['serial-tools', 'scan-tools'])
+    expect(counts(tabs)).toEqual([[ALL, '2'], [TOOLS, '2']])
+    expect(categoryTabs(tabs)[0]!.getAttribute('aria-selected')).toBe('true')
+  })
+})
 
-    expect(filterMarketModules(modules, 'boardlab', 'all').map(item => item.id)).toEqual(['ha-power'])
-    expect(filterMarketModules(modules, 'scan', 'all').map(item => item.id)).toEqual(['scan-tools'])
-    expect(filterMarketModules(modules, '', 'tools').map(item => item.id)).toEqual(['scan-tools'])
+describe('module market list', () => {
+  it('shows the modules matching the search in identity, author and contracts, with counts', async () => {
+    await renderMarket()
+    const tabs = '按分类筛选模块市场'
+    expect(shown('data-market-id')).toEqual(['ha-power', 'scan-tools', 'log-tools'])
+
+    await typeInto(searchBox('搜索模块市场'), 'lab team')
+    expect(shown('data-market-id')).toEqual(['scan-tools', 'log-tools'])
+    expect(counts(tabs)).toEqual([[ALL, '2'], [POWER, '0'], [TOOLS, '2']])
+
+    await typeInto(searchBox('搜索模块市场'), 'lab.scan@1')
+    expect(shown('data-market-id')).toEqual(['scan-tools'])
+
+    await typeInto(searchBox('搜索模块市场'), '不存在')
+    expect(shown('data-market-id')).toEqual([])
+    expect(pageText()).toContain('没有匹配的模块')
   })
 
-  it('keeps an empty market result empty for a meaningful no results state', () => {
-    expect(filterMarketModules([], '', 'all')).toEqual([])
-    expect(filterMarketModules([market('scan-tools', '扫描工具', 'tools', '发现设备', 'Lab Team')], 'power', 'all')).toEqual([])
+  it('shows only the selected category', async () => {
+    await renderMarket()
+    await click(categoryTabs('按分类筛选模块市场')[1]!)
+    expect(shown('data-market-id')).toEqual(['ha-power'])
+  })
+})
+
+describe('installed module cards', () => {
+  it('open with Enter or Space pressed on the card, and leave the keys on the switch to the switch', async () => {
+    stubFetch(() => ({}))
+    const selected: string[] = []
+    await render(inShell(h(InstalledGrid, {
+      modules: INSTALLED, market: [], updateById: new Map(),
+      onSelect: id => { selected.push(id) }, onOpenMarket: () => {}, onOpenLocal: () => {}, onReload: async () => {},
+    })))
+    const [card] = findAll(fakeDocument.body, element => element.getAttribute('data-module-id') === 'scan-tools')
+    const [toggle] = findAll(card!, element => element.getAttribute('role') === 'switch')
+    for (const key of ['Enter', ' ']) {
+      const event = await press(toggle!, key)
+      expect(event.defaultPrevented).toBe(false)
+    }
+    expect(selected).toEqual([])
+    for (const key of ['Enter', ' ']) {
+      const event = await press(card!, key)
+      expect(event.defaultPrevented).toBe(true)
+    }
+    expect(selected).toEqual(['scan-tools', 'scan-tools'])
   })
 })

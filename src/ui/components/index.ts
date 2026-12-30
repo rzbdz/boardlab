@@ -4,18 +4,21 @@ export { Console, type ConsoleDie } from './Console.tsx'
 export { Dialog } from './Dialog.tsx'
 export { Field, SearchField } from './Field.tsx'
 export {
+  beforeChinese,
+  inChinese,
   displayHolder,
   formatDuration,
   formatFriendlyDateTime,
   formatLocalDateTime,
   formatShortClock,
   formatTime,
-  isAgentHolder,
   shortHolder,
   shortenLinks,
   shortLink,
 } from './format.ts'
+export type { HolderDisplay } from './format.ts'
 export * from './icons.tsx'
+export { isOwnActivationKey } from './keys.ts'
 export { Menu, type MenuItem } from './Menu.tsx'
 export { GroupedList, Panel, Row, type PanelProps, type RowProps } from './Panel.tsx'
 export {

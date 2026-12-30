@@ -1,11 +1,24 @@
 /** Browser access to boardd's loopback API. The page acts as the local user, so it never handles lease tokens. */
-import type { BoardDetail, FastbootStatus, HaDiscovery, HaSettings, HistoryResponse, LabSettings, LocalModulePreview, LockResult, MarketModule, ModuleConfigState, ModuleInfo, ModuleSource, ModuleSyncSettings, ModuleUiFileState, Scan, SendResult, Slot, State, UpdateChannel, UpdatesSummary, UpgradeResult } from '../shared/types.ts'
+import type { BoardDetail, FastbootStatus, HistoryResponse, LocalModulePreview, LockResult, MarketModule, ModuleConfigState, ModuleInfo, ModuleSource, ModuleSyncSettings, ModuleUiFileState, Scan, SendResult, Slot, State, UpdateChannel, UpdatesSummary, UpgradeResult } from '../shared/types.ts'
 
 export class ApiError extends Error { constructor(readonly status: number, message: string) { super(message) } }
 
 export function workbenchRoot(): string {
   if (typeof document === 'undefined') return '/'
-  return new URL('.', document.baseURI).pathname.replace(/\/api\/modules\/[^/]+\/ui\/.*$/, '/')
+  const path = new URL('.', document.baseURI).pathname
+  const marker = '/api/modules/'
+  const index = path.indexOf(marker)
+  if (index >= 0) {
+    const root = path.slice(0, index)
+    return root ? `${root.replace(/\/$/, '')}/` : '/'
+  }
+  return path.endsWith('/') ? path : `${path}/`
+}
+
+export function appPath(path: string): string {
+  if (typeof document === 'undefined') return path
+  const url = new URL(path.replace(/^\/+/, ''), new URL(workbenchRoot(), document.baseURI))
+  return `${url.pathname}${url.search}${url.hash}`
 }
 
 export function selectedFrontend(pathname: string): string {
@@ -18,29 +31,38 @@ export function frontendPath(id: string): string {
 }
 
 const USER_KEY = 'boards.user'
-export function appPath(path: string): string {
-  if (typeof document === 'undefined') return path
-  const url = new URL(path.replace(/^\/+/, ''), new URL(workbenchRoot(), document.baseURI))
-  return `${url.pathname}${url.search}${url.hash}`
-}
 /** Names boardd accepts in X-Boards-User; the same rule the server applies before it builds `user:<name>`. */
 export const NAME_PATTERN = /^[A-Za-z0-9_.@-]{1,40}$/
 
-/** A stored name is sent in an HTTP header, which fetch rejects unless it is ISO-8859-1, and boardd ignores anything outside NAME_PATTERN. */
+/** A stored name is sent in an HTTP header, and boardd ignores anything outside NAME_PATTERN, which is ASCII-only and so always fits a header. */
 export function validIdentity(name: string | null | undefined): string {
-  if (!name || !NAME_PATTERN.test(name)) return ''
-  // The pattern is ASCII-only, so a matching name is always safe to put in a header.
-  for (let i = 0; i < name.length; i++) if (name.charCodeAt(i) > 0xff) return ''
-  return name
+  return name && NAME_PATTERN.test(name) ? name : ''
+}
+
+// Every request reads the name, and localStorage throws where the browser blocks storage. A name the browser
+// refused to store is kept here instead, so it still applies until the page is closed.
+let unstored: string | null = null
+
+function storedName(): string | null {
+  try {
+    return localStorage.getItem(USER_KEY)
+  } catch {
+    return null
+  }
 }
 
 /** The name this browser acts under; empty means boardd's local user. */
 export const identity = {
-  get: () => validIdentity(localStorage.getItem(USER_KEY)),
+  get: () => validIdentity(unstored ?? storedName()),
   set: (name: string) => {
     const clean = validIdentity(name.trim())
-    if (clean) localStorage.setItem(USER_KEY, clean)
-    else localStorage.removeItem(USER_KEY)
+    try {
+      if (clean) localStorage.setItem(USER_KEY, clean)
+      else localStorage.removeItem(USER_KEY)
+      unstored = null
+    } catch {
+      unstored = clean
+    }
   },
 }
 
@@ -115,15 +137,8 @@ export const api = {
   scan: (slots: number[]) => call<Scan>('POST', '/api/scan', { slots, confirmed: true }),
   cancelScan: (id: string) => call('POST', '/api/scan/cancel', { id }),
   proposals: (ids: string[], decision: 'apply' | 'reject', names?: Record<string, string>) => call('POST', '/api/proposals', { ids, decision, names }),
-  saveScriptSlot: (input: { slot: number, label: string, resetScript: string, fastbootScript: string }) => call<Slot>('POST', '/api/slots/script', input),
-  removeScriptSlot: (slot: number) => call('POST', '/api/slots/script/remove', { slot }),
-  configureHa: (url: string, token?: string) => call<HaSettings>('POST', '/api/ha', { url, token: token || undefined }),
-  testHa: () => call<HaSettings>('POST', '/api/ha/test'),
-  // The password goes only when typed; leaving it empty keeps the stored one.
-  configureLab: (input: { id: string, enabled: boolean, url: string, username: string, password?: string, jump: string, devices: string, manual: boolean }) => call<LabSettings>('POST', '/api/labs', { ...input, password: input.password || undefined }),
-  testLab: (id: string) => call<LabSettings>('POST', '/api/labs/test', { id }),
-  addLabBoard: (id: string, board: string) => call<LabSettings>('POST', '/api/labs/boards', { id, board }),
-  removeLabBoard: (id: string, device: string) => call<LabSettings>('POST', '/api/labs/boards/remove', { id, device }),
+  saveSlot: (input: { slot: number, module: string, label?: string | null, config: Record<string, string> }) => call<Slot>('POST', '/api/slots', input),
+  removeSlot: (slot: number) => call('POST', '/api/slots/remove', { slot }),
   moduleSyncSettings: () => call<ModuleSyncSettings>('GET', '/api/settings/module-sync'),
   configureModuleSync: (input: { enabled: boolean, intervalMinutes?: number }) => call<ModuleSyncSettings>('POST', '/api/settings/module-sync', input),
   updates: () => call<UpdatesSummary>('GET', '/api/updates'),

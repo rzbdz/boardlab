@@ -1,7 +1,7 @@
 /** Serial Console component: SSE stream, die switcher, follow-scroll, lock-gated input. */
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { StatusDot } from './Primitives.tsx'
 import { appPath } from '../api.ts'
+import { StatusDot } from './Primitives.tsx'
 
 export interface ConsoleDie {
   die: string
@@ -52,9 +52,9 @@ export function Console({
     }
 
     const query = activeDie
-      ? appPath(`/api/console?board=${encodeURIComponent(boardName)}&die=${encodeURIComponent(activeDie)}`)
-      : appPath(`/api/console?board=${encodeURIComponent(boardName)}`)
-    const source = new EventSource(query)
+      ? `/api/console?board=${encodeURIComponent(boardName)}&die=${encodeURIComponent(activeDie)}`
+      : `/api/console?board=${encodeURIComponent(boardName)}`
+    const source = new EventSource(appPath(query))
 
     source.addEventListener('history', event => {
       const lines = JSON.parse((event as MessageEvent).data) as string[]

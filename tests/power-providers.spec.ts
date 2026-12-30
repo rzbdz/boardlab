@@ -17,7 +17,7 @@ describe('out-of-process power providers', () => {
     mkdirSync(moduleDir, { recursive: true })
     writeFileSync(join(moduleDir, 'index.mjs'), readFileSync(new URL('./fakes/power-provider-module.mjs', import.meta.url)))
     writeFileSync(join(moduleDir, 'manifest.json'), JSON.stringify({
-      id: 'control-home-assistant', name: 'Fake power provider', category: 'control', version: '0.1.0', entry: 'node index.mjs', contracts: ['lab.power@1'],
+      id: 'control-home-assistant', name: 'Fake power provider', category: 'control', version: '0.1.0', entry: `${process.execPath} index.mjs`, contracts: ['lab.power@1'],
     }))
     const db = openDatabase(join(root, 'boards.sqlite'))
     const bench = new Bench([])
@@ -26,8 +26,11 @@ describe('out-of-process power providers', () => {
     options.stateDir = root
     options.socketPath = join(root, 'boardd.sock')
     const service = new BoardService(options)
-    db.prepare("INSERT INTO settings(key, value) VALUES('ha.url', 'http://fake-ha'), ('ha.token', 'fake-token')").run()
-    service.confirmSlots('user:troy', [{ slot: 1, resetEntity: 'switch.fake_reset', fastbootEntity: 'button.fake_fastboot' }])
+    service.saveSlot('user:troy', {
+      slot: 1,
+      module: 'control-home-assistant',
+      config: { resetEntity: 'switch.fake_reset', fastbootEntity: 'button.fake_fastboot' },
+    })
     service.addBoard('user:troy', { name: 'power-board', slot: 1, chips: [{ alias: 'power-board', serialPath: '/dev/fake' }] })
     try {
       const lease = await service.lock('power-board', 'user:troy', 'power provider')

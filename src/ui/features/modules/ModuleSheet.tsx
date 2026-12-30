@@ -7,11 +7,11 @@ import { Button, Disclosure, Field, KvList, Sheet, Switch, type KvItem } from '.
 import { ModuleFilesSection } from './ModuleFilesSection.tsx'
 import {
   formatActionResult,
-  isCustomSlotsModule,
-  isHaModule,
+  isManualPowerModule,
   sourceOriginLabel,
 } from './moduleHelpers.tsx'
-import { ScriptSlotsSection } from './ScriptSlotsSection.tsx'
+import { ManualSlotsSection } from './ManualSlotsSection.tsx'
+import { ModuleRunError } from './ModuleRunError.tsx'
 
 export function ModuleSheet({
   module,
@@ -26,7 +26,7 @@ export function ModuleSheet({
   onClose: () => void
   onReload: () => Promise<void>
 }) {
-  const { state, busy, run, toast, confirm } = useShell()
+  const { busy, run, toast, confirm } = useShell()
   const m = module.manifest
   const fields = useMemo(() => m.ui?.fields ?? [], [m.ui?.fields])
   const fieldsRef = useRef(fields)
@@ -40,13 +40,13 @@ export function ModuleSheet({
   const actions = module.actions ?? m.ui?.actions ?? []
   const files = module.files ?? []
   const editMode = Boolean(m.ui?.editMode && fields.length > 0)
-  const customSlots = isCustomSlotsModule(m.id)
+  const manualSlots = isManualPowerModule(module)
 
   const [config, setConfig] = useState<Record<string, unknown>>({})
   const [savedConfig, setSavedConfig] = useState<Record<string, unknown>>({})
   const [savedPasswords, setSavedPasswords] = useState<Record<string, boolean>>({})
   const [editing, setEditing] = useState(!editMode)
-  const [loading, setLoading] = useState(fields.length > 0 && !customSlots)
+  const [loading, setLoading] = useState(fields.length > 0)
   const [actionResult, setActionResult] = useState<{ label: string, text: string, pre: boolean } | null>(null)
 
   // Reset transient sheet state only when switching to another module or editMode changes.
@@ -69,10 +69,10 @@ export function ModuleSheet({
         if (!mounted) return
         const next: Record<string, unknown> = { ...res.config }
         const pwdFlags: Record<string, boolean> = {}
+        const secrets = new Set(res.secretsSet ?? [])
         for (const f of currentFields) {
           if (f.type === 'password') {
-            const hasVal = Boolean(res.config[f.key]) || (isHaModule(m.id) && f.key === 'token' && state.ha.hasToken)
-            pwdFlags[f.key] = hasVal
+            pwdFlags[f.key] = secrets.has(f.key)
             next[f.key] = ''
           } else if ((next[f.key] === undefined || next[f.key] === null || next[f.key] === '') && f.default !== undefined) {
             next[f.key] = f.default
@@ -89,7 +89,7 @@ export function ModuleSheet({
         if (mounted) setLoading(false)
       })
     return () => { mounted = false }
-  }, [m.id, fieldsKey, state.ha.hasToken, toast])
+  }, [m.id, fieldsKey, toast])
 
   const handleSave = async (event: FormEvent) => {
     event.preventDefault()
@@ -105,10 +105,11 @@ export function ModuleSheet({
     await run('已保存', async () => {
       const res = await api.saveModuleConfig(m.id, patch)
       const next: Record<string, unknown> = { ...res.config }
-      const nextPwdFlags: Record<string, boolean> = { ...savedPasswords }
+      const secrets = new Set(res.secretsSet ?? [])
+      const nextPwdFlags: Record<string, boolean> = {}
       for (const f of fields) {
         if (f.type === 'password') {
-          if (patch[f.key]) nextPwdFlags[f.key] = true
+          nextPwdFlags[f.key] = secrets.has(f.key)
           next[f.key] = ''
         } else if ((next[f.key] === undefined || next[f.key] === null || next[f.key] === '') && f.default !== undefined) {
           next[f.key] = f.default
@@ -159,11 +160,13 @@ export function ModuleSheet({
     <Sheet title={m.name} subtitle={statusText} onClose={onClose}>
       <div className="stack-20">
         {m.description && <p className="field-hint">{m.description}</p>}
-        {module.error && <p className="mod-inline-error">{module.error}</p>}
+        {module.status === 'error' && module.error && <ModuleRunError error={module.error} />}
 
-        {customSlots ? (
-          <ScriptSlotsSection enabled={module.enabled} />
-        ) : (fields.length > 0 || actions.length > 0) ? (
+        {manualSlots && (
+          <ManualSlotsSection moduleId={m.id} enabled={module.enabled} />
+        )}
+
+        {(fields.length > 0 || actions.length > 0) && (
           <div className="mod-sheet-section">
             <div className="mod-sheet-section-head">
               <span className="mod-sheet-section-title">{m.ui?.title || '设置'}</span>
@@ -207,7 +210,7 @@ export function ModuleSheet({
                             autoComplete="off"
                             disabled={disabled}
                             value={String(config[f.key] ?? '')}
-                            placeholder={savedPasswords[f.key] ? '已保存' : (f.placeholder || '')}
+                            placeholder={savedPasswords[f.key] ? '已保存，留空保持不变' : (f.placeholder || '')}
                             onChange={event => setConfig({ ...config, [f.key]: event.target.value })}
                           />
                         </Field>
@@ -293,7 +296,7 @@ export function ModuleSheet({
               </div>
             )}
           </div>
-        ) : null}
+        )}
 
         <ModuleFilesSection moduleId={m.id} files={files} onReload={onReload} />
 

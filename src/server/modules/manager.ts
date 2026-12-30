@@ -10,6 +10,9 @@ import {
 import { basename, dirname, extname, join, resolve } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import type { Registry } from '../../kernel/registry.ts'
+import { contractFor } from '../../contracts/index.ts'
+import { validate } from '../../contracts/schema.ts'
+import { compatible } from '../../contracts/version.ts'
 import type {
   Board,
   BoardEvent,
@@ -18,10 +21,14 @@ import type {
   ModuleSource,
   ModuleUiFileState,
 } from '../../shared/types.ts'
+import type { ConsoleBackend } from '../console.ts'
 import { ConsoleBackendBridge } from './console-bridge.ts'
 import { ExternalBoardBridge } from './external-bridge.ts'
 import { ModuleMarketplace, validateManifest } from './marketplace.ts'
 import { ProcessProvider } from './process-provider.ts'
+import { ModuleStateStore, MODULE_STATE_CONTRACT } from './state-store.ts'
+import { MODULE_EVENTS_CONTRACT, moduleEventEnvelope, parseModuleEventTypes, type ModuleEventType } from './events.ts'
+import { RestartScheduler, type RestartOptions } from './restart.ts'
 import type { ModuleInfo, ModuleManifest, ModuleMcpTool, ModuleUiAction } from './types.ts'
 
 /** Exclusive resource groups a module belongs to. At most one enabled module may hold each group. */
@@ -34,11 +41,6 @@ export function moduleExclusiveGroups(manifest: Pick<ModuleManifest, 'capabiliti
     groups.add(manifest.exclusiveGroup.trim())
   }
   return [...groups]
-}
-
-const LEGACY_MODULE_ID_MAP: Record<string, string> = {
-  'power-home-assistant': 'control-home-assistant',
-  'power-custom-slots': 'control-custom-slots',
 }
 
 interface ManagedModuleRecord {
@@ -74,6 +76,8 @@ export interface ModuleManagerOptions {
   onExternalEvent?: (event: BoardEvent) => void
   /** Callback fired when a console-backend module attaches its IPC bridge (for hot-switch restore). */
   onConsoleBackendReady?: (moduleId: string) => void
+  /** Delays and clock for restarting event subscribers whose process ended. */
+  restart?: RestartOptions
 }
 
 export class ModuleManager {
@@ -82,7 +86,11 @@ export class ModuleManager {
   private readonly consoleBridges = new Map<string, ConsoleBackendBridge>()
   private readonly dynamicActions = new Map<string, ModuleUiAction[]>()
   private readonly dynamicMcpTools = new Map<string, ModuleMcpTool[]>()
+  private readonly eventSubscriptions = new Map<string, Set<ModuleEventType>>()
   private readonly enabledSet = new Set<string>()
+  /** Providers being stopped, so that stopAll() also waits for them. */
+  private readonly retiring = new Set<ProcessProvider>()
+  private readonly restarts: RestartScheduler
   private readonly shaCache = new Map<string, { mtimeMs: number, size: number, sha256: string }>()
   private readonly managedRoot: string | null
   private readonly stateDir: string | null
@@ -91,6 +99,7 @@ export class ModuleManager {
   private readonly onConsoleBackendReady?: (moduleId: string) => void
   private readonly installedDir: string | null
   readonly marketplace: ModuleMarketplace | null
+  readonly state: ModuleStateStore
 
   constructor(
     private readonly modulesRoot: string,
@@ -104,6 +113,8 @@ export class ModuleManager {
     this.onExternalEvent = options.onExternalEvent
     this.onConsoleBackendReady = options.onConsoleBackendReady
     this.installedDir = this.managedRoot ? join(this.managedRoot, 'installed') : null
+    this.state = new ModuleStateStore(db)
+    this.restarts = new RestartScheduler(id => this.restartModule(id), options.restart)
     if (this.managedRoot && this.installedDir) {
       mkdirSync(this.installedDir, { recursive: true })
       this.marketplace = new ModuleMarketplace(db, this.managedRoot, modulesRoot || null)
@@ -111,7 +122,6 @@ export class ModuleManager {
       this.marketplace = null
     }
     this.initDb()
-    this.migrateRenamedModules()
     this.migrateLegacyModules()
     this.scanAndLoad()
   }
@@ -141,14 +151,67 @@ export class ModuleManager {
     const dataDir = this.moduleDataDir(manifest.id)
     if (dataDir) env.BOARDS_MODULE_DATA_DIR = dataDir
     env.BOARDS_MODULE_CONFIG = JSON.stringify(this.getConfig(manifest.id))
-    return new ProcessProvider(manifest, dir, env, {
-      onNotification: (method, params) => this.handleModuleNotification(manifest.id, method, params),
+    const id = manifest.id
+    this.restarts.cancel(id)
+    const provider: ProcessProvider = new ProcessProvider(manifest, dir, env, {
+      onNotification: (method, params) => this.handleModuleNotification(id, method, params),
+      onRequest: (method, params) => this.handleModuleRequest(id, method, params),
+      onStart: () => { if (this.modules.get(id)?.provider === provider) this.restarts.started(id) },
+      onExit: () => {
+        if (this.modules.get(id)?.provider !== provider) return
+        this.eventSubscriptions.delete(id)
+        this.restarts.exited(id)
+        this.onExternalEvent?.({ type: 'changed', board: null })
+      },
+      onRecover: () => { if (this.modules.get(id)?.provider === provider) this.onExternalEvent?.({ type: 'changed', board: null }) },
     })
+    return provider
+  }
+
+  private restartModule(id: string): void {
+    const provider = this.modules.get(id)?.provider
+    if (!provider || !this.enabledSet.has(id) || provider.running) return
+    provider.start()
+  }
+
+  private stopProvider(provider: ProcessProvider): void {
+    this.retiring.add(provider)
+    void provider.stop().then(() => this.retiring.delete(provider))
+  }
+
+  private handleModuleRequest(id: string, method: string, params: Record<string, unknown>): unknown {
+    const rec = this.modules.get(id)
+    if (!rec || !this.enabledSet.has(id) || !rec.manifest.contracts.some(contract => compatible(MODULE_STATE_CONTRACT, contract))) {
+      throw new Error(`模块 ${id} 无权使用 ${MODULE_STATE_CONTRACT}：请确认模块已启用，并在 manifest 的 contracts 中声明 ${MODULE_STATE_CONTRACT}。`)
+    }
+    const [contract, action] = method.split('/')
+    if (contract !== MODULE_STATE_CONTRACT || !['get', 'put', 'delete'].includes(action ?? '')) throw new Error(`boardd 不支持模块请求 ${method}：模块只能请求 ${MODULE_STATE_CONTRACT}/get、put 和 delete。`)
+    const input = params.input && typeof params.input === 'object' ? params.input as Record<string, unknown> : {}
+    const errors = validate(contractFor(MODULE_STATE_CONTRACT).methods[action!]!.input!, input)
+    if (errors.length) throw new Error(errors.map(error => `${error.path} ${error.message}`).join('，'))
+    if (action === 'get') return this.state.get(id, String(input.key))
+    if (action === 'put') {
+      this.state.put(id, String(input.key ?? ''), input.value, input.secret === true)
+      return { ok: true }
+    }
+    return { deleted: this.state.delete(id, String(input.key ?? '')) }
   }
 
   private handleModuleNotification(id: string, method: string, params: Record<string, unknown>): void {
     if (!this.enabledSet.has(id)) return
-    if (method === '$/ipcReady' && typeof params.ipcSocket === 'string' && params.ipcSocket) {
+    if (method === '$/subscribeEvents') {
+      const rec = this.modules.get(id)
+      if (!rec?.manifest.contracts.some(offered => compatible(MODULE_EVENTS_CONTRACT, offered))) return
+      const types: ModuleEventType[] = parseModuleEventTypes(params.types)
+      if (types.length) {
+        this.eventSubscriptions.set(id, new Set(types))
+        this.restarts.watch(id)
+      } else {
+        this.eventSubscriptions.delete(id)
+        this.restarts.unwatch(id)
+      }
+      rec.provider?.notify('$/moduleEventSubscription', { contract: MODULE_EVENTS_CONTRACT, types })
+    } else if (method === '$/ipcReady' && typeof params.ipcSocket === 'string' && params.ipcSocket) {
       this.attachBridge(id, params.ipcSocket)
     } else if (method === '$/uiActions' && Array.isArray(params.actions)) {
       const actions = params.actions
@@ -180,16 +243,24 @@ export class ModuleManager {
     }
   }
 
+  publishEvent(event: BoardEvent): void {
+    const envelope = moduleEventEnvelope(event)
+    for (const [id, types] of this.eventSubscriptions) {
+      if (!this.enabledSet.has(id) || !types.has(event.type)) continue
+      this.modules.get(id)?.provider?.notifyBestEffort('$/moduleEvent', { ...envelope })
+    }
+  }
+
   private attachBridge(id: string, ipcSocket: string): void {
     const rec = this.modules.get(id)
     const caps = rec?.manifest.capabilities ?? []
     if (caps.includes('console-backend')) {
       const existingConsole = this.consoleBridges.get(id)
       if (!existingConsole || existingConsole.socketPath !== ipcSocket) {
-        existingConsole?.stop()
+        existingConsole?.close()
         const bridge = new ConsoleBackendBridge(id, ipcSocket, event => this.onExternalEvent?.(event))
         this.consoleBridges.set(id, bridge)
-        bridge.start()
+        bridge.connect()
         this.onConsoleBackendReady?.(id)
       }
     }
@@ -205,6 +276,7 @@ export class ModuleManager {
   }
 
   private detachBridge(id: string): void {
+    this.eventSubscriptions.delete(id)
     this.dynamicActions.delete(id)
     this.dynamicMcpTools.delete(id)
     const bridge = this.bridges.get(id)
@@ -215,7 +287,7 @@ export class ModuleManager {
     const consoleBridge = this.consoleBridges.get(id)
     if (consoleBridge) {
       this.consoleBridges.delete(id)
-      consoleBridge.stop()
+      consoleBridge.close()
     }
   }
 
@@ -238,7 +310,7 @@ export class ModuleManager {
     return null
   }
 
-  activeConsoleBackend(): ConsoleBackendBridge | null {
+  activeConsoleBackend(): ConsoleBackend | null {
     for (const [id, rec] of this.modules.entries()) {
       if (this.enabledSet.has(id) && rec.manifest.capabilities?.includes('console-backend')) {
         return this.consoleBridges.get(id) ?? null
@@ -262,15 +334,17 @@ export class ModuleManager {
   private stopConsoleBackendAndProvider(id: string, provider: ProcessProvider | null): void {
     const prevConsole = this.consoleBridges.get(id)
     this.detachBridge(id)
+    this.restarts.cancel(id)
     if (prevConsole && provider) {
-      const stopTimer = setTimeout(() => { provider.stop() }, 500)
+      this.retiring.add(provider)
+      const stopTimer = setTimeout(() => { this.stopProvider(provider) }, 500)
       stopTimer.unref()
-      void prevConsole.stopAllAliases().catch(() => {}).finally(() => {
+      void prevConsole.stopAll().catch(() => {}).finally(() => {
         clearTimeout(stopTimer)
-        provider.stop()
+        this.stopProvider(provider)
       })
-    } else {
-      provider?.stop()
+    } else if (provider) {
+      this.stopProvider(provider)
     }
   }
 
@@ -340,64 +414,6 @@ export class ModuleManager {
     const rows = this.db.prepare('SELECT id, enabled FROM modules').all() as Array<{ id: string, enabled: number }>
     for (const r of rows) {
       if (r.enabled === 1) this.enabledSet.add(r.id)
-    }
-  }
-
-  /** Migrate renamed module IDs (power-* -> control-*) in SQLite and installed/ links. */
-  private migrateRenamedModules(): void {
-    const discoveredById = new Map<string, string>()
-    if (this.modulesRoot && existsSync(this.modulesRoot)) {
-      for (const dir of this.discoverDirs(this.modulesRoot)) {
-        try {
-          const m = validateManifest(JSON.parse(readFileSync(join(dir, 'manifest.json'), 'utf8')), dir)
-          discoveredById.set(m.id, resolve(dir))
-        } catch {}
-      }
-    }
-
-    for (const [oldId, newId] of Object.entries(LEGACY_MODULE_ID_MAP)) {
-      const oldRow = this.db.prepare('SELECT * FROM modules WHERE id=?').get(oldId) as DbModuleRow | undefined
-      const newRow = this.db.prepare('SELECT * FROM modules WHERE id=?').get(newId) as DbModuleRow | undefined
-      const newDir = discoveredById.get(newId) ?? null
-      const hasOldOnDisk = this.installedDir ? (() => { try { lstatSync(join(this.installedDir!, oldId)); return true } catch { return false } })() : false
-
-      // Only migrate if the new module exists in modulesRoot or old link is broken / new row already exists.
-      const oldLinkBroken = this.installedDir && hasOldOnDisk && !existsSync(join(this.installedDir, oldId))
-      if (!newDir && !newRow && !oldLinkBroken) continue
-
-      if (oldRow && !newRow) {
-        this.db.prepare(`
-          INSERT INTO modules(id, enabled, config, source_id, install_kind, install_path, installed_version, sha256)
-          VALUES(?, ?, ?, ?, ?, ?, ?, ?)
-        `).run(
-          newId,
-          oldRow.enabled,
-          oldRow.config,
-          oldRow.source_id ?? null,
-          oldRow.install_kind ?? 'local-link',
-          newDir ?? oldRow.install_path ?? null,
-          oldRow.installed_version ?? null,
-          oldRow.sha256 ?? null,
-        )
-        this.db.prepare('DELETE FROM modules WHERE id=?').run(oldId)
-        this.enabledSet.delete(oldId)
-        if (oldRow.enabled === 1) this.enabledSet.add(newId)
-      } else if (oldRow && newRow) {
-        if ((newRow.config === '{}' || !newRow.config) && oldRow.config && oldRow.config !== '{}') {
-          this.db.prepare('UPDATE modules SET config=? WHERE id=?').run(oldRow.config, newId)
-        }
-        this.db.prepare('DELETE FROM modules WHERE id=?').run(oldId)
-        this.enabledSet.delete(oldId)
-      }
-
-      if (this.installedDir && hasOldOnDisk) {
-        const oldDest = join(this.installedDir, oldId)
-        const newDest = join(this.installedDir, newId)
-        rmSync(oldDest, { recursive: true, force: true })
-        if (newDir && !existsSync(newDest)) {
-          try { symlinkSync(newDir, newDest, 'dir') } catch {}
-        }
-      }
     }
   }
 
@@ -509,7 +525,6 @@ export class ModuleManager {
         provider = this.createProvider(manifest, dir)
         this.registry.removeProvider(manifest.id)
         this.registry.addProvider(provider)
-        provider.start()
       }
 
       const rec: ManagedModuleRecord = {
@@ -523,6 +538,7 @@ export class ModuleManager {
         sha256: dbRow?.sha256 ?? null,
       }
       this.modules.set(manifest.id, rec)
+      provider?.start()
       return rec
     } catch (err) {
       console.error(`Failed to load module in ${dir}:`, err)
@@ -658,13 +674,15 @@ export class ModuleManager {
     const running = item.provider?.running ?? false
     const pid = item.provider?.pid ?? null
     const files = this.buildFileStates(id, item)
+    const failure = enabled && !running ? item.provider?.lastFailure ?? null : null
     return {
       manifest: item.manifest,
       dir: item.installPath ?? item.dir,
       enabled,
       running,
       pid,
-      status: !enabled ? 'disabled' : running ? 'active' : 'starting',
+      status: !enabled ? 'disabled' : running ? 'active' : failure ? 'error' : 'starting',
+      ...(failure ? { error: failure } : {}),
       sourceId: item.sourceId,
       sourceName: this.marketplace?.sourceName(item.sourceId) ?? item.sourceId,
       installKind: item.installKind,
@@ -721,7 +739,8 @@ export class ModuleManager {
       this.disableConflictingModules(item.manifest, id)
       this.enabledSet.add(id)
       this.db.prepare('UPDATE modules SET enabled=1 WHERE id=?').run(id)
-      item.provider?.stop()
+      this.eventSubscriptions.delete(id)
+      if (item.provider) this.stopProvider(item.provider)
       item.provider = this.createProvider(item.manifest, item.dir)
       this.registry.removeProvider(id)
       this.registry.addProvider(item.provider)
@@ -729,7 +748,10 @@ export class ModuleManager {
     } else {
       this.enabledSet.delete(id)
       this.db.prepare('UPDATE modules SET enabled=0 WHERE id=?').run(id)
-      this.stopConsoleBackendAndProvider(id, item.provider)
+      const provider = item.provider
+      item.provider = null
+      this.registry.removeProvider(id)
+      this.stopConsoleBackendAndProvider(id, provider)
     }
     return target
   }
@@ -738,8 +760,9 @@ export class ModuleManager {
     const item = this.modules.get(id)
     if (!item) throw new Error(`没有找到模块：${id}`)
     this.detachBridge(id)
+    this.restarts.cancel(id)
     if (item.provider) {
-      item.provider.stop()
+      this.stopProvider(item.provider)
       this.registry.removeProvider(id)
       item.provider = null
     }
@@ -799,9 +822,10 @@ export class ModuleManager {
   private replaceInstalledDir(id: string, prepare: (dest: string) => void): string {
     const dest = join(this.installedDir!, id)
     this.detachBridge(id)
+    this.restarts.cancel(id)
     const existing = this.modules.get(id)
     if (existing?.provider) {
-      existing.provider.stop()
+      this.stopProvider(existing.provider)
       this.registry.removeProvider(id)
       existing.provider = null
     }
@@ -924,13 +948,15 @@ export class ModuleManager {
     const item = this.modules.get(id)
     if (!item) throw new Error(`没有找到模块：${id}`)
     this.detachBridge(id)
+    this.restarts.cancel(id)
     if (item.provider) {
-      item.provider.stop()
+      this.stopProvider(item.provider)
       this.registry.removeProvider(id)
       item.provider = null
     }
     this.modules.delete(id)
     this.enabledSet.delete(id)
+    this.state.deleteModule(id)
     const dest = join(this.installedDir!, id)
     if (existsSync(dest) || (() => { try { lstatSync(dest); return true } catch { return false } })()) {
       // rmSync on a symlink removes only the symlink, preserving the developer's source directory.
@@ -986,9 +1012,18 @@ export class ModuleManager {
     return item.provider.callMcpTool(toolName, params)
   }
 
+  /** Accepts only the actions the module declares in `ui.actions` or published with `$/uiActions`. */
+  assertAction(id: string, action: string): void {
+    const item = this.modules.get(id)
+    if (!item) throw new Error(`没有找到模块：${id}`)
+    const declared = [...(item.manifest.ui?.actions ?? []), ...(this.dynamicActions.get(id) ?? [])]
+    if (!declared.some(entry => entry.id === action)) throw new Error(`模块 ${id} 未声明操作：${action}`)
+  }
+
   async runAction(id: string, action: string, params: Record<string, unknown> = {}): Promise<unknown> {
     const item = this.modules.get(id)
     if (!item) throw new Error(`没有找到模块：${id}`)
+    this.assertAction(id, action)
     if (!this.enabledSet.has(id) || !item.provider) throw new Error(`模块 ${id} 未启用`)
     return item.provider.customAction(action, params)
   }
@@ -997,12 +1032,16 @@ export class ModuleManager {
     return this.modules.get(id)?.provider ?? null
   }
 
-  stopAll(): void {
+  /** Stops every module process at once; the promise resolves when all of them have exited. */
+  stopAll(): Promise<void> {
+    this.restarts.close()
     for (const id of [...new Set([...this.bridges.keys(), ...this.consoleBridges.keys()])]) {
       this.detachBridge(id)
     }
+    const providers = new Set(this.retiring)
     for (const item of this.modules.values()) {
-      item.provider?.stop()
+      if (item.provider) providers.add(item.provider)
     }
+    return Promise.all([...providers].map(provider => provider.stop())).then(() => {})
   }
 }

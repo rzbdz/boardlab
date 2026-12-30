@@ -141,33 +141,35 @@
   flex-wrap: wrap;
 }
 
+/* ---------- Workbench Frontends ---------- */
 
-.settings-frontend-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3); margin: 0; padding: 0; border: 0; }
-.settings-frontend-option { display: flex; align-items: flex-start; gap: var(--space-3); min-height: 78px; padding: var(--space-4); border: 1px solid var(--hairline); border-radius: var(--radius-control); background: var(--surface-subtle); cursor: pointer; transition: border-color .14s ease, background .14s ease, transform .14s ease; }
-.settings-frontend-option:hover { border-color: var(--border-strong); transform: translateY(-1px); }
-.settings-frontend-option:has(input:checked) { border-color: var(--accent); background: var(--accent-soft); box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 18%, transparent); }
-.settings-frontend-option input { margin-top: 3px; accent-color: var(--accent); }
-.settings-frontend-copy { display: grid; gap: 4px; }
-.settings-frontend-copy strong { font-size: var(--text-base); }
-.settings-frontend-copy span { color: var(--fg-3); font-size: var(--text-sm); }
+/* Rows sit straight in the panel, separated by hairlines, with no box of their own. */
+.settings-frontend-row {
+  padding: var(--space-2) 0;
+}
 
-.settings-frontend-option:has(input:checked)::after {
-  content: '当前';
-  margin-left: auto;
-  padding: 2px 8px;
-  border-radius: var(--radius-pill);
-  background: var(--accent);
-  color: var(--accent-fg);
-  font-size: var(--text-xs);
+.settings-frontend-main {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.settings-frontend-name {
+  font-size: var(--text-base);
   font-weight: 600;
+  color: var(--fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.settings-page .kv-list,
-.settings-page .settings-actions {
-  border-radius: var(--radius-control);
+.settings-frontend-sub {
+  font-size: var(--text-sm);
+  color: var(--fg-3);
 }
 
-@media (max-width: 640px) {
-  .settings-frontend-list { grid-template-columns: 1fr; }
+.settings-frontend-link {
+  text-decoration: none;
+  flex: none;
 }

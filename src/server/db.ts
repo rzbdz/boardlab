@@ -1,11 +1,14 @@
-/** boardd's own SQLite database. It is the authority once the hand-written inventory has been imported. */
+/** boardd's SQLite state store for boards, slots, locks, queue, history, modules and settings. */
 import { DatabaseSync } from 'node:sqlite'
 import { chmodSync, mkdirSync } from 'node:fs'
+import { userInfo } from 'node:os'
 import { dirname } from 'node:path'
+import { isLegacyHolder, normalizeHolder } from '../shared/holder.ts'
 
-const SCHEMA_VERSION = 7
+const SCHEMA_VERSION = 9
 
-export function openDatabase(file: string): DatabaseSync {
+/** `owner` is the person that agents stored under an old holder prefix worked for: the user running boardd. */
+export function openDatabase(file: string, options: { owner?: string } = {}): DatabaseSync {
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
   const db = new DatabaseSync(file)
   chmodSync(file, 0o600)
@@ -89,7 +92,7 @@ export function openDatabase(file: string): DatabaseSync {
   addColumn('slots', 'label', 'TEXT')
   addColumn('slots', 'reset_script', 'TEXT')
   addColumn('slots', 'fastboot_script', 'TEXT')
-  // Version 4 adds boards listed from remote labs, with the lab's own name for each.
+  // Version 4 added boards listed from remote labs (`boards.lab` and `boards.lab_device` are now retired).
   addColumn('boards', 'lab', 'TEXT')
   addColumn('boards', 'lab_device', 'TEXT')
   // Version 6 adds module marketplace metadata (sources, install kind/path/version/checksum).
@@ -98,14 +101,142 @@ export function openDatabase(file: string): DatabaseSync {
   addColumn('modules', 'install_path', 'TEXT')
   addColumn('modules', 'installed_version', 'TEXT')
   addColumn('modules', 'sha256', 'TEXT')
-  // Version 7 adds per-source TLS certificate verification toggle (enabled for internal official GitLab hub).
+  // Version 7 adds a per-source toggle to skip TLS certificate verification, turned on for the official
+  // source while it lived on an internal GitLab; the marketplace turns it off when it moves that source.
   const sourceCols = db.prepare('PRAGMA table_info(module_sources)').all().map(row => String(row.name))
   if (!sourceCols.includes('insecure_tls')) {
     db.exec('ALTER TABLE module_sources ADD COLUMN insecure_tls INTEGER NOT NULL DEFAULT 0')
     db.exec("UPDATE module_sources SET insecure_tls=1 WHERE id='official'")
   }
+  // Version 8 retires the remote lab subsystem: remove leftover lab boards, their chips/leases/waiters, and lab.* settings.
+  db.exec(`
+    DELETE FROM leases WHERE board IN (SELECT name FROM boards WHERE lab IS NOT NULL);
+    DELETE FROM lease_waiters WHERE board IN (SELECT name FROM boards WHERE lab IS NOT NULL);
+    DELETE FROM chips WHERE board IN (SELECT name FROM boards WHERE lab IS NOT NULL);
+    DELETE FROM boards WHERE lab IS NOT NULL;
+    DELETE FROM settings WHERE key LIKE 'lab.%';
+  `)
+  // Version 9 moves slots to a generic module-owned model (`slots.module`, `slots.config`) and retires
+  // `slots.reset_entity`, `slots.fastboot_entity`, `slots.kind`, `slots.reset_script`, `slots.fastboot_script`
+  // as well as built-in `ha.*` settings and legacy `power-*` module IDs.
+  addColumn('slots', 'module', 'TEXT')
+  addColumn('slots', 'config', "TEXT NOT NULL DEFAULT '{}'")
+  if (version < 9) {
+    const parseJsonObj = (raw: unknown): Record<string, unknown> => {
+      if (typeof raw !== 'string' || !raw.trim()) return {}
+      try {
+        const parsed = JSON.parse(raw) as unknown
+        return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, unknown> : {}
+      } catch {
+        return {}
+      }
+    }
+    const nonEmptyStr = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v : null)
+
+    // 1. Migrate legacy `power-*` module IDs to `control-*`.
+    const renamedModules: Array<[string, string]> = [
+      ['power-home-assistant', 'control-home-assistant'],
+      ['power-custom-slots', 'control-custom-slots'],
+    ]
+    for (const [oldId, newId] of renamedModules) {
+      const oldRow = db.prepare('SELECT * FROM modules WHERE id=?').get(oldId) as Record<string, unknown> | undefined
+      if (!oldRow) continue
+      const newRow = db.prepare('SELECT * FROM modules WHERE id=?').get(newId) as Record<string, unknown> | undefined
+      if (!newRow) {
+        db.prepare(`
+          INSERT INTO modules(id, enabled, config, source_id, install_kind, install_path, installed_version, sha256)
+          VALUES(?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(
+          newId,
+          Number(oldRow.enabled ?? 1),
+          String(oldRow.config ?? '{}'),
+          (oldRow.source_id as string | null) ?? null,
+          String(oldRow.install_kind ?? 'legacy'),
+          (oldRow.install_path as string | null) ?? null,
+          (oldRow.installed_version as string | null) ?? null,
+          (oldRow.sha256 as string | null) ?? null,
+        )
+      } else {
+        const oldConf = parseJsonObj(oldRow.config)
+        const newConf = parseJsonObj(newRow.config)
+        const merged: Record<string, unknown> = { ...oldConf }
+        for (const [k, v] of Object.entries(newConf)) {
+          if (v !== undefined && v !== null && v !== '') merged[k] = v
+        }
+        db.prepare('UPDATE modules SET config=? WHERE id=?').run(JSON.stringify(merged), newId)
+      }
+      db.prepare('DELETE FROM modules WHERE id=?').run(oldId)
+    }
+
+    // 2. Backfill `slots.module` and `slots.config` from retired per-kind columns.
+    const slotRows = db.prepare(
+      'SELECT slot, kind, reset_entity, fastboot_entity, reset_script, fastboot_script FROM slots WHERE module IS NULL',
+    ).all() as Array<Record<string, unknown>>
+    for (const row of slotRows) {
+      const isScript = row.kind === 'script'
+      const moduleId = isScript ? 'control-custom-slots' : 'control-home-assistant'
+      const config: Record<string, string> = {}
+      if (isScript) {
+        const resetScript = nonEmptyStr(row.reset_script)
+        const fastbootScript = nonEmptyStr(row.fastboot_script)
+        if (resetScript) config.resetScript = resetScript
+        if (fastbootScript) config.fastbootScript = fastbootScript
+      } else {
+        const resetEntity = nonEmptyStr(row.reset_entity)
+        const fastbootEntity = nonEmptyStr(row.fastboot_entity)
+        if (resetEntity) config.resetEntity = resetEntity
+        if (fastbootEntity) config.fastbootEntity = fastbootEntity
+      }
+      db.prepare('UPDATE slots SET module=?, config=? WHERE slot=?').run(moduleId, JSON.stringify(config), Number(row.slot))
+    }
+
+    // 3. Migrate `ha.url` and `ha.token` from `settings` into `control-home-assistant` module config, then drop `ha.*`.
+    const haUrlRow = db.prepare(`SELECT value FROM settings WHERE key='ha.url'`).get() as { value?: unknown } | undefined
+    const haTokenRow = db.prepare(`SELECT value FROM settings WHERE key='ha.token'`).get() as { value?: unknown } | undefined
+    const haUrl = nonEmptyStr(haUrlRow?.value)
+    const haToken = nonEmptyStr(haTokenRow?.value)
+    if (haUrl || haToken) {
+      const haMod = db.prepare(`SELECT config FROM modules WHERE id='control-home-assistant'`).get() as { config?: unknown } | undefined
+      const conf = parseJsonObj(haMod?.config)
+      if (haUrl && !nonEmptyStr(conf.url)) conf.url = haUrl
+      if (haToken && !nonEmptyStr(conf.token)) conf.token = haToken
+      if (haMod) {
+        db.prepare(`UPDATE modules SET config=? WHERE id='control-home-assistant'`).run(JSON.stringify(conf))
+      } else {
+        // Keep the user's HA configuration even when the old database had no
+        // module row. The module can consume it when installed later.
+        db.prepare(`INSERT INTO modules(id, enabled, config, install_kind) VALUES('control-home-assistant', 1, ?, 'legacy')`)
+          .run(JSON.stringify(conf))
+      }
+    }
+    db.exec(`DELETE FROM settings WHERE key LIKE 'ha.%';`)
+  }
+  // Holders have two kinds (docs/identity.md). Held leases and queue entries stored under an old prefix take the
+  // full form, so a client that comes back under its old name, or with its old token, still finds them. Finished
+  // leases, history, scans and runs keep what they recorded.
+  transaction(db, () => renameLegacyHolders(db, options.owner ?? userInfo().username))
   db.exec(`PRAGMA user_version=${SCHEMA_VERSION}`)
   return db
+}
+
+function renameLegacyHolders(db: DatabaseSync, owner: string) {
+  const rename = (holder: string) => {
+    if (!isLegacyHolder(holder)) return holder
+    try { return normalizeHolder(holder, owner) } catch { return holder }
+  }
+  for (const row of db.prepare("SELECT id, holder FROM leases WHERE status='held'").all()) {
+    const holder = rename(String(row.holder))
+    if (holder !== row.holder) db.prepare('UPDATE leases SET holder=? WHERE id=?').run(holder, String(row.id))
+  }
+  // Two spellings of one holder in one queue become one entry, at the earlier place.
+  const queued = new Set<string>()
+  for (const row of db.prepare('SELECT id, board, holder FROM lease_waiters ORDER BY board, queued_at, rowid').all()) {
+    const holder = rename(String(row.holder))
+    const key = `${String(row.board)}\n${holder}`
+    if (queued.has(key)) db.prepare('DELETE FROM lease_waiters WHERE id=?').run(String(row.id))
+    else if (holder !== row.holder) db.prepare('UPDATE lease_waiters SET holder=? WHERE id=?').run(holder, String(row.id))
+    queued.add(key)
+  }
 }
 
 export function transaction<T>(db: DatabaseSync, fn: () => T): T {

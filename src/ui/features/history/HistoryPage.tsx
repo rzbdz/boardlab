@@ -1,33 +1,56 @@
-import { useEffect, useMemo, useState } from 'react'
+/** History page: day-grouped usage timeline, search, filter menu, expandable steps and load more. */
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { api } from '../../api.ts'
 import { useShell } from '../../app/context.ts'
-import { Button, EmptyState, IconChevronDown, Menu, Panel, SearchField, type MenuItem } from '../../components/index.ts'
+import {
+  Button,
+  EmptyState,
+  IconChevronDown,
+  Menu,
+  Panel,
+  SearchField,
+  type MenuItem,
+} from '../../components/index.ts'
 import { HistoryEntryRow } from './HistoryEntryRow.tsx'
 import { emptyHistoryFilters, filterHistory, historyBoards, type HistoryFilters } from './historyFilters.ts'
 import { buildHistoryEntries, groupHistoryByDay, type HistoryEntry } from './historyModel.ts'
-import { HISTORY_PAGE_STEP, nextHistoryLimit, requestHistory, type HistorySnapshot } from './historyRequest.ts'
+import { HistoryLoader, initialHistoryLoadState } from './historyRecovery.ts'
 
+const PAGE_STEP = 50
 const kindLabels: Record<HistoryEntry['kind'], string> = { lease: '用板记录', action: '独立操作', scan: '扫描记录' }
 const kinds = Object.keys(kindLabels) as HistoryEntry['kind'][]
 
 export function HistoryPage() {
   const { you, refreshKey, navigate } = useShell()
-  const [limit, setLimit] = useState(HISTORY_PAGE_STEP)
-  const [retry, setRetry] = useState(0)
-  const [snapshot, setSnapshot] = useState<HistorySnapshot>({ data: null, loadedLimit: 0, status: 'loading' })
-  const [filters, setFilters] = useState(emptyHistoryFilters)
+  const [{ data, error: loadError, loadingMore, retrying }, setLoadState] = useState(() => initialHistoryLoadState(PAGE_STEP))
+  const [filters, setFilters] = useState<HistoryFilters>(emptyHistoryFilters)
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set())
+  const loaderRef = useRef<HistoryLoader | null>(null)
 
   useEffect(() => {
-    const controller = new AbortController()
-    void requestHistory(limit, controller.signal, setSnapshot)
-    return () => controller.abort()
-  }, [limit, refreshKey, retry])
+    const loader = new HistoryLoader(limit => api.history(limit), setLoadState, PAGE_STEP)
+    loaderRef.current = loader
+    return () => {
+      loader.dispose()
+      loaderRef.current = null
+    }
+  }, [])
 
-  const { data, status, loadedLimit } = snapshot
-  const nextLimit = nextHistoryLimit(snapshot)
-  const retryHistory = () => setRetry(previous => previous + 1)
+  useEffect(() => {
+    loaderRef.current?.reload()
+  }, [refreshKey])
+
+  const retryButton = (
+    <Button disabled={retrying} onClick={() => loaderRef.current?.retry()}>
+      {retrying ? '加载中…' : '重试'}
+    </Button>
+  )
+
   const entries = useMemo(() => (data ? buildHistoryEntries(data, you) : []), [data, you])
-  const dayGroups = useMemo(() => groupHistoryByDay(filterHistory(entries, filters)), [entries, filters])
+
+  const setFilter = <Key extends keyof HistoryFilters>(key: Key, value: HistoryFilters[Key]) => {
+    setFilters(previous => ({ ...previous, [key]: value }))
+  }
 
   const boardOptions = useMemo(() => [...new Set(entries.flatMap(historyBoards))].sort(), [entries])
   const actorOptions = useMemo(() => {
@@ -36,17 +59,14 @@ export function HistoryPage() {
     return [...labels.entries()].sort((left, right) => left[1].localeCompare(right[1], 'zh-CN'))
   }, [entries, you])
 
+  const dayGroups = useMemo(() => groupHistoryByDay(filterHistory(entries, filters)), [entries, filters])
+
   const activeFilters = [
     filters.kind && kindLabels[filters.kind],
     filters.failed && '只看失败',
     filters.board,
     filters.actor && (actorOptions.find(([key]) => key === filters.actor)?.[1] ?? filters.actor),
   ].filter(Boolean)
-  const hasAnyFilter = Boolean(filters.query.trim() || activeFilters.length)
-  const resetAll = () => setFilters(emptyHistoryFilters)
-  const setFilter = <Key extends keyof HistoryFilters>(key: Key, value: HistoryFilters[Key]) => {
-    setFilters(previous => ({ ...previous, [key]: value }))
-  }
 
   const filterItems: MenuItem[] = [
     { kind: 'section', label: '记录类型' },
@@ -58,25 +78,36 @@ export function HistoryPage() {
     { kind: 'separator' },
     { kind: 'section', label: '按板子' },
     { label: '全部板子', checked: !filters.board, onSelect: () => setFilter('board', '') },
-    ...boardOptions.map(board => ({ label: board, checked: filters.board === board, onSelect: () => setFilter('board', board) })),
+    ...boardOptions.map(name => ({
+      label: name,
+      checked: filters.board === name,
+      onSelect: () => setFilter('board', filters.board === name ? '' : name),
+    })),
     { kind: 'separator' },
-    { kind: 'section', label: '按操作者' },
-    { label: '全部操作者', checked: !filters.actor, onSelect: () => setFilter('actor', '') },
-    ...actorOptions.map(([actor, label]) => ({ label, checked: filters.actor === actor, onSelect: () => setFilter('actor', actor) })),
-    ...(activeFilters.length ? [
+    { kind: 'section', label: '按人' },
+    { label: '全部', checked: !filters.actor, onSelect: () => setFilter('actor', '') },
+    ...actorOptions.map(([key, label]) => ({
+      label,
+      checked: filters.actor === key,
+      onSelect: () => setFilter('actor', filters.actor === key ? '' : key),
+    })),
+    ...(activeFilters.length > 0 ? [
       { kind: 'separator' as const },
       { label: '清除筛选', onSelect: () => setFilters(previous => ({ ...emptyHistoryFilters, query: previous.query })) },
     ] : []),
   ]
 
   const toggleExpand = (id: string) => {
-    setExpanded(previous => {
-      const next = new Set(previous)
+    setExpanded(prev => {
+      const next = new Set(prev)
       if (next.has(id)) next.delete(id)
       else next.add(id)
       return next
     })
   }
+
+  const hasAnyFilter = Boolean(filters.query.trim() || activeFilters.length)
+  const resetAll = () => setFilters(emptyHistoryFilters)
 
   return (
     <div className="history-page" data-modern-region="history">
@@ -96,8 +127,13 @@ export function HistoryPage() {
         />
         <Menu
           items={filterItems}
-          trigger={({ open, toggle, ref }) => (
-            <Button ref={ref} variant={activeFilters.length ? 'primary' : 'secondary'} className="hist-filter-btn" aria-haspopup="menu" aria-expanded={open} onClick={toggle}>
+          trigger={({ toggle, ref }) => (
+            <Button
+              ref={ref}
+              variant={activeFilters.length > 0 ? 'primary' : 'secondary'}
+              className="hist-filter-btn"
+              onClick={toggle}
+            >
               <span>{activeFilters.length ? `筛选（${activeFilters.length}）` : '筛选'}</span>
               <IconChevronDown size={14} />
             </Button>
@@ -113,56 +149,55 @@ export function HistoryPage() {
 
       {!data ? (
         <Panel>
-          {status === 'error' ? (
+          {loadError ? (
             <div role="alert">
-              <EmptyState title="无法加载历史记录" description="请检查工作台连接，然后重试。" action={<Button onClick={retryHistory}>重试</Button>} />
+              <EmptyState title="无法加载历史记录" description={loadError} action={retryButton} />
             </div>
           ) : <div role="status"><EmptyState description="正在加载历史记录…" /></div>}
         </Panel>
+      ) : dayGroups.length === 0 ? (
+        <Panel>
+          <EmptyState
+            description={hasAnyFilter ? '没有匹配的历史记录。' : '还没有历史记录。'}
+            action={hasAnyFilter
+              ? <Button onClick={resetAll}>清除筛选</Button>
+              : <Button onClick={() => navigate('boards')}>查看板子</Button>}
+          />
+        </Panel>
       ) : (
         <div className="stack-20">
-          {status === 'error' && (
+          {loadError && (
             <div className="hist-recovery">
-              <span role="alert">{limit > loadedLimit ? '无法加载较早的记录。' : '无法刷新历史记录。'}当前仍显示上次加载的记录。</span>
-              <Button onClick={retryHistory}>重试</Button>
+              <span role="alert">无法刷新历史记录，当前仍显示上次加载的记录。</span>
+              {retryButton}
             </div>
-          )}
-          {dayGroups.length === 0 && (
-            <Panel>
-              {hasAnyFilter ? (
-                <EmptyState
-                  title="没有匹配的历史记录"
-                  description={nextLimit === null ? '请尝试修改搜索或清除筛选。' : '已加载的记录中没有匹配项。可以清除筛选，也可以继续查找较早的记录。'}
-                  action={<Button onClick={resetAll}>清除搜索和筛选</Button>}
-                />
-              ) : (
-                <EmptyState
-                  title="还没有历史记录"
-                  description="用板和操作完成后，可以在这里回顾记录。"
-                  action={<Button onClick={() => navigate('boards')}>查看板子</Button>}
-                />
-              )}
-            </Panel>
           )}
           {dayGroups.map(group => (
             <section key={group.key} className="history-day-group" data-history-day={group.key}>
               <div className="section-label">{group.label}</div>
               <Panel>
                 {group.entries.map(entry => (
-                  <HistoryEntryRow key={entry.id} entry={entry} expanded={expanded.has(entry.id)} onToggle={() => toggleExpand(entry.id)} />
+                  <HistoryEntryRow
+                    key={entry.id}
+                    entry={entry}
+                    expanded={expanded.has(entry.id)}
+                    onToggle={() => toggleExpand(entry.id)}
+                  />
                 ))}
               </Panel>
             </section>
           ))}
 
-          {nextLimit !== null && status !== 'error' && (
+          {data.hasMore && (
             <div className="hist-more">
-              <Button disabled={status === 'loading' || limit > loadedLimit} onClick={() => setLimit(nextLimit)}>
-                {limit > loadedLimit ? '正在加载较早的记录…' : '加载较早的记录'}
+              <Button
+                disabled={loadingMore}
+                onClick={() => loaderRef.current?.loadMore()}
+              >
+                {loadingMore ? '加载中…' : '加载更多'}
               </Button>
             </div>
           )}
-          {data.hasMore && nextLimit === null && <p className="hist-limit">已达到历史记录的加载上限。</p>}
         </div>
       )}
     </div>

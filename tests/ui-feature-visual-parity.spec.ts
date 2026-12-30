@@ -20,6 +20,6 @@ describe('Modern feature visual parity contract', () => {
     expect(history).toMatch(/hist-row::before[\s\S]*history-line/)
     expect(modules).toMatch(/module-grid[\s\S]*repeat\(auto-fill/)
     expect(scan).toMatch(/scan-slot-row\[aria-checked="true"\]/)
-    expect(settings).toMatch(/settings-frontend-option:has\(input:checked\)::after/)
+    expect(settings).toMatch(/settings-frontend-row/)
   })
 })

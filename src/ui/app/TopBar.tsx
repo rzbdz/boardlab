@@ -14,6 +14,7 @@ export function TopBar({
   onOpenIdentity,
   items,
   activeId,
+  onNavigate,
 }: {
   connected: boolean
   you: string
@@ -23,6 +24,7 @@ export function TopBar({
   onOpenIdentity: () => void
   items: NavItem[]
   activeId: SectionId
+  onNavigate: (id: SectionId) => void
 }) {
   const displayName = you ? shortHolder(you) : '…'
 
@@ -33,7 +35,7 @@ export function TopBar({
         <span>BOARD LAB</span>
       </a>
 
-      <SectionNav items={items} activeId={activeId} />
+      <SectionNav items={items} activeId={activeId} onNavigate={onNavigate} />
 
       <div className="topbar-utils">
         <div

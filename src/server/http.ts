@@ -4,6 +4,7 @@ import { chmodSync, createWriteStream, existsSync, mkdtempSync, readFileSync, re
 import { tmpdir, userInfo } from 'node:os'
 import { basename, extname, join, resolve, sep } from 'node:path'
 import { pipeline } from 'node:stream/promises'
+import { HolderError, isHolder, normalizeHolder } from '../shared/holder.ts'
 import type { BoardEvent } from '../shared/types.ts'
 import { BoardMcpServer } from './mcp/http-transport.ts'
 import type { BoardMcpServerOptions } from './mcp/types.ts'
@@ -44,12 +45,16 @@ export interface ServeOptions {
 type Caller = { holder: string, local: boolean }
 type Handler = (input: { body: any, query: URLSearchParams, caller: Caller, request: IncomingMessage, response: ServerResponse }) => unknown
 
+/**
+ * The base path in the percent-encoded form request paths arrive in, without a trailing slash; `''` and `/` mean none.
+ * Dot segments are refused before parsing because the URL parser would resolve them, `%2e` included.
+ */
 export function normalizeBasePath(value = ''): string {
-  if (!value) return ''
-  if (!value.startsWith('/') || value.includes('?') || value.includes('#') || value.includes('//')) throw new Error('base path 必须是以 / 开头的 URL 路径')
-  const normalized = value.replace(/\/+$/, '')
-  if (!normalized || normalized.split('/').some(part => part === '.' || part === '..')) throw new Error('base path 不是合法的 URL 路径')
-  return normalized
+  if (!value || value === '/') return ''
+  if (!value.startsWith('/') || /[?#\\\s]/.test(value) || value.includes('//')) throw new Error('base path 必须是以 / 开头的 URL 路径，不能含有 ?、#、\\、空白或 //')
+  const trimmed = value.replace(/\/$/, '')
+  if (trimmed.split('/').slice(1).some(part => /^(?:\.|%2e){1,2}$/i.test(part))) throw new Error('base path 不能含有 . 或 .. 路径段')
+  return new URL(trimmed, 'http://boardd').pathname
 }
 
 function originHosts(origin: string | undefined, port: number): string[] {
@@ -59,7 +64,7 @@ function originHosts(origin: string | undefined, port: number): string[] {
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.pathname !== '/' || parsed.search || parsed.hash) {
     throw new Error('--origin 只能包含协议、主机和可选端口')
   }
-  return [...new Set([parsed.hostname, parsed.host, `${parsed.hostname}:${port}`])]
+  return [...new Set([parsed.host, `${parsed.hostname}:${port}`])]
 }
 
 export function createApi(service: BoardService, basePath = '', compat: { modern?: boolean } = {}): (request: IncomingMessage, response: ServerResponse, caller: Caller) => Promise<void> {
@@ -124,16 +129,13 @@ export function createApi(service: BoardService, basePath = '', compat: { modern
     'POST /api/scan': ({ body, caller }) => service.startScan(caller.holder, { slots: body.slots, boards: body.boards, confirmed: body.confirmed === true }),
     'POST /api/scan/cancel': ({ body, caller }) => { service.cancelScan(caller.holder, required(body.id, 'id')); return { ok: true } },
     'POST /api/proposals': async ({ body, caller }) => { await service.resolveProposals(caller.holder, body.ids ?? [], body.decision === 'apply' ? 'apply' : 'reject', body.names && typeof body.names === 'object' ? body.names : {}); return { ok: true } },
-    'POST /api/slots/script': ({ body, caller }) => service.saveScriptSlot(caller.holder, { slot: Number(body.slot), label: typeof body.label === 'string' ? body.label : null, resetScript: String(body.resetScript ?? ''), fastbootScript: typeof body.fastbootScript === 'string' ? body.fastbootScript : null }),
-    'POST /api/slots/script/remove': ({ body, caller }) => { service.removeScriptSlot(caller.holder, Number(body.slot)); return { ok: true } },
-    'POST /api/ha': ({ body, caller }) => service.configureHa(caller.holder, { url: required(body.url, 'url'), token: body.token }),
-    'POST /api/ha/test': ({ caller }) => service.testHa(caller.holder),
-    'POST /api/labs': ({ body, caller }) => service.configureLab(caller.holder, required(body.id, 'id'), {
-      enabled: body.enabled === true, url: optional(body.url), username: optional(body.username), password: optional(body.password), jump: optional(body.jump), devices: optional(body.devices), manual: body.manual === true,
+    'POST /api/slots': ({ body, caller }) => service.saveSlot(caller.holder, {
+      slot: Number(body.slot),
+      module: required(body.module, 'module'),
+      label: typeof body.label === 'string' ? body.label : null,
+      config: body.config && typeof body.config === 'object' ? body.config : {},
     }),
-    'POST /api/labs/test': ({ body, caller }) => service.testLab(caller.holder, required(body.id, 'id')),
-    'POST /api/labs/boards': ({ body, caller }) => service.addLabBoard(caller.holder, required(body.id, 'id'), required(body.board, 'board')),
-    'POST /api/labs/boards/remove': ({ body, caller }) => service.removeLabBoard(caller.holder, required(body.id, 'id'), required(body.device, 'device')),
+    'POST /api/slots/remove': ({ body, caller }) => { service.removeSlot(caller.holder, Number(body.slot)); return { ok: true } },
     'POST /api/boards/add': ({ body, caller }) => { service.addBoard(caller.holder, body); return { ok: true } },
     'POST /api/boards/remove': async ({ body, caller }) => { await service.removeBoard(caller.holder, required(body.name, 'name')); return { ok: true } },
     'POST /api/board': ({ body, caller }) => { service.updateBoard(caller.holder, required(body.name, 'name'), { notes: body.notes, slot: body.slot }); return { ok: true } },
@@ -273,10 +275,6 @@ export function createApi(service: BoardService, basePath = '', compat: { modern
 function required(value: unknown, name: string): string {
   if (typeof value !== 'string' || !value) throw new BoardError('invalid', `缺少参数 ${name}`)
   return value
-}
-
-function optional(value: unknown): string | null {
-  return typeof value === 'string' ? value : null
 }
 
 function send(response: ServerResponse, status: number, body: unknown): void {
@@ -444,6 +442,34 @@ async function handleBinaryUpload(
 /** The page always listens on loopback; extra hosts (such as a Tailscale address) are opt-in. */
 export async function serve(service: BoardService, options: ServeOptions): Promise<{ http: Server[], unix: Server, mcp: BoardMcpServer, close(): Promise<void> }> {
   const basePath = normalizeBasePath(options.basePath)
+  // The Modern build speaks better-boardlab's wire shapes: the HTTP API reshapes mainline's answers for it. The CLI's
+  // Unix socket keeps mainline's own shapes.
+  const modern = options.frontend === 'modern' || (() => {
+    if (!options.uiDir) return false
+    try {
+      const descriptor = JSON.parse(readFileSync(join(options.uiDir, '..', 'manifest.json'), 'utf8'))
+      return descriptor?.id === 'modern'
+    } catch {
+      return false
+    }
+  })()
+  const api = createApi(service, basePath, { modern })
+  const unixApi = createApi(service, '', { modern: false })
+  const mcp = new BoardMcpServer(service, service.mcpToolAdapter(), {
+    ...options.mcpOptions,
+    mcpToken: options.mcpToken ?? options.mcpOptions?.mcpToken,
+  })
+  const osUser = userInfo().username
+  const human = `user:${osUser}`
+  const hosts = [...new Set(['127.0.0.1', ...(options.hosts ?? [])])]
+  const allowed = new Set([...[...hosts, 'localhost'].map(host => `${host}:${options.port}`), ...originHosts(options.origin, options.port)])
+  const isLoopbackHost = (host: string) => host === '127.0.0.1' || host === '::1' || host === 'localhost'
+  // --origin and --base-path mean a reverse proxy on this machine forwards outside requests to a TCP listener, often
+  // with Host rewritten, so boardd cannot tell them from local ones: every TCP listener then counts as a network one
+  // (/mcp needs the token, no assumed owner). Local agents keep the Unix socket and `boards mcp`.
+  const behindProxy = Boolean(options.origin || basePath)
+  const listenerKind = (host: string): 'loopback' | 'network' => !behindProxy && isLoopbackHost(host) ? 'loopback' : 'network'
+
   const bundled = (() => {
     if (!options.uiDir) return null
     try {
@@ -456,20 +482,6 @@ export async function serve(service: BoardService, options: ServeOptions): Promi
     }
     return null
   })()
-
-  // The Modern build speaks better-boardlab's wire shapes: the HTTP API reshapes mainline's answers for it. The CLI's
-  // Unix socket keeps mainline's own shapes.
-  const modern = bundled?.id === 'modern' || options.frontend === 'modern'
-  const api = createApi(service, basePath, { modern })
-  const unixApi = createApi(service, '', { modern: false })
-  const mcp = new BoardMcpServer(service, service.mcpToolAdapter(), {
-    ...options.mcpOptions,
-    mcpToken: options.mcpToken ?? options.mcpOptions?.mcpToken,
-  })
-  const human = `user:${userInfo().username}`
-  const hosts = [...new Set(['127.0.0.1', ...(options.hosts ?? [])])]
-  const allowed = new Set([...hosts, 'localhost', ...originHosts(options.origin, options.port)].flatMap(host => [host, `${host}:${options.port}`]))
-  const isLoopbackHost = (host: string) => host === '127.0.0.1' || host === '::1' || host === 'localhost'
 
   const workbench = (id: string): string | null => {
     if (id === bundled?.id) return null
@@ -505,10 +517,13 @@ export async function serve(service: BoardService, options: ServeOptions): Promi
       : rawPathname
     if (!pathname) return send(response, 404, { error: '没有这个地址' })
     // People on the page name themselves so several of them can queue for one board; the default is the local user.
-    const name = String(request.headers[USER_HEADER] ?? '')
-    const holder = /^[A-Za-z0-9_.@-]{1,40}$/.test(name) ? `user:${name}` : human
+    const given = String(request.headers[USER_HEADER] ?? '')
+    const name = /^[A-Za-z0-9_.@-]{1,40}$/.test(given) && isHolder(`user:${given}`) ? given : null
+    const holder = name ? `user:${name}` : human
     if (pathname === '/mcp') {
-      return void mcp.handleHttp(request, response, { holder, local: false, listener }).catch(err => send(response, 500, { error: (err as Error).message }))
+      // An agent's owner is the person it names; only loopback may assume the user running boardd.
+      const owner = name ?? (listener === 'loopback' ? osUser : undefined)
+      return void mcp.handleHttp(request, response, { holder, owner, local: false, listener }).catch(err => send(response, 500, { error: (err as Error).message }))
     }
     if (request.method === 'GET' && pathname === '/api/frontends') {
       response.setHeader('Cache-Control', 'no-store')
@@ -542,17 +557,24 @@ export async function serve(service: BoardService, options: ServeOptions): Promi
     serveStatic(options.uiDir, pathname, response)
   }
   const unix = createServer((request, response) => {
-    const holder = String(request.headers[HOLDER_HEADER] ?? human)
+    const given = request.headers[HOLDER_HEADER]
+    let holder = human
+    try {
+      if (typeof given === 'string') holder = normalizeHolder(given, osUser)
+    } catch (error) {
+      if (error instanceof HolderError) return send(response, 400, { error: error.message, code: 'invalid' })
+      throw error
+    }
     const pathname = new URL(request.url ?? '/', 'http://boardd').pathname
     if (pathname === '/mcp') {
-      return void mcp.handleHttp(request, response, { holder, local: true, listener: 'unix' }).catch(err => send(response, 500, { error: (err as Error).message }))
+      return void mcp.handleHttp(request, response, { holder, owner: osUser, local: true, listener: 'unix' }).catch(err => send(response, 500, { error: (err as Error).message }))
     }
     void unixApi(request, response, { holder, local: true })
   })
 
   const http: Server[] = []
   for (const host of hosts) {
-    const server = createServer(handleFor(isLoopbackHost(host) ? 'loopback' : 'network'))
+    const server = createServer(handleFor(listenerKind(host)))
     await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(options.port, host, resolve) })
     http.push(server)
   }
