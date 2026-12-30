@@ -21,7 +21,7 @@ Most hardware integrations are modules: separate processes boardd starts, talks 
 - Module events: a module declaring `module.events@1` subscribes by sending `$/subscribeEvents` with core event types. boardd acknowledges with `$/moduleEventSubscription` and sends matching `$/moduleEvent` notifications with a typed envelope. Delivery is bounded and best-effort with no replay; a module process subscribes again after it starts or reconnects.
 - Notifications to the module: `$/configChanged` when its settings change.
 - Notifications from the module: `$/ipcReady` (its IPC socket, for console backends and external boards), `$/uiActions` (actions to show), `$/mcpTools` (tools to expose).
-- A module that crashes is started again on the next call. If its stdin fails, boardd rejects pending calls and retires the process so the next call can start a new one. A failed write fails only that request, notifications are best effort, and nothing is resent. A module never receives lease tokens; boardd checks leases before it calls a module.
+- A module that crashes is started again on the next call. A failed write fails only that request, notifications are best effort, and nothing is resent. A module never receives lease tokens; boardd checks leases before it calls a module.
 
 Extend the protocol generically: a new notification or field must make sense for any module, be declared in `types.ts`, and be ignored safely by older modules.
 
