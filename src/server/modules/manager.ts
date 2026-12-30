@@ -27,7 +27,8 @@ import { ExternalBoardBridge } from './external-bridge.ts'
 import { ModuleMarketplace, validateManifest } from './marketplace.ts'
 import { ProcessProvider } from './process-provider.ts'
 import { ModuleStateStore, MODULE_STATE_CONTRACT } from './state-store.ts'
-import { MODULE_EVENTS_CONTRACT, MODULE_EVENT_TYPES, moduleEventEnvelope, type ModuleEventType } from './events.ts'
+import { MODULE_EVENTS_CONTRACT, moduleEventEnvelope, parseModuleEventTypes, type ModuleEventType } from './events.ts'
+import { RestartScheduler, type RestartOptions } from './restart.ts'
 import type { ModuleInfo, ModuleManifest, ModuleMcpTool, ModuleUiAction } from './types.ts'
 
 /** Exclusive resource groups a module belongs to. At most one enabled module may hold each group. */
@@ -75,6 +76,8 @@ export interface ModuleManagerOptions {
   onExternalEvent?: (event: BoardEvent) => void
   /** Callback fired when a console-backend module attaches its IPC bridge (for hot-switch restore). */
   onConsoleBackendReady?: (moduleId: string) => void
+  /** Delays and clock for restarting event subscribers whose process ended. */
+  restart?: RestartOptions
 }
 
 export class ModuleManager {
@@ -85,6 +88,9 @@ export class ModuleManager {
   private readonly dynamicMcpTools = new Map<string, ModuleMcpTool[]>()
   private readonly eventSubscriptions = new Map<string, Set<ModuleEventType>>()
   private readonly enabledSet = new Set<string>()
+  /** Providers being stopped, so that stopAll() also waits for them. */
+  private readonly retiring = new Set<ProcessProvider>()
+  private readonly restarts: RestartScheduler
   private readonly shaCache = new Map<string, { mtimeMs: number, size: number, sha256: string }>()
   private readonly managedRoot: string | null
   private readonly stateDir: string | null
@@ -108,6 +114,7 @@ export class ModuleManager {
     this.onConsoleBackendReady = options.onConsoleBackendReady
     this.installedDir = this.managedRoot ? join(this.managedRoot, 'installed') : null
     this.state = new ModuleStateStore(db)
+    this.restarts = new RestartScheduler(id => this.restartModule(id), options.restart)
     if (this.managedRoot && this.installedDir) {
       mkdirSync(this.installedDir, { recursive: true })
       this.marketplace = new ModuleMarketplace(db, this.managedRoot, modulesRoot || null)
@@ -144,20 +151,39 @@ export class ModuleManager {
     const dataDir = this.moduleDataDir(manifest.id)
     if (dataDir) env.BOARDS_MODULE_DATA_DIR = dataDir
     env.BOARDS_MODULE_CONFIG = JSON.stringify(this.getConfig(manifest.id))
-    return new ProcessProvider(manifest, dir, env, {
-      onNotification: (method, params) => this.handleModuleNotification(manifest.id, method, params),
-      onRequest: (method, params) => this.handleModuleRequest(manifest.id, method, params),
-      onExit: () => this.eventSubscriptions.delete(manifest.id),
+    const id = manifest.id
+    this.restarts.cancel(id)
+    const provider: ProcessProvider = new ProcessProvider(manifest, dir, env, {
+      onNotification: (method, params) => this.handleModuleNotification(id, method, params),
+      onRequest: (method, params) => this.handleModuleRequest(id, method, params),
+      onStart: () => { if (this.modules.get(id)?.provider === provider) this.restarts.started(id) },
+      onExit: () => {
+        if (this.modules.get(id)?.provider !== provider) return
+        this.eventSubscriptions.delete(id)
+        this.restarts.exited(id)
+      },
     })
+    return provider
+  }
+
+  private restartModule(id: string): void {
+    const provider = this.modules.get(id)?.provider
+    if (!provider || !this.enabledSet.has(id) || provider.running) return
+    provider.start()
+  }
+
+  private stopProvider(provider: ProcessProvider): void {
+    this.retiring.add(provider)
+    void provider.stop().then(() => this.retiring.delete(provider))
   }
 
   private handleModuleRequest(id: string, method: string, params: Record<string, unknown>): unknown {
     const rec = this.modules.get(id)
     if (!rec || !this.enabledSet.has(id) || !rec.manifest.contracts.some(contract => compatible(MODULE_STATE_CONTRACT, contract))) {
-      throw new Error(`module ${id} is not authorized to use ${MODULE_STATE_CONTRACT}`)
+      throw new Error(`模块 ${id} 无权使用 ${MODULE_STATE_CONTRACT}：请确认模块已启用，并在 manifest 的 contracts 中声明 ${MODULE_STATE_CONTRACT}。`)
     }
     const [contract, action] = method.split('/')
-    if (contract !== MODULE_STATE_CONTRACT || !['get', 'put', 'delete'].includes(action ?? '')) throw new Error(`unsupported module request: ${method}`)
+    if (contract !== MODULE_STATE_CONTRACT || !['get', 'put', 'delete'].includes(action ?? '')) throw new Error(`boardd 不支持模块请求 ${method}：模块只能请求 ${MODULE_STATE_CONTRACT}/get、put 和 delete。`)
     const input = params.input && typeof params.input === 'object' ? params.input as Record<string, unknown> : {}
     const errors = validate(contractFor(MODULE_STATE_CONTRACT).methods[action!]!.input!, input)
     if (errors.length) throw new Error(errors.map(error => `${error.path} ${error.message}`).join('，'))
@@ -174,11 +200,14 @@ export class ModuleManager {
     if (method === '$/subscribeEvents') {
       const rec = this.modules.get(id)
       if (!rec?.manifest.contracts.some(offered => compatible(MODULE_EVENTS_CONTRACT, offered))) return
-      const input = { types: params.types }
-      const errors = validate(contractFor(MODULE_EVENTS_CONTRACT).methods.subscribe!.input!, input)
-      if (errors.length || !Array.isArray(params.types) || params.types.length > MODULE_EVENT_TYPES.length) return
-      const types = [...new Set(params.types)] as ModuleEventType[]
-      this.eventSubscriptions.set(id, new Set(types))
+      const types: ModuleEventType[] = parseModuleEventTypes(params.types)
+      if (types.length) {
+        this.eventSubscriptions.set(id, new Set(types))
+        this.restarts.watch(id)
+      } else {
+        this.eventSubscriptions.delete(id)
+        this.restarts.unwatch(id)
+      }
       rec.provider?.notify('$/moduleEventSubscription', { contract: MODULE_EVENTS_CONTRACT, types })
     } else if (method === '$/ipcReady' && typeof params.ipcSocket === 'string' && params.ipcSocket) {
       this.attachBridge(id, params.ipcSocket)
@@ -303,15 +332,17 @@ export class ModuleManager {
   private stopConsoleBackendAndProvider(id: string, provider: ProcessProvider | null): void {
     const prevConsole = this.consoleBridges.get(id)
     this.detachBridge(id)
+    this.restarts.cancel(id)
     if (prevConsole && provider) {
-      const stopTimer = setTimeout(() => { provider.stop() }, 500)
+      this.retiring.add(provider)
+      const stopTimer = setTimeout(() => { this.stopProvider(provider) }, 500)
       stopTimer.unref()
       void prevConsole.stopAll().catch(() => {}).finally(() => {
         clearTimeout(stopTimer)
-        provider.stop()
+        this.stopProvider(provider)
       })
-    } else {
-      provider?.stop()
+    } else if (provider) {
+      this.stopProvider(provider)
     }
   }
 
@@ -492,7 +523,6 @@ export class ModuleManager {
         provider = this.createProvider(manifest, dir)
         this.registry.removeProvider(manifest.id)
         this.registry.addProvider(provider)
-        provider.start()
       }
 
       const rec: ManagedModuleRecord = {
@@ -506,6 +536,7 @@ export class ModuleManager {
         sha256: dbRow?.sha256 ?? null,
       }
       this.modules.set(manifest.id, rec)
+      provider?.start()
       return rec
     } catch (err) {
       console.error(`Failed to load module in ${dir}:`, err)
@@ -705,7 +736,7 @@ export class ModuleManager {
       this.enabledSet.add(id)
       this.db.prepare('UPDATE modules SET enabled=1 WHERE id=?').run(id)
       this.eventSubscriptions.delete(id)
-      item.provider?.stop()
+      if (item.provider) this.stopProvider(item.provider)
       item.provider = this.createProvider(item.manifest, item.dir)
       this.registry.removeProvider(id)
       this.registry.addProvider(item.provider)
@@ -725,8 +756,9 @@ export class ModuleManager {
     const item = this.modules.get(id)
     if (!item) throw new Error(`没有找到模块：${id}`)
     this.detachBridge(id)
+    this.restarts.cancel(id)
     if (item.provider) {
-      item.provider.stop()
+      this.stopProvider(item.provider)
       this.registry.removeProvider(id)
       item.provider = null
     }
@@ -786,9 +818,10 @@ export class ModuleManager {
   private replaceInstalledDir(id: string, prepare: (dest: string) => void): string {
     const dest = join(this.installedDir!, id)
     this.detachBridge(id)
+    this.restarts.cancel(id)
     const existing = this.modules.get(id)
     if (existing?.provider) {
-      existing.provider.stop()
+      this.stopProvider(existing.provider)
       this.registry.removeProvider(id)
       existing.provider = null
     }
@@ -911,8 +944,9 @@ export class ModuleManager {
     const item = this.modules.get(id)
     if (!item) throw new Error(`没有找到模块：${id}`)
     this.detachBridge(id)
+    this.restarts.cancel(id)
     if (item.provider) {
-      item.provider.stop()
+      this.stopProvider(item.provider)
       this.registry.removeProvider(id)
       item.provider = null
     }
@@ -985,12 +1019,16 @@ export class ModuleManager {
     return this.modules.get(id)?.provider ?? null
   }
 
-  stopAll(): void {
+  /** Stops every module process at once; the promise resolves when all of them have exited. */
+  stopAll(): Promise<void> {
+    this.restarts.close()
     for (const id of [...new Set([...this.bridges.keys(), ...this.consoleBridges.keys()])]) {
       this.detachBridge(id)
     }
+    const providers = new Set(this.retiring)
     for (const item of this.modules.values()) {
-      item.provider?.stop()
+      if (item.provider) providers.add(item.provider)
     }
+    return Promise.all([...providers].map(provider => provider.stop())).then(() => {})
   }
 }

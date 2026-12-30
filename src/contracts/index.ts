@@ -29,10 +29,9 @@ const targetInput: Schema = {
   required: ['target'],
   additionalProperties: false,
 }
-const moduleEventTypes = ['changed', 'scan', 'lease-granted', 'lease-stolen']
 const moduleEventSubscription: Schema = {
   type: 'object',
-  properties: { types: { type: 'array', items: { type: 'string', enum: moduleEventTypes } } },
+  properties: { types: { type: 'array', items: { type: 'string' } } },
   required: ['types'],
   additionalProperties: false,
 }
@@ -51,7 +50,7 @@ export const CONTRACTS: Record<string, ContractSpec> = {
     version: '1.0',
     about: '核心事件订阅',
     methods: {
-      subscribe: { about: '订阅核心事件类型', mutating: false, input: moduleEventSubscription },
+      subscribe: { about: '订阅核心事件类型。boardd 不认识的类型会被略去，确认消息只列出已订阅的类型。', mutating: false, input: moduleEventSubscription },
     },
   },
   'lab.target@1': {
