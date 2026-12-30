@@ -27,6 +27,10 @@ const USER_HEADER = 'x-boards-user'
 export interface ServeOptions {
   port: number
   hosts?: string[]
+  /** Public origin used by a reverse proxy for Host and Origin validation. */
+  origin?: string
+  /** URL path prefix mounted by a reverse proxy, without a trailing slash. */
+  basePath?: string
   socketPath: string
   uiDir: string | null
   frontend?: string
@@ -39,7 +43,25 @@ export interface ServeOptions {
 type Caller = { holder: string, local: boolean }
 type Handler = (input: { body: any, query: URLSearchParams, caller: Caller, request: IncomingMessage, response: ServerResponse }) => unknown
 
-export function createApi(service: BoardService): (request: IncomingMessage, response: ServerResponse, caller: Caller) => Promise<void> {
+export function normalizeBasePath(value = ''): string {
+  if (!value) return ''
+  if (!value.startsWith('/') || value.includes('?') || value.includes('#') || value.includes('//')) throw new Error('base path 必须是以 / 开头的 URL 路径')
+  const normalized = value.replace(/\/+$/, '')
+  if (!normalized || normalized.split('/').some(part => part === '.' || part === '..')) throw new Error('base path 不是合法的 URL 路径')
+  return normalized
+}
+
+function originHosts(origin: string | undefined, port: number): string[] {
+  if (!origin) return []
+  let parsed: URL
+  try { parsed = new URL(origin) } catch { throw new Error('--origin 必须是完整的 http 或 https URL') }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.pathname !== '/' || parsed.search || parsed.hash) {
+    throw new Error('--origin 只能包含协议、主机和可选端口')
+  }
+  return [...new Set([parsed.hostname, parsed.host, `${parsed.hostname}:${port}`])]
+}
+
+export function createApi(service: BoardService, basePath = ''): (request: IncomingMessage, response: ServerResponse, caller: Caller) => Promise<void> {
   const token = (body: any) => typeof body?.token === 'string' ? body.token : null
   const who = (caller: Caller, body: any) => ({ holder: caller.holder, token: token(body) })
   const routes: Record<string, Handler> = {
@@ -172,7 +194,13 @@ export function createApi(service: BoardService): (request: IncomingMessage, res
   }
 
   return async (request, response, caller) => {
-    const url = new URL(request.url ?? '/', 'http://boardd')
+    const rawUrl = new URL(request.url ?? '/', 'http://boardd')
+    const pathname = basePath
+      ? rawUrl.pathname === basePath || rawUrl.pathname.startsWith(`${basePath}/`) ? rawUrl.pathname.slice(basePath.length) || '/' : null
+      : rawUrl.pathname
+    if (!pathname) return send(response, 404, { error: '没有这个地址' })
+    const url = new URL(rawUrl)
+    url.pathname = pathname
     if (request.method === 'GET' && url.pathname === '/api/events') return streamEvents(service, response)
     if (request.method === 'GET' && url.pathname === '/api/console') return streamConsole(service, url.searchParams, request, response)
     if (request.method === 'POST' && (url.pathname === '/api/flash/upload' || url.pathname === '/api/boot/upload')) {
@@ -339,7 +367,8 @@ async function handleBinaryUpload(
 
 /** The page always listens on loopback; extra hosts (such as a Tailscale address) are opt-in. */
 export async function serve(service: BoardService, options: ServeOptions): Promise<{ http: Server[], unix: Server, mcp: BoardMcpServer, close(): Promise<void> }> {
-  const api = createApi(service)
+  const basePath = normalizeBasePath(options.basePath)
+  const api = createApi(service, basePath)
   const mcp = new BoardMcpServer(service, service.mcpToolAdapter(), {
     ...options.mcpOptions,
     mcpToken: options.mcpToken ?? options.mcpOptions?.mcpToken,
@@ -347,7 +376,7 @@ export async function serve(service: BoardService, options: ServeOptions): Promi
   const osUser = userInfo().username
   const human = `user:${osUser}`
   const hosts = [...new Set(['127.0.0.1', ...(options.hosts ?? [])])]
-  const allowed = new Set([...hosts, 'localhost'].map(host => `${host}:${options.port}`))
+  const allowed = new Set([...hosts, 'localhost', ...originHosts(options.origin, options.port)].flatMap(host => [host, `${host}:${options.port}`]))
   const isLoopbackHost = (host: string) => host === '127.0.0.1' || host === '::1' || host === 'localhost'
 
   const bundled = (() => {
@@ -386,7 +415,16 @@ export async function serve(service: BoardService, options: ServeOptions): Promi
     if (!allowed.has(request.headers.host ?? '')) return send(response, 403, { error: '不接受这个地址的访问' })
     const origin = request.headers.origin
     if (request.method !== 'GET' && origin && !allowed.has(origin.replace(/^https?:\/\//, ''))) return send(response, 403, { error: '拒绝跨站请求' })
-    const pathname = new URL(request.url ?? '/', 'http://boardd').pathname
+    const rawPathname = new URL(request.url ?? '/', 'http://boardd').pathname
+    if (basePath && rawPathname === basePath) {
+      response.writeHead(308, { Location: `${basePath}/` })
+      response.end()
+      return
+    }
+    const pathname = basePath
+      ? rawPathname === basePath || rawPathname.startsWith(`${basePath}/`) ? rawPathname.slice(basePath.length) || '/' : null
+      : rawPathname
+    if (!pathname) return send(response, 404, { error: '没有这个地址' })
     // People on the page name themselves so several of them can queue for one board; the default is the local user.
     const given = String(request.headers[USER_HEADER] ?? '')
     const name = /^[A-Za-z0-9_.@-]{1,40}$/.test(given) && isHolder(`user:${given}`) ? given : null
