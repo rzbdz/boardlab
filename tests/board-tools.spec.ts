@@ -27,6 +27,7 @@ createInterface({ input: process.stdin }).on('line', line => {
     const provider = new ProcessProvider(manifest, root)
     const controller = new AbortController()
     provider.start()
+    const childPid = provider.pid!
     const call = provider.call({
       target: 'board-1', contract: 'lab.run@1', method: 'execute', input: {},
       caller: { holder: 'user:troy' }, config: {}, lease: { holder: 'user:troy', purpose: 'tool' }, signal: controller.signal,
@@ -35,5 +36,6 @@ createInterface({ input: process.stdin }).on('line', line => {
     await expect(call).rejects.toThrow(/取消/)
     provider.stop()
     expect(provider.running).toBe(false)
+    await expect.poll(() => { try { process.kill(childPid, 0); return true } catch { return false } }).toBe(false)
   })
 })

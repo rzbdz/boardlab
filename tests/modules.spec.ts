@@ -159,7 +159,6 @@ rl.on('line', () => {
     }
 
     const provider = new ProcessProvider(manifest, modDir)
-    let childPid = 0
     try {
       provider.start()
       await expect(provider.call({
