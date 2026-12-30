@@ -118,7 +118,7 @@ export function MarketList({
 
               return (
                 <Row key={item.id} className="mod-row" data-market-id={item.id}>
-                  <span className="module-icon">{moduleIcon(item.category)}</span>
+                  <span className="module-icon">{moduleIcon(item.category, item)}</span>
                   <div className="mod-row-main">
                     <div className="mod-row-title-line">
                       <span className="mod-row-name">{item.name}</span>
