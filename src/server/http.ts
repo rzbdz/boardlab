@@ -58,7 +58,7 @@ function originHosts(origin: string | undefined, port: number): string[] {
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.pathname !== '/' || parsed.search || parsed.hash) {
     throw new Error('--origin 只能包含协议、主机和可选端口')
   }
-  return [...new Set([parsed.hostname, parsed.host, `${parsed.hostname}:${port}`])]
+  return [...new Set([parsed.host, `${parsed.hostname}:${port}`])]
 }
 
 export function createApi(service: BoardService, basePath = ''): (request: IncomingMessage, response: ServerResponse, caller: Caller) => Promise<void> {

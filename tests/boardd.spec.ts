@@ -1039,7 +1039,7 @@ describe('boardd API', () => {
     mkdirSync(uiDir, { recursive: true })
     writeFileSync(join(uiDir, 'index.html'), '<!doctype html><base href="./"><main>BoardLab</main>')
     const port = 38000 + Math.floor(Math.random() * 1000)
-    const running = await serve(svc, { port, socketPath, uiDir, basePath: '/boardlab-mainline', origin: 'http://sw1.dc.com' })
+    const running = await serve(svc, { port, socketPath, uiDir, basePath: '/boardlab-mainline', origin: 'http://boardlab.example.test' })
     try {
       const root = await fetch(`http://127.0.0.1:${port}/api/state`)
       expect(root.status).toBe(404)
@@ -1055,7 +1055,7 @@ describe('boardd API', () => {
       expect(redirect.status).toBe(308)
       expect(redirect.headers.get('location')).toBe('/boardlab-mainline/')
       const allowedOrigin = await fetch(`http://127.0.0.1:${port}/boardlab-mainline/api/lock`, {
-        method: 'POST', headers: { Origin: 'http://sw1.dc.com' }, body: '{}',
+        method: 'POST', headers: { Origin: 'http://boardlab.example.test' }, body: '{}',
       })
       expect(allowedOrigin.status).toBe(400)
       const crossSite = await fetch(`http://127.0.0.1:${port}/boardlab-mainline/api/lock`, {
@@ -1069,7 +1069,7 @@ describe('boardd API', () => {
         }).on('error', reject).end()
       })
       expect(await requestStatus('evil.test')).toBe(403)
-      expect(await requestStatus('sw1.dc.com')).toBe(200)
+      expect(await requestStatus('boardlab.example.test')).toBe(200)
     } finally { await running.close() }
   })
 

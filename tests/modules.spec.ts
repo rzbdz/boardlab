@@ -1592,6 +1592,22 @@ rl.on('line', line => { if (line.trim()) { const m = JSON.parse(line); process.s
     }
   })
 
+  it('startBoardd wires origin and base path through the real server', async () => {
+    const { startBoardd } = await import('../src/server/main.ts')
+    const stateDir = mkdtempSync(join(tmpdir(), 'boardd-base-path-'))
+    const port = await freePort()
+    const boardd = await startBoardd({ stateDir, port, origin: `http://127.0.0.1:${port}`, basePath: '/lab', uiDir: null })
+    try {
+      const scoped = await fetch(`http://127.0.0.1:${port}/lab/api/state`)
+      expect(scoped.status).toBe(200)
+      const unscoped = await fetch(`http://127.0.0.1:${port}/api/state`)
+      expect(unscoped.status).toBe(404)
+    } finally {
+      await boardd.close()
+      rmSync(stateDir, { recursive: true, force: true })
+    }
+  })
+
   it('hot-switches console-backend: stops old backend aliases, restores boards & gates on new backend, and routes boards console/log', async () => {
     const { BoardService } = await import('../src/server/service.ts')
     const root = mkdtempSync(join(tmpdir(), 'console-hotswitch-'))
