@@ -292,6 +292,16 @@ export async function click(target: FakeElement): Promise<void> {
   await act(async () => dispatch(target, new FakeEvent('click', true, { button: 0 })))
 }
 
+/**
+ * Presses `key` (`'Enter'`, `' '`) on `target` with a keydown. The fake has no default actions, so a focused button is
+ * not clicked; the returned event says whether a handler cancelled the default action the browser would take.
+ */
+export async function press(target: FakeElement, key: string): Promise<FakeEvent> {
+  const event = new FakeEvent('keydown', true, { key })
+  await act(async () => dispatch(target, event))
+  return event
+}
+
 export async function typeInto(input: FakeElement, value: string): Promise<void> {
   await act(async () => {
     (input as unknown as { value: string }).value = value

@@ -9,14 +9,17 @@ import { ModuleManager } from '../src/server/modules/manager.ts'
 import { ProcessProvider } from '../src/server/modules/process-provider.ts'
 import type { ModuleManifest } from '../src/server/modules/types.ts'
 import { RestartScheduler, type RestartOptions, type RestartTimers } from '../src/server/modules/restart.ts'
+import type { BoardEvent } from '../src/shared/types.ts'
 import { freePort } from './helpers/ports.ts'
 
 // A module that records every start, answers `read`, subscribes on request and, depending on marker files in its
-// directory, ignores SIGTERM, subscribes by itself, or waits for `hold` to disappear before it subscribes.
+// directory, ignores SIGTERM, subscribes by itself, waits for `hold` to disappear before it subscribes, exits with
+// code 1 right after it started, or exits with code 1 once its subscription is acknowledged.
 const FIXTURE = `
 import { createInterface } from 'node:readline'
 import { appendFileSync, existsSync } from 'node:fs'
 appendFileSync('starts', process.pid + '\\n')
+if (existsSync('exit-at-start')) process.exit(1)
 const send = message => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\\n')
 if (existsSync('ignore-sigterm')) process.on('SIGTERM', () => {})
 let subscribed = false
@@ -31,7 +34,11 @@ function fence(method, params, done) {
 }
 createInterface({ input: process.stdin }).on('line', line => {
   const message = JSON.parse(line)
-  if (message.method === '$/moduleEventSubscription') { ack = message.params; subscribed = message.params.types.length > 0 }
+  if (message.method === '$/moduleEventSubscription') {
+    ack = message.params
+    subscribed = message.params.types.length > 0
+    if (subscribed && existsSync('crash-when-subscribed')) process.exit(1)
+  }
   else if (message.method === '$/moduleEvent') lastEvent = message.params
   else if (typeof message.id === 'string' && fences.has(message.id)) { const done = fences.get(message.id); fences.delete(message.id); done(message) }
   else if (message.method === 'action/read') send({ id: message.id, result: { pid: process.pid, subscribed, lastEvent } })
@@ -68,6 +75,7 @@ function writeModule(root: string, id: string, markers: string[] = [], options: 
     id, name: id, category: 'misc', version: '1.0.0',
     entry: options.entry ?? 'node index.mjs',
     contracts: options.contracts ?? ['module.events@1'],
+    ui: { title: id, actions: ['read', 'subscribe', 'state'].map(action => ({ id: action, label: action })) },
   }))
   for (const marker of markers) writeFileSync(join(dir, marker), '')
   return dir
@@ -94,9 +102,9 @@ function manualClock() {
   return { scheduled, timers, advance: (ms: number) => { now += ms } }
 }
 
-function newManager(modulesRoot: string, restart?: RestartOptions): { manager: ModuleManager, db: DatabaseSync } {
+function newManager(modulesRoot: string, restart?: RestartOptions, onExternalEvent?: (event: BoardEvent) => void): { manager: ModuleManager, db: DatabaseSync } {
   const db = openDatabase(join(directory, `boards-${cleanups.length}.sqlite`))
-  const manager = new ModuleManager(modulesRoot, db, new Registry(), { managedRoot: join(directory, 'state', 'modules'), restart })
+  const manager = new ModuleManager(modulesRoot, db, new Registry(), { managedRoot: join(directory, 'state', 'modules'), restart, onExternalEvent })
   cleanups.push(async () => { await manager.stopAll(); db.close() })
   return { manager, db }
 }
@@ -300,16 +308,166 @@ describe('modules whose command cannot be started', () => {
     expect(provider.running).toBe(true)
   }, 20_000)
 
-  it('shows the module as not running and starts it on the next call once the command exists', async () => {
+  it('shows the module as failed with the reason and starts it on the next call once the command exists', async () => {
     const root = join(directory, 'hub')
     const dir = writeModule(root, 'late', [], { entry: './start' })
     const { manager } = newManager(root)
-    await expect.poll(() => manager.get('late')!.running, { timeout: 5000 }).toBe(false)
-    expect(manager.get('late')).toMatchObject({ enabled: true, running: false, pid: null, status: 'starting' })
+    await expect.poll(() => manager.get('late')!.status, { timeout: 5000 }).toBe('error')
+    expect(manager.get('late')).toMatchObject({ enabled: true, running: false, pid: null, status: 'error', error: missing('late') })
     await expect(manager.runAction('late', 'read')).rejects.toThrow(missing('late'))
     createStart(dir)
     const result = await read(manager, 'late')
     expect(manager.get('late')).toMatchObject({ running: true, pid: result.pid, status: 'active' })
+    expect(manager.get('late')).not.toHaveProperty('error')
+  }, 20_000)
+
+  it('keeps why the last process ended until one runs again, and forgets it on stop', async () => {
+    const dir = writeModule(join(directory, 'hub'), 'gone', [], { entry: `${process.execPath} missing.mjs` })
+    const manifest = JSON.parse(readFileSync(join(dir, 'manifest.json'), 'utf8')) as ModuleManifest
+    let exits = 0
+    let recovers = 0
+    const provider = new ProcessProvider(manifest, dir, {}, { onExit: () => { exits++ }, onRecover: () => { recovers++ } })
+    cleanups.push(() => provider.stop())
+    expect(provider.lastFailure).toBeNull()
+    await expect(provider.customAction('read')).rejects.toMatchObject({ name: 'KernelError', code: 'failed' })
+    await expect.poll(() => provider.lastFailure, { timeout: 5000 }).toBe('模块 gone 的进程意外退出（退出码 1）。')
+    expect({ exits, recovers }).toEqual({ exits: 1, recovers: 0 })
+
+    writeFileSync(join(dir, 'missing.mjs'), FIXTURE)
+    const { pid } = await provider.customAction('read') as ReadResult
+    expect(provider.lastFailure).toBeNull()
+    expect(recovers).toBe(1)
+
+    process.kill(pid, 'SIGKILL')
+    await expect.poll(() => provider.lastFailure, { timeout: 5000 }).toBe('模块 gone 的进程意外退出（信号 SIGKILL）。')
+    expect({ exits, recovers }).toEqual({ exits: 2, recovers: 1 })
+    await provider.stop()
+    expect(provider.lastFailure).toBeNull()
+  }, 20_000)
+
+  it('keeps the reason of a command that cannot be started across calls that fail the same way', async () => {
+    const dir = writeModule(join(directory, 'hub'), 'late', [], { entry: './start' })
+    const manifest = JSON.parse(readFileSync(join(dir, 'manifest.json'), 'utf8')) as ModuleManifest
+    let recovers = 0
+    const provider = new ProcessProvider(manifest, dir, {}, { onRecover: () => { recovers++ } })
+    cleanups.push(() => provider.stop())
+    await expect(provider.customAction('read')).rejects.toThrow(missing('late'))
+    expect(provider.lastFailure).toBe(missing('late'))
+    await expect(provider.customAction('read')).rejects.toThrow(missing('late'))
+    expect(provider.lastFailure).toBe(missing('late'))
+    expect(recovers).toBe(0)
+  }, 20_000)
+})
+
+describe('modules that end unexpectedly', () => {
+  const changed: BoardEvent = { type: 'changed', board: null }
+
+  it('shows a module whose script is missing as failed with its exit code, and active once it runs', async () => {
+    const root = join(directory, 'hub')
+    const dir = writeModule(root, 'gone', [], { entry: `${process.execPath} missing.mjs` })
+    const events: BoardEvent[] = []
+    const { manager } = newManager(root, undefined, event => events.push(event))
+    await expect.poll(() => manager.get('gone')!.status, { timeout: 5000 }).toBe('error')
+    expect(manager.get('gone')).toMatchObject({ enabled: true, running: false, pid: null, error: '模块 gone 的进程意外退出（退出码 1）。' })
+    expect(manager.list().find(info => info.manifest.id === 'gone')).toMatchObject({ status: 'error' })
+    expect(events).toEqual([changed])
+
+    writeFileSync(join(dir, 'missing.mjs'), FIXTURE)
+    const { pid } = await read(manager, 'gone')
+    expect(manager.get('gone')).toMatchObject({ running: true, pid, status: 'active' })
+    expect(manager.get('gone')).not.toHaveProperty('error')
+    expect(events).toEqual([changed, changed])
+
+    manager.toggle('gone', false)
+    await expect.poll(() => alive(pid), { timeout: 5000 }).toBe(false)
+    expect(manager.get('gone')).toMatchObject({ status: 'disabled', running: false })
+    expect(manager.get('gone')).not.toHaveProperty('error')
+    expect(events).toEqual([changed, changed])
+  }, 20_000)
+
+  it('publishes changed when the current process ends or runs again, never for a stopped or replaced one', async () => {
+    const root = join(directory, 'hub')
+    const dir = writeModule(root, 'plain')
+    const events: BoardEvent[] = []
+    const { manager } = newManager(root, undefined, event => events.push(event))
+    const first = await read(manager, 'plain')
+    process.kill(first.pid, 'SIGKILL')
+    await expect.poll(() => events.length, { timeout: 5000 }).toBe(1)
+    expect(manager.get('plain')).toMatchObject({ status: 'error', pid: null, error: '模块 plain 的进程意外退出（信号 SIGKILL）。' })
+    const second = await read(manager, 'plain')
+    expect(events).toEqual([changed, changed])
+    expect(manager.get('plain')).toMatchObject({ status: 'active', pid: second.pid })
+
+    // The provider a reload replaced, started and killed on its own, no longer speaks for the module.
+    const replaced = manager.getProvider('plain')!
+    manager.reload('plain')
+    const current = await read(manager, 'plain')
+    replaced.start()
+    cleanups.push(() => replaced.stop())
+    const replacedPid = replaced.pid!
+    await expect.poll(() => starts(dir).includes(replacedPid), { timeout: 5000 }).toBe(true)
+    process.kill(replacedPid, 'SIGKILL')
+    await expect.poll(() => replaced.lastFailure, { timeout: 5000 }).toBe('模块 plain 的进程意外退出（信号 SIGKILL）。')
+    expect(manager.get('plain')).toMatchObject({ status: 'active', pid: current.pid })
+
+    manager.toggle('plain', false)
+    await expect.poll(() => alive(current.pid), { timeout: 5000 }).toBe(false)
+    expect(events).toEqual([changed, changed])
+  }, 20_000)
+
+  it('backs off a subscriber that crashes on every start, though each end publishes changed', async () => {
+    const root = join(directory, 'hub')
+    const dir = writeModule(root, 'crasher', ['auto-subscribe', 'crash-when-subscribed'])
+    const clock = manualClock()
+    const events: BoardEvent[] = []
+    let managerRef: ModuleManager | null = null
+    // Like the page, answer every event by reading the module list.
+    const { manager } = newManager(root, { timers: clock.timers }, event => { events.push(event); managerRef?.list() })
+    managerRef = manager
+    await expect.poll(() => clock.scheduled.length, { timeout: 5000 }).toBe(1)
+    for (let index = 0; index < 4; index++) {
+      clock.scheduled[index]!.fn()
+      await expect.poll(() => clock.scheduled.length, { timeout: 5000 }).toBe(index + 2)
+    }
+    expect(clock.scheduled.map(timer => timer.ms)).toEqual([1000, 2000, 4000, 8000, 16000])
+    expect(starts(dir)).toHaveLength(5)
+    expect(events).toHaveLength(1 + 4 * 2)
+    expect(events.every(event => event.type === 'changed' && event.board === null)).toBe(true)
+    expect(manager.get('crasher')).toMatchObject({ status: 'error', error: '模块 crasher 的进程意外退出（退出码 1）。' })
+  }, 20_000)
+
+  it('starts no module from the read routes the page calls after changed', async () => {
+    const { startBoardd } = await import('../src/server/main.ts')
+    const root = join(directory, 'hub')
+    const dir = writeModule(root, 'crasher', ['exit-at-start'])
+    const stateDir = join(directory, 'boardd')
+    mkdirSync(stateDir)
+    const port = await freePort()
+    const boardd = await startBoardd({ stateDir, port, uiDir: null, modulesDir: root, updateDriver: null })
+    cleanups.push(() => boardd.close())
+    const events: BoardEvent[] = []
+    boardd.service.events.on('event', (event: BoardEvent) => events.push(event))
+    const manager = boardd.service.modulesManager
+    await expect.poll(() => manager.get('crasher')!.status, { timeout: 5000 }).toBe('error')
+    expect(starts(dir)).toHaveLength(1)
+    const before = events.length
+    const routes = ['/api/state', '/api/modules', '/api/module?id=crasher', '/api/modules/config?id=crasher', '/api/history',
+      '/api/runs', '/api/targets', '/api/modules/sources', '/api/settings/module-sync']
+    for (const route of routes) {
+      const response = await fetch(`http://127.0.0.1:${port}${route}`)
+      expect(response.status, route).toBe(200)
+      expect(manager.get('crasher'), route).toMatchObject({ status: 'error', running: false, pid: null })
+    }
+    const modules = await (await fetch(`http://127.0.0.1:${port}/api/modules`)).json() as { modules: Array<{ manifest: { id: string }, status: string, error?: string }> }
+    expect(modules.modules.find(info => info.manifest.id === 'crasher')).toMatchObject({ status: 'error', error: '模块 crasher 的进程意外退出（退出码 1）。' })
+    expect(events).toHaveLength(before)
+    expect(starts(dir)).toHaveLength(1)
+
+    // An action is a call, so it starts the module again: it runs (changed) and ends (changed).
+    await expect(boardd.service.runModuleAction('user:troy', 'crasher', 'read')).rejects.toThrow()
+    await expect.poll(() => starts(dir).length, { timeout: 5000 }).toBe(2)
+    await expect.poll(() => events.filter(event => event.type === 'changed' && event.board === null).length, { timeout: 5000 }).toBeGreaterThanOrEqual(before + 2)
+    await expect.poll(() => manager.get('crasher')!.status, { timeout: 5000 }).toBe('error')
   }, 20_000)
 })
 

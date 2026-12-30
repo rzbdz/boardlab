@@ -1,5 +1,6 @@
 /** Panel, GroupedList and Row building blocks. */
 import type { HTMLAttributes, KeyboardEvent, ReactNode } from 'react'
+import { isOwnActivationKey } from './keys.ts'
 
 export interface PanelProps extends HTMLAttributes<HTMLDivElement> {
   padded?: boolean
@@ -32,7 +33,7 @@ export function Row({ interactive = false, onActivate, className = '', onClick, 
   const clickable = interactive || !!onActivate
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     onKeyDown?.(event)
-    if (!event.defaultPrevented && onActivate && (event.key === 'Enter' || event.key === ' ')) {
+    if (!event.defaultPrevented && onActivate && isOwnActivationKey(event)) {
       event.preventDefault()
       onActivate()
     }

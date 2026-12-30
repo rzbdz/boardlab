@@ -1192,6 +1192,7 @@ export class BoardService {
 
   async runModuleAction(actor: string, id: string, action: string, params: Record<string, unknown> = {}): Promise<unknown> {
     const mod = this.module(id)
+    try { this.modulesManager.assertAction(id, action) } catch (err) { throw new BoardError('invalid', (err as Error).message) }
     const config = { ...this.modulesManager.getConfig(id), ...params }
     try {
       const result = await this.modulesManager.runAction(id, action, { config, ...params }) as any

@@ -1,9 +1,9 @@
 /** Installed modules view: search, category tabs and a grid of soft cards with icon, name, description and Switch. */
-import { useMemo, type KeyboardEvent } from 'react'
+import { useMemo, useState, type KeyboardEvent } from 'react'
 import type { MarketModule, ModuleInfo, ModuleUpdateItem } from '../../../shared/types.ts'
 import { api } from '../../api.ts'
 import { useShell } from '../../app/context.ts'
-import { Button, EmptyState, Panel, Switch } from '../../components/index.ts'
+import { Button, EmptyState, isOwnActivationKey, Panel, Switch } from '../../components/index.ts'
 import { findConflictingEnabledModules, findUpdateOffer, localInstallBadge, moduleIcon } from './moduleHelpers.tsx'
 import { installedDiscovery } from './moduleDiscovery.ts'
 import { ModuleFilterBar, NoMatches, useModuleFilter } from './ModuleFilter.tsx'
@@ -25,9 +25,32 @@ export function InstalledGrid({
   onOpenLocal: () => void
   onReload: () => Promise<void>
 }) {
-  const { busy, run } = useShell()
+  const { busy, run, modulesError, refresh } = useShell()
   const filter = useModuleFilter(installedDiscovery, modules)
   const marketById = useMemo(() => new Map(market.map(item => [item.id, item])), [market])
+  const [retrying, setRetrying] = useState(false)
+
+  if (modulesError !== null) {
+    const retry = async () => {
+      setRetrying(true)
+      try {
+        await refresh()
+      } finally {
+        setRetrying(false)
+      }
+    }
+    return (
+      <Panel>
+        <div role="alert">
+          <EmptyState
+            title="无法读取已安装的模块"
+            description={modulesError}
+            action={<Button disabled={retrying} onClick={() => void retry()}>{retrying ? '加载中…' : '重试'}</Button>}
+          />
+        </div>
+      </Panel>
+    )
+  }
 
   if (modules.length === 0) {
     return (
@@ -47,7 +70,7 @@ export function InstalledGrid({
   }
 
   const handleCardKey = (event: KeyboardEvent<HTMLDivElement>, id: string) => {
-    if (event.key === 'Enter' || event.key === ' ') {
+    if (isOwnActivationKey(event)) {
       event.preventDefault()
       onSelect(id)
     }

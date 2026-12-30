@@ -161,7 +161,9 @@ export class ModuleManager {
         if (this.modules.get(id)?.provider !== provider) return
         this.eventSubscriptions.delete(id)
         this.restarts.exited(id)
+        this.onExternalEvent?.({ type: 'changed', board: null })
       },
+      onRecover: () => { if (this.modules.get(id)?.provider === provider) this.onExternalEvent?.({ type: 'changed', board: null }) },
     })
     return provider
   }
@@ -672,13 +674,15 @@ export class ModuleManager {
     const running = item.provider?.running ?? false
     const pid = item.provider?.pid ?? null
     const files = this.buildFileStates(id, item)
+    const failure = enabled && !running ? item.provider?.lastFailure ?? null : null
     return {
       manifest: item.manifest,
       dir: item.installPath ?? item.dir,
       enabled,
       running,
       pid,
-      status: !enabled ? 'disabled' : running ? 'active' : 'starting',
+      status: !enabled ? 'disabled' : running ? 'active' : failure ? 'error' : 'starting',
+      ...(failure ? { error: failure } : {}),
       sourceId: item.sourceId,
       sourceName: this.marketplace?.sourceName(item.sourceId) ?? item.sourceId,
       installKind: item.installKind,
@@ -1008,9 +1012,18 @@ export class ModuleManager {
     return item.provider.callMcpTool(toolName, params)
   }
 
+  /** Accepts only the actions the module declares in `ui.actions` or published with `$/uiActions`. */
+  assertAction(id: string, action: string): void {
+    const item = this.modules.get(id)
+    if (!item) throw new Error(`没有找到模块：${id}`)
+    const declared = [...(item.manifest.ui?.actions ?? []), ...(this.dynamicActions.get(id) ?? [])]
+    if (!declared.some(entry => entry.id === action)) throw new Error(`模块 ${id} 未声明操作：${action}`)
+  }
+
   async runAction(id: string, action: string, params: Record<string, unknown> = {}): Promise<unknown> {
     const item = this.modules.get(id)
     if (!item) throw new Error(`没有找到模块：${id}`)
+    this.assertAction(id, action)
     if (!this.enabledSet.has(id) || !item.provider) throw new Error(`模块 ${id} 未启用`)
     return item.provider.customAction(action, params)
   }

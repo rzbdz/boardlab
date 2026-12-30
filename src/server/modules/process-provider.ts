@@ -20,13 +20,23 @@ export class ProcessProvider implements Provider {
   private readonly onRequest?: (method: string, params: Record<string, unknown>) => Promise<unknown> | unknown
   private readonly onExit?: () => void
   private readonly onStart?: () => void
+  private readonly onRecover?: () => void
   private exited: Promise<void> = Promise.resolve()
+  private failure: string | null = null
 
   constructor(
     readonly manifest: ModuleManifest,
     private readonly dir: string,
     private readonly env: Record<string, string> = {},
-    options: { onNotification?: (method: string, params: Record<string, unknown>) => void, onRequest?: (method: string, params: Record<string, unknown>) => Promise<unknown> | unknown, onExit?: () => void, onStart?: () => void } = {},
+    options: {
+      onNotification?: (method: string, params: Record<string, unknown>) => void
+      onRequest?: (method: string, params: Record<string, unknown>) => Promise<unknown> | unknown
+      /** The process ended or could not be started without being stopped; `lastFailure` says why. */
+      onExit?: () => void
+      onStart?: () => void
+      /** A process is running again after an unexpected end. */
+      onRecover?: () => void
+    } = {},
   ) {
     this.id = manifest.id
     this.title = manifest.name
@@ -35,6 +45,12 @@ export class ProcessProvider implements Provider {
     this.onRequest = options.onRequest
     this.onExit = options.onExit
     this.onStart = options.onStart
+    this.onRecover = options.onRecover
+  }
+
+  /** Why the last process ended or could not be started without being stopped; null once one runs again or after stop(). */
+  get lastFailure(): string | null {
+    return this.failure
   }
 
   get running(): boolean {
@@ -62,6 +78,12 @@ export class ProcessProvider implements Provider {
     child.stdin?.on('error', () => {})
 
     this.process = child
+
+    child.once('spawn', () => {
+      if (this.process !== child || this.failure === null) return
+      this.failure = null
+      this.onRecover?.()
+    })
 
     const readline = createInterface({ input: child.stdout! })
     readline.on('line', (line: string) => {
@@ -98,6 +120,7 @@ export class ProcessProvider implements Provider {
     child.on('exit', (code, signal) => {
       if (this.process !== child) return
       this.process = null
+      this.failure = `模块 ${this.id} 的进程意外退出（${signal ? `信号 ${signal}` : `退出码 ${code}`}）。`
       const err = new KernelError('failed', `模块进程已退出（code=${code}, signal=${signal}）`)
       for (const [id, req] of this.pending.entries()) {
         clearTimeout(req.timer)
@@ -114,6 +137,7 @@ export class ProcessProvider implements Provider {
         this.process = null
         const code = (err as NodeJS.ErrnoException).code ?? err.message
         const failure = new KernelError('failed', `无法启动模块 ${this.id} 的命令 ${command}（${code}）：请检查 manifest 中的 entry 以及该命令是否存在、可执行。`)
+        this.failure = failure.message
         for (const [, req] of this.pending.entries()) {
           clearTimeout(req.timer)
           req.reject(failure)
@@ -144,6 +168,7 @@ export class ProcessProvider implements Provider {
   /** Stops the process; the promise resolves once it has exited, which is at most about 2 s after SIGTERM. */
   stop(): Promise<void> {
     this.stopped = true
+    this.failure = null
     const child = this.process
     if (child) {
       this.process = null

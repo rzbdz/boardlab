@@ -18,6 +18,7 @@ export {
 } from './format.ts'
 export type { HolderDisplay } from './format.ts'
 export * from './icons.tsx'
+export { isOwnActivationKey } from './keys.ts'
 export { Menu, type MenuItem } from './Menu.tsx'
 export { GroupedList, Panel, Row, type PanelProps, type RowProps } from './Panel.tsx'
 export {

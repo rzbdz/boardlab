@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { button, buttons, cleanup, click, fakeDocument, FakeEventSource, findAll, flush, h, openPageAt, render, stubFetch, textOf, waitFor } from './helpers/ui-dom.ts'
 import { App } from '../src/ui/app/App.tsx'
-import { refreshErrorReason } from '../src/ui/app/refreshError.ts'
+import { modulesFailureNotice, refreshErrorReason } from '../src/ui/app/refreshError.ts'
+import type { ModuleInfo } from '../src/shared/types.ts'
+import { moduleInfo, testBoard, YOU } from './helpers/ui-boards.ts'
 import { testState } from './helpers/ui-shell.ts'
 
 // fetch rejects with a TypeError ("Failed to fetch" in Chromium) when boardd cannot be reached.
@@ -78,5 +80,115 @@ describe('the shell when a refresh fails', () => {
     server.down = false
     events!.emit('changed', { board: null })
     await waitFor(() => expect(pageText()).not.toContain('与 boardd 的连接中断'))
+  })
+})
+
+describe('module list failure notices', () => {
+  const failure = new Error('模块管理器没有响应')
+
+  it('stand in for a list that was never read, and toast only when a read list goes stale', () => {
+    expect(modulesFailureNotice(failure, { loaded: false, failing: false })).toEqual({ panel: '模块管理器没有响应', toast: null })
+    expect(modulesFailureNotice(failure, { loaded: false, failing: true })).toEqual({ panel: '模块管理器没有响应', toast: null })
+    expect(modulesFailureNotice(failure, { loaded: true, failing: false }))
+      .toEqual({ panel: null, toast: '读取模块列表失败，显示的模块可能已过时：模块管理器没有响应' })
+    expect(modulesFailureNotice(failure, { loaded: true, failing: true })).toEqual({ panel: null, toast: null })
+  })
+})
+
+const VIEWER = moduleInfo('viewer', { view: '串口终端' })
+const TAB_MODULE: ModuleInfo = {
+  ...VIEWER,
+  manifest: { ...VIEWER.manifest, ui: { ...VIEWER.manifest.ui!, navTabs: [{ key: 'bench', label: '工作台视图', entry: 'ui/index.html' }] } },
+}
+const MODULES_DOWN = '模块管理器没有响应'
+const STALE_TOAST = `读取模块列表失败，显示的模块可能已过时：${MODULES_DOWN}`
+
+/** A boardd whose state always answers and whose module list fails with a server error while `modulesDown` is set. */
+function moduleBoardd() {
+  const server = { modulesDown: false, calls: stubFetch(url => {
+    const path = new URL(url, 'http://boardd.test').pathname
+    if (path === '/api/state') return testState({ boards: [testBoard({ holder: YOU })] })
+    if (path === '/api/modules') {
+      if (!server.modulesDown) return { modules: [TAB_MODULE] }
+      return new Response(JSON.stringify({ error: MODULES_DOWN }), { status: 500, headers: { 'content-type': 'application/json' } })
+    }
+    if (path === '/api/modules/sources') return { sources: [] }
+    return { modules: [] }
+  }) }
+  return server
+}
+
+const moduleRequests = (calls: Array<{ url: string }>) => calls.filter(call => call.url.endsWith('/api/modules')).length
+const frames = () => findAll(fakeDocument.body, element => element.nodeName === 'IFRAME')
+const moduleCards = () => findAll(fakeDocument.body, element => element.getAttribute('data-module-id') !== null).map(element => element.getAttribute('data-module-id'))
+
+/** Sends a change event and waits until the shell has read the module list again. */
+async function refreshVia(events: FakeEventSource, calls: Array<{ url: string }>) {
+  const before = moduleRequests(calls)
+  events.emit('changed', { board: null })
+  await waitFor(() => expect(moduleRequests(calls)).toBeGreaterThan(before))
+  await flush()
+  await flush()
+}
+
+describe('the shell when only the module list fails', () => {
+  it('keeps the last list, its tabs and console views, and toasts once per change to failing', async () => {
+    openPageAt('/')
+    const server = moduleBoardd()
+    await render(h(App))
+    await waitFor(() => expect(buttons('工作台视图')).toHaveLength(1))
+    expect(buttons('串口终端')).toHaveLength(1)
+    const [events] = FakeEventSource.opened
+    await click(button('工作台视图'))
+    expect(frames()).toHaveLength(1)
+
+    server.modulesDown = true
+    await refreshVia(events!, server.calls)
+    expect(buttons('工作台视图')).toHaveLength(1)
+    expect(frames()).toHaveLength(1)
+    await waitFor(() => expect(toasts()).toEqual([STALE_TOAST]))
+    await refreshVia(events!, server.calls)
+    expect(toasts()).toEqual([STALE_TOAST])
+    expect(buttons('工作台视图')).toHaveLength(1)
+    expect(frames()).toHaveLength(1)
+    expect(pageText()).not.toContain('与 boardd 的连接中断')
+
+    await click(button('板子'))
+    expect(buttons('串口终端')).toHaveLength(1)
+    await click(button('模块'))
+    await waitFor(() => expect(moduleCards()).toEqual(['viewer']))
+    expect(pageText()).not.toContain('还没有已安装的模块')
+    expect(pageText()).not.toContain('无法读取已安装的模块')
+
+    server.modulesDown = false
+    await refreshVia(events!, server.calls)
+    expect(toasts()).toEqual([STALE_TOAST])
+    server.modulesDown = true
+    await refreshVia(events!, server.calls)
+    await waitFor(() => expect(toasts()).toEqual([STALE_TOAST, STALE_TOAST]))
+  })
+
+  it('shows why a module list that was never read is missing, without a toast, and reads it on 重试', async () => {
+    openPageAt('/')
+    location.hash = '#modules'
+    const server = moduleBoardd()
+    server.modulesDown = true
+    await render(h(App))
+    await waitFor(() => expect(pageText()).toContain('无法读取已安装的模块'))
+    expect(pageText()).toContain(MODULES_DOWN)
+    expect(pageText()).not.toContain('还没有已安装的模块')
+    expect(pageText()).not.toContain('0 个已启用')
+    const [events] = FakeEventSource.opened
+    await refreshVia(events!, server.calls)
+    expect(pageText()).toContain('无法读取已安装的模块')
+    expect(toasts()).toEqual([])
+    expect(buttons('工作台视图')).toEqual([])
+
+    server.modulesDown = false
+    await click(button('重试'))
+    await waitFor(() => expect(moduleCards()).toEqual(['viewer']))
+    expect(pageText()).not.toContain('无法读取已安装的模块')
+    expect(buttons('工作台视图')).toHaveLength(1)
+    expect(toasts()).toEqual([])
   })
 })
