@@ -42,9 +42,9 @@ export const CONTRACTS: Record<string, ContractSpec> = {
     version: '1.0',
     about: '模块自己的持久状态',
     methods: {
-      get: { about: '读取模块状态', mutating: false, input: { type: 'object', properties: { key: { type: 'string', minLength: 1 } }, required: ['key'], additionalProperties: false } },
-      put: { about: '保存模块状态', mutating: false, input: { type: 'object', properties: { key: { type: 'string', minLength: 1 }, value: {}, secret: { type: 'boolean' } }, required: ['key', 'value'], additionalProperties: false } },
-      delete: { about: '删除模块状态', mutating: false, input: { type: 'object', properties: { key: { type: 'string', minLength: 1 } }, required: ['key'], additionalProperties: false } },
+      get: { about: '读取本模块的一条状态，secret 记录也返回值', mutating: false, input: { type: 'object', properties: { key: { type: 'string', minLength: 1 } }, required: ['key'], additionalProperties: false } },
+      put: { about: '保存本模块的一条状态，secret 表示值不在任何界面、日志或历史中显示', mutating: false, input: { type: 'object', properties: { key: { type: 'string', minLength: 1 }, value: {}, secret: { type: 'boolean' } }, required: ['key', 'value'], additionalProperties: false } },
+      delete: { about: '删除本模块的一条状态', mutating: false, input: { type: 'object', properties: { key: { type: 'string', minLength: 1 } }, required: ['key'], additionalProperties: false } },
     },
   },
   'module.events@1': {

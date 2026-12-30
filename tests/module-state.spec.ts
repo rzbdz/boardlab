@@ -8,9 +8,66 @@ import { ModuleManager } from '../src/server/modules/manager.ts'
 import { ModuleStateStore, MODULE_STATE_LIMITS } from '../src/server/modules/state-store.ts'
 import type { ModuleManifest } from '../src/server/modules/types.ts'
 
+const SECRET = 'tok-7f3a91c2-secret-marker'
+const KEY_ERROR = '模块状态的键无效：键以字母或数字开头，只能包含字母、数字和 _ . : / -，最长 128 个字符。'
+const RECORD_BYTES_ERROR = '模块状态的单条记录超过 64 KiB 的上限：请把值拆成更小的记录。'
+const RECORD_COUNT_ERROR = '模块状态的记录数超过 64 条的上限：请先删除不用的记录。'
+const MODULE_BYTES_ERROR = '模块状态的总大小超过 512 KiB 的上限：请先删除不用的记录或缩小记录。'
+const JSON_ERROR = '模块状态的值无法转换成 JSON：请只保存 JSON 能表示的值。'
+
 let directory: string
 beforeEach(() => { directory = mkdtempSync(join(tmpdir(), 'module-state-')) })
 afterEach(() => rmSync(directory, { recursive: true, force: true }))
+
+function thrown(run: () => unknown): Error {
+  try { run() } catch (error) { return error as Error }
+  throw new Error('expected an error')
+}
+
+/**
+ * A module process that talks `module.state@1` to boardd: each UI action sends one state request and answers with
+ * its result, or fails with the error message boardd returned.
+ */
+const STATE_MODULE = `
+import { createInterface } from 'node:readline'
+const SECRET = ${JSON.stringify(SECRET)}
+const waiting = new Map()
+let next = 1000
+const send = message => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\\n')
+const call = (method, input) => new Promise((resolve, reject) => {
+  const id = next++
+  waiting.set(id, { resolve, reject })
+  send({ id, method: 'module.state@1/' + method, params: { input } })
+})
+const actions = {
+  store: () => call('put', { key: 'credential', value: { token: SECRET }, secret: true }),
+  read: () => call('get', { key: 'credential' }),
+  forget: () => call('delete', { key: 'credential' }),
+  oversize: () => call('put', { key: 'credential', value: { token: SECRET, padding: 'x'.repeat(${MODULE_STATE_LIMITS.maxRecordBytes}) }, secret: true }),
+  badKey: () => call('put', { key: '../' + SECRET, value: SECRET, secret: true }),
+}
+createInterface({ input: process.stdin }).on('line', line => {
+  const message = JSON.parse(line)
+  if (message.method === undefined && waiting.has(message.id)) {
+    const pending = waiting.get(message.id)
+    waiting.delete(message.id)
+    if (message.error) pending.reject(new Error(message.error.message))
+    else pending.resolve(message.result)
+  } else if (typeof message.method === 'string' && message.method.startsWith('action/') && message.id !== undefined) {
+    Promise.resolve()
+      .then(() => actions[message.method.slice('action/'.length)]())
+      .then(result => send({ id: message.id, result }), error => send({ id: message.id, error: { code: -32000, message: error.message } }))
+  }
+})
+`
+
+function writeStateModule(modulesRoot: string, id: string): void {
+  const moduleDir = join(modulesRoot, 'misc', id)
+  mkdirSync(moduleDir, { recursive: true })
+  writeFileSync(join(moduleDir, 'index.mjs'), STATE_MODULE)
+  const manifest: ModuleManifest = { id, name: `State fixture ${id}`, category: 'misc', version: '1.0.0', entry: 'node index.mjs', contracts: ['module.state@1'] }
+  writeFileSync(join(moduleDir, 'manifest.json'), JSON.stringify(manifest))
+}
 
 describe('module state store', () => {
   it('isolates records by module and preserves values across database reopen', () => {
@@ -19,12 +76,15 @@ describe('module state store', () => {
     let store = new ModuleStateStore(db)
     store.put('alerts', 'rules/one', { enabled: true })
     store.put('feedback', 'rules/one', { enabled: false })
+    store.put('alerts', 'credential', { token: SECRET }, true)
     expect(store.get('alerts', 'rules/one')).toEqual({ value: { enabled: true }, present: true, secret: false })
+    expect(store.get('feedback', 'credential')).toEqual({ value: null, present: false, secret: false })
     db.close()
     db = openDatabase(file)
     store = new ModuleStateStore(db)
     expect(store.get('alerts', 'rules/one').value).toEqual({ enabled: true })
     expect(store.get('feedback', 'rules/one').value).toEqual({ enabled: false })
+    expect(store.get('alerts', 'credential')).toEqual({ value: { token: SECRET }, present: true, secret: true })
     db.close()
   })
 
@@ -34,62 +94,127 @@ describe('module state store', () => {
     store.put('quota', 'same', 'first')
     store.put('quota', 'same', 'second')
     expect(store.get('quota', 'same').value).toBe('second')
-    expect(() => store.put('quota', 'large', 'x'.repeat(MODULE_STATE_LIMITS.maxRecordBytes + 1))).toThrow(/record quota/)
     for (let index = 1; index < MODULE_STATE_LIMITS.maxRecords; index++) store.put('quota', `key-${index}`, index)
-    expect(() => store.put('quota', 'overflow', true)).toThrow(/record quota exceeded/)
+    expect(thrown(() => store.put('quota', 'overflow', SECRET, true)).message).toBe(RECORD_COUNT_ERROR)
     expect(store.delete('quota', 'same')).toBe(true)
     expect(store.delete('quota', 'same')).toBe(false)
     for (let index = 0; index < 8; index++) store.put('bytes', `chunk-${index}`, 'x'.repeat(60_000))
-    expect(() => store.put('bytes', 'overflow', 'x'.repeat(60_000))).toThrow(/module quota exceeded/)
+    expect(thrown(() => store.put('bytes', 'overflow', SECRET + 'x'.repeat(60_000), true)).message).toBe(MODULE_BYTES_ERROR)
+    expect(store.get('bytes', 'overflow').present).toBe(false)
     db.close()
   })
 
-  it('keeps secret records write-only and clears them when a module is uninstalled', () => {
+  it('rejects invalid keys and values in Chinese without echoing the key or the value', () => {
+    const db = openDatabase(join(directory, 'errors.sqlite'))
+    const store = new ModuleStateStore(db)
+    const errors = [
+      thrown(() => store.put('errors', `../${SECRET}`, SECRET, true)),
+      thrown(() => store.get('errors', '')),
+      thrown(() => store.delete('errors', 'x'.repeat(129))),
+      thrown(() => store.put('errors', 'large', SECRET + 'x'.repeat(MODULE_STATE_LIMITS.maxRecordBytes), true)),
+      thrown(() => store.put('errors', 'bigint', { token: SECRET, size: 1n }, true)),
+    ]
+    expect(errors.map(error => error.message)).toEqual([KEY_ERROR, KEY_ERROR, KEY_ERROR, RECORD_BYTES_ERROR, JSON_ERROR])
+    for (const error of errors) expect(error.message).not.toContain(SECRET)
+    db.close()
+  })
+
+  it('returns secret records to their module and clears them when the module is uninstalled', () => {
     const db = openDatabase(join(directory, 'secret.sqlite'))
     const modules = join(directory, 'modules')
-    const moduleDir = join(modules, 'misc', 'state-fixture')
-    mkdirSync(moduleDir, { recursive: true })
-    writeFileSync(join(moduleDir, 'index.mjs'), 'setInterval(() => {}, 1000)\n')
-    const manifest: ModuleManifest = { id: 'state-fixture', name: 'State fixture', category: 'misc', version: '1.0.0', entry: 'node index.mjs', contracts: ['module.state@1'] }
-    writeFileSync(join(moduleDir, 'manifest.json'), JSON.stringify(manifest))
+    writeStateModule(modules, 'state-fixture')
     const manager = new ModuleManager(modules, db, new Registry(), { managedRoot: join(directory, 'managed') })
-    manager.state.put('state-fixture', 'credential', { token: 'hidden-value' }, true)
-    expect(manager.state.get('state-fixture', 'credential')).toEqual({ value: null, present: true, secret: true })
-    manager.uninstall('state-fixture')
-    expect(manager.state.get('state-fixture', 'credential')).toEqual({ value: null, present: false, secret: false })
-    manager.stopAll()
-    db.close()
-  })
-
-  it('serves state contract requests from a module process over the manager IPC channel', async () => {
-    const db = openDatabase(join(directory, 'ipc.sqlite'))
-    const modules = join(directory, 'ipc-modules')
-    const moduleDir = join(modules, 'misc', 'state-ipc')
-    mkdirSync(moduleDir, { recursive: true })
-    writeFileSync(join(moduleDir, 'index.mjs'), `
-import { createInterface } from 'node:readline'
-const input = createInterface({ input: process.stdin })
-let actionId
-input.on('line', line => {
-  const message = JSON.parse(line)
-  if (message.method === 'action/roundtrip') {
-    actionId = message.id
-    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: 100, method: 'module.state@1/put', params: { input: { key: 'secret', value: 'hidden-value', secret: true } } }) + '\\n')
-  } else if (message.id === 100) {
-    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: 101, method: 'module.state@1/get', params: { input: { key: 'secret' } } }) + '\\n')
-  } else if (message.id === 101) {
-    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: actionId, result: message.result }) + '\\n')
-  }
-})
-`)
-    const manifest: ModuleManifest = { id: 'state-ipc', name: 'State IPC fixture', category: 'misc', version: '1.0.0', entry: 'node index.mjs', contracts: ['module.state@1'] }
-    writeFileSync(join(moduleDir, 'manifest.json'), JSON.stringify(manifest))
-    const manager = new ModuleManager(modules, db, new Registry())
     try {
-      await expect(manager.runAction('state-ipc', 'roundtrip')).resolves.toEqual({ value: null, present: true, secret: true })
+      manager.state.put('state-fixture', 'credential', { token: SECRET }, true)
+      expect(manager.state.get('state-fixture', 'credential')).toEqual({ value: { token: SECRET }, present: true, secret: true })
+      manager.uninstall('state-fixture')
+      expect(manager.state.get('state-fixture', 'credential')).toEqual({ value: null, present: false, secret: false })
     } finally {
       manager.stopAll()
       db.close()
     }
   })
+
+  it('round-trips a secret through a module process, across a restart, and never to another module', async () => {
+    const file = join(directory, 'ipc.sqlite')
+    const modules = join(directory, 'ipc-modules')
+    writeStateModule(modules, 'state-ipc')
+    writeStateModule(modules, 'state-other')
+    let db = openDatabase(file)
+    let manager = new ModuleManager(modules, db, new Registry())
+    try {
+      await expect(manager.runAction('state-ipc', 'store')).resolves.toEqual({ ok: true })
+      await expect(manager.runAction('state-ipc', 'read')).resolves.toEqual({ value: { token: SECRET }, present: true, secret: true })
+      await expect(manager.runAction('state-other', 'read')).resolves.toEqual({ value: null, present: false, secret: false })
+    } finally {
+      manager.stopAll()
+      db.close()
+    }
+
+    db = openDatabase(file)
+    manager = new ModuleManager(modules, db, new Registry())
+    try {
+      await expect(manager.runAction('state-ipc', 'read')).resolves.toEqual({ value: { token: SECRET }, present: true, secret: true })
+      await expect(manager.runAction('state-other', 'read')).resolves.toEqual({ value: null, present: false, secret: false })
+      await expect(manager.runAction('state-other', 'forget')).resolves.toEqual({ deleted: false })
+      await expect(manager.runAction('state-ipc', 'read')).resolves.toMatchObject({ present: true })
+      await expect(manager.runAction('state-ipc', 'oversize')).rejects.toThrow(RECORD_BYTES_ERROR)
+      await expect(manager.runAction('state-ipc', 'badKey')).rejects.toThrow(KEY_ERROR)
+      await expect(manager.runAction('state-ipc', 'forget')).resolves.toEqual({ deleted: true })
+      await expect(manager.runAction('state-ipc', 'read')).resolves.toEqual({ value: null, present: false, secret: false })
+    } finally {
+      manager.stopAll()
+      db.close()
+    }
+  }, 30_000)
+
+  it('keeps a secret out of the state, module, history and export answers of boardd', async () => {
+    const { BoardService } = await import('../src/server/service.ts')
+    const { serve } = await import('../src/server/http.ts')
+    const { BoardsClient } = await import('../src/shared/client.ts')
+    const file = join(directory, 'boardd.sqlite')
+    const modules = join(directory, 'boardd-modules')
+    writeStateModule(modules, 'state-http')
+    const hardware = { usb: () => [], serialAdapters: () => [], fastboot: { run: async () => '' } }
+
+    const start = async (name: string) => {
+      const db = openDatabase(file)
+      const service = new BoardService({ db, modulesDir: modules, hardware })
+      const socket = join(directory, `${name}.sock`)
+      const server = await serve(service, { port: 0, socketPath: socket, uiDir: null })
+      const stop = async () => { await server.close(); service.modulesManager.stopAll(); db.close() }
+      return { service, client: new BoardsClient(socket, 'user:troy'), stop }
+    }
+    const answers = async (client: InstanceType<typeof BoardsClient>) => {
+      const results = await Promise.all([
+        client.state(),
+        client.modules(),
+        client.module('state-http'),
+        client.call('GET', '/api/history?limit=1000'),
+        client.exportToml(),
+      ])
+      return results.map(result => typeof result === 'string' ? result : JSON.stringify(result))
+    }
+
+    let boardd = await start('first')
+    try {
+      await expect(boardd.client.runModuleAction('state-http', 'store')).resolves.toEqual({ ok: true })
+      await expect(boardd.client.runModuleAction('state-http', 'oversize')).rejects.toThrow(RECORD_BYTES_ERROR)
+      await expect(boardd.client.runModuleAction('state-http', 'badKey')).rejects.toThrow(KEY_ERROR)
+      const history = JSON.stringify(await boardd.client.call('GET', '/api/history?limit=1000'))
+      expect(history).toContain(RECORD_BYTES_ERROR)
+      expect(history).toContain(KEY_ERROR)
+      for (const answer of await answers(boardd.client)) expect(answer).not.toContain(SECRET)
+    } finally {
+      await boardd.stop()
+    }
+
+    boardd = await start('second')
+    try {
+      await expect(boardd.service.modulesManager.runAction('state-http', 'read')).resolves.toEqual({ value: { token: SECRET }, present: true, secret: true })
+      for (const answer of await answers(boardd.client)) expect(answer).not.toContain(SECRET)
+    } finally {
+      await boardd.stop()
+    }
+  }, 30_000)
 })
