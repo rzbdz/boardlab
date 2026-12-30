@@ -99,3 +99,10 @@
   gap: var(--space-2);
   flex-wrap: wrap;
 }
+
+
+.settings-frontend-list { display: grid; gap: var(--space-2); margin: 0; padding: 0; border: 0; }
+.settings-frontend-option { display: flex; align-items: flex-start; gap: var(--space-3); padding: var(--space-3); border: 1px solid var(--hairline); border-radius: var(--radius-control); cursor: pointer; }
+.settings-frontend-option:has(input:checked) { border-color: var(--accent); background: var(--accent-soft); }
+.settings-frontend-copy { display: grid; gap: 2px; }
+.settings-frontend-copy span { color: var(--fg-3); font-size: var(--text-sm); }

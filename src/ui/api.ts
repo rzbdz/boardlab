@@ -8,6 +8,15 @@ export function workbenchRoot(): string {
   return new URL('.', document.baseURI).pathname.replace(/\/api\/modules\/[^/]+\/ui\/.*$/, '/')
 }
 
+export function selectedFrontend(pathname: string): string {
+  const match = pathname.match(/\/api\/modules\/([^/]+)\/ui(?:\/|$)/)
+  return match ? decodeURIComponent(match[1]!) : ''
+}
+
+export function frontendPath(id: string): string {
+  return `${workbenchRoot()}?frontend=${encodeURIComponent(id)}`
+}
+
 const USER_KEY = 'boards.user'
 export function appPath(path: string): string {
   if (typeof document === 'undefined') return path
