@@ -1032,6 +1032,52 @@ describe('console without backend module', () => {
 })
 
 describe('boardd API', () => {
+  it('serves the UI and API below an explicit base path while preserving host and origin checks', async () => {
+    const svc = service()
+    const socketPath = join(dir, 'base-path.sock')
+    const uiDir = join(dir, 'ui')
+    mkdirSync(uiDir, { recursive: true })
+    writeFileSync(join(uiDir, 'index.html'), '<!doctype html><base href="./"><main>BoardLab</main>')
+    const port = 38000 + Math.floor(Math.random() * 1000)
+    const running = await serve(svc, { port, socketPath, uiDir, basePath: '/boardlab-mainline', origin: 'http://boardlab.example.test' })
+    try {
+      const root = await fetch(`http://127.0.0.1:${port}/api/state`)
+      expect(root.status).toBe(404)
+      const state = await fetch(`http://127.0.0.1:${port}/boardlab-mainline/api/state`)
+      expect(state.status).toBe(200)
+      const publicState = await state.json()
+      const socketClient = new BoardsClient(socketPath, 'user:local')
+      expect((await socketClient.state()).boards).toEqual(publicState.boards)
+      const page = await fetch(`http://127.0.0.1:${port}/boardlab-mainline/`)
+      expect(page.status).toBe(200)
+      expect(await page.text()).toContain('<base href="./">')
+      const redirect = await fetch(`http://127.0.0.1:${port}/boardlab-mainline`, { redirect: 'manual' })
+      expect(redirect.status).toBe(308)
+      expect(redirect.headers.get('location')).toBe('/boardlab-mainline/')
+      const allowedOrigin = await fetch(`http://127.0.0.1:${port}/boardlab-mainline/api/lock`, {
+        method: 'POST', headers: { Origin: 'http://boardlab.example.test' }, body: '{}',
+      })
+      expect(allowedOrigin.status).toBe(400)
+      const crossSite = await fetch(`http://127.0.0.1:${port}/boardlab-mainline/api/lock`, {
+        method: 'POST', headers: { Origin: 'http://evil.test' }, body: '{}',
+      })
+      expect(crossSite.status).toBe(403)
+      // Another local server on port 80 is a different site.
+      for (const Origin of ['http://localhost', 'http://127.0.0.1']) {
+        const local = await fetch(`http://127.0.0.1:${port}/boardlab-mainline/api/lock`, { method: 'POST', headers: { Origin }, body: '{}' })
+        expect(local.status).toBe(403)
+      }
+      const requestStatus = (host: string) => new Promise<number>((resolve, reject) => {
+        request({ host: '127.0.0.1', port, path: '/boardlab-mainline/api/state', headers: { Host: host } }, response => {
+          response.resume()
+          response.on('end', () => resolve(response.statusCode!))
+        }).on('error', reject).end()
+      })
+      expect(await requestStatus('evil.test')).toBe(403)
+      expect(await requestStatus('boardlab.example.test')).toBe(200)
+    } finally { await running.close() }
+  })
+
   it('serves the CLI over the Unix socket, listens on opted-in hosts and refuses foreign ones', async () => {
     const svc = service()
     const socketPath = join(dir, 'boardd.sock')
