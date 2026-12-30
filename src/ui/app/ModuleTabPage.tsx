@@ -1,6 +1,6 @@
 /** Seamless host frame for module-contributed custom navigation tabs (served from /api/modules/:id/ui/*). */
 import { useEffect, useRef, useState } from 'react'
-import { appPath } from '../api.ts'
+import { appPath, workbenchRoot } from '../api.ts'
 import { moduleContext } from './moduleContext.ts'
 
 export function ModuleTabPage({
@@ -27,11 +27,12 @@ export function ModuleTabPage({
   const frameRef = useRef<HTMLIFrameElement>(null)
   const initialThemeRef = useRef(theme)
   const relEntry = entry.replace(/^\/+/, '').replace(/^ui\//, '') || 'index.html'
+  const basePath = workbenchRoot()
   const src = appPath(`/api/modules/${encodeURIComponent(moduleId)}/ui/${relEntry}?theme=${initialThemeRef.current}`)
   const [loadedSrc, setLoadedSrc] = useState('')
   const ready = loadedSrc === src
   const sendContext = () => {
-    frameRef.current?.contentWindow?.postMessage(moduleContext(theme, user), window.location.origin)
+    frameRef.current?.contentWindow?.postMessage(moduleContext(theme, user, basePath), window.location.origin)
     frameRef.current?.contentWindow?.postMessage({ type: 'boardlab:theme', theme }, window.location.origin)
   }
 

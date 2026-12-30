@@ -362,6 +362,10 @@
 .modal-card.modal-md { max-width: 540px; }
 .modal-card.modal-lg { max-width: 680px; }
 
+/* The panel holds the focus only so that keys do not reach the page behind it; it is not a control. */
+.modal-card:focus-visible,
+.sheet:focus-visible { outline: none; }
+
 .modal-head {
   display: flex;
   align-items: flex-start;

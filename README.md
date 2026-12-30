@@ -136,6 +136,32 @@ systemctl --user enable --now boardd.service
 
 </details>
 
+#### A second instance on the same host
+
+To run a separate BoardLab next to the regular one, for example for another set of boards, give the second `boardd` its own `--port` and `--state-dir`. Slots, locks, modules and history live in the state directory, so the two instances share none of them. They also do not know each other's locks: register a board, its serial ports and its control slot in one instance only.
+
+Example `~/.config/systemd/user/boardd-second.service`, published at `https://lab.example/second/`:
+
+```ini
+[Unit]
+Description=BoardLab Daemon (boardd, second instance)
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/path/to/boardlab
+ExecStart=/usr/bin/env node /path/to/boardlab/dist/cli.js serve --port 38128 --state-dir %h/.local/state/boardlab-second --origin https://lab.example --base-path /second
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=default.target
+```
+
+Leave out `--origin` and `--base-path` when no reverse proxy is involved. Otherwise set up the proxy as described in [Behind a reverse proxy](#behind-a-reverse-proxy), with this instance's port and path.
+
+The CLI reaches this instance through its state directory: `boards list --state-dir ~/.local/state/boardlab-second`.
+
 ## Usage
 
 ### Web Interface
@@ -296,6 +322,8 @@ Hardware integrations and optional workbenches run as out-of-process modules sup
 | `remote` | Peer-to-peer board federation across BoardLab nodes (`remote-peer`) |
 
 Modules can declare configuration schemas, replaceable asset files, custom actions, top navigation tabs, board console views, and dynamic MCP tools (`mod_*`). Modules claiming the `console-backend` capability or sharing the same `exclusiveGroup` are mutually exclusive; all other modules can run concurrently.
+
+A module's sidebar page learns the theme, the viewing user and the deployment base path from the host; see [Module host context](docs/modules.md).
 
 ```sh
 boards module market --refresh

@@ -1,10 +1,12 @@
 /** Right inset Sheet with optional header menu and segmented control. */
-import { useEffect, type ReactNode } from 'react'
+import { useRef, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { IconButton } from './Button.tsx'
 import { IconMore, IconX } from './icons.tsx'
 import { Menu, type MenuItem } from './Menu.tsx'
 import { Segmented, type SegmentedOption } from './Segmented.tsx'
+import { useEscape } from './useEscape.ts'
+import { useReturnFocus } from './useReturnFocus.ts'
 
 export function Sheet<T extends string = string>({
   title,
@@ -27,18 +29,14 @@ export function Sheet<T extends string = string>({
   onClose: () => void
   children: ReactNode
 }) {
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose()
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [onClose])
+  const panelRef = useRef<HTMLElement>(null)
+  useEscape(onClose)
+  useReturnFocus(panelRef)
 
   return createPortal(
     <>
       <div className="sheet-scrim" onClick={onClose} aria-hidden="true" />
-      <aside className="sheet" role="dialog" aria-modal="true" aria-label={title}>
+      <aside ref={panelRef} tabIndex={-1} className="sheet" role="dialog" aria-modal="true" aria-label={title}>
         <header className="sheet-header">
           <div>
             <h2 className="sheet-title">{title}</h2>

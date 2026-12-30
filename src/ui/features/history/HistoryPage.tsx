@@ -17,8 +17,8 @@ import { buildHistoryEntries, groupHistoryByDay, type HistoryEntry } from './his
 import { HistoryLoader, initialHistoryLoadState } from './historyRecovery.ts'
 
 const PAGE_STEP = 50
-const kindLabels: Record<HistoryEntry['kind'], string> = { lease: '用板记录', action: '独立操作', scan: '扫描记录' }
-const kinds = Object.keys(kindLabels) as HistoryEntry['kind'][]
+
+const KIND_LABELS: Array<[HistoryEntry['kind'], string]> = [['lease', '使用板子'], ['action', '其他操作'], ['scan', '扫描']]
 
 export function HistoryPage() {
   const { you, refreshKey, navigate } = useShell()
@@ -59,19 +59,26 @@ export function HistoryPage() {
     return [...labels.entries()].sort((left, right) => left[1].localeCompare(right[1], 'zh-CN'))
   }, [entries, you])
 
-  const dayGroups = useMemo(() => groupHistoryByDay(filterHistory(entries, filters)), [entries, filters])
+  const filtered = useMemo(() => filterHistory(entries, filters), [entries, filters])
+  const dayGroups = useMemo(() => groupHistoryByDay(filtered), [filtered])
 
   const activeFilters = [
-    filters.kind && kindLabels[filters.kind],
+    filters.kind && KIND_LABELS.find(([kind]) => kind === filters.kind)![1],
     filters.failed && '只看失败',
     filters.board,
     filters.actor && (actorOptions.find(([key]) => key === filters.actor)?.[1] ?? filters.actor),
   ].filter(Boolean)
 
+  const filterLabel = activeFilters.length === 0
+    ? '筛选'
+    : activeFilters.length === 1
+      ? activeFilters[0]!
+      : `筛选（${activeFilters.length}）`
+
   const filterItems: MenuItem[] = [
-    { kind: 'section', label: '记录类型' },
+    { kind: 'section', label: '按类型' },
     { label: '全部类型', checked: !filters.kind, onSelect: () => setFilter('kind', '') },
-    ...kinds.map(kind => ({ label: kindLabels[kind], checked: filters.kind === kind, onSelect: () => setFilter('kind', kind) })),
+    ...KIND_LABELS.map(([kind, label]) => ({ label, checked: filters.kind === kind, onSelect: () => setFilter('kind', kind) })),
     { kind: 'separator' },
     { kind: 'section', label: '状态' },
     { label: '只看失败', checked: filters.failed, onSelect: () => setFilter('failed', !filters.failed) },
@@ -134,7 +141,7 @@ export function HistoryPage() {
               className="hist-filter-btn"
               onClick={toggle}
             >
-              <span>{activeFilters.length ? `筛选（${activeFilters.length}）` : '筛选'}</span>
+              <span>{filterLabel}</span>
               <IconChevronDown size={14} />
             </Button>
           )}

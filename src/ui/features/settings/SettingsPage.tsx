@@ -290,6 +290,7 @@ export function SettingsPage() {
                 className="input mono settings-minutes-input"
                 type="text"
                 inputMode="numeric"
+                pattern="[0-9]*"
                 autoComplete="off"
                 disabled={actionPending || !enabled}
                 aria-invalid={invalidInterval || undefined}

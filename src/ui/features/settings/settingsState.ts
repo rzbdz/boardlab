@@ -1,6 +1,7 @@
 import type { BoardlabUpdateInfo } from '../../../shared/types.ts'
 import { api } from '../../api.ts'
 
+/** Parse the module source sync interval entered in Settings. */
 export function parseSyncInterval(text: string): number | null {
   const trimmed = text.trim()
   if (!/^[0-9]+$/.test(trimmed)) return null
