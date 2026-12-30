@@ -8,7 +8,7 @@ function readDocumentTheme(): 'light' | 'dark' {
 }
 
 /**
- * Hands an Escape the module view left alone to the host page, where Dialog, Menu and Sheet decide what it closes.
+ * Hands an Escape the module view left alone to the host page, where `useEscape` gives it to the overlay opened last.
  * Listening in the bubble phase on the frame's window runs after the view's own handlers; a view that uses Escape
  * itself (a terminal sending it to the board) calls `preventDefault()` and keeps it. Returns the detach function,
  * or null when the frame's window cannot be reached.
