@@ -1,0 +1,179 @@
+/* boardlab · Modern: the modern page over a wallpaper, with Apple's two layers.
+
+   Look at this after `styles.css`: the layout is Modern's (this frontend copies it, so a change to Modern's layout is a
+   change here too). This file says what makes it *liquid*, following Apple's Materials guidance
+   (`references/hig/materials.md`, `liquid-glass.md`):
+
+   - **The content layer is not glass.** Panels, cards, list rows and tables are standard materials: the page's own
+     surface colour (`--tile`), let down by a little so the wallpaper shows through. That is why their text keeps the
+     contrast the palette gives it — dark text on a light grey, light text on a near-black — in both appearances.
+   - **The functional layer is glass.** The top bar, dialogs, drawers and popovers float above the content, blur what
+     scrolls beneath them, and take a rim and a hairline. `--lg-bar-blur` caps that blur and reaches 0 at strength 0.
+   - **The wallpaper** sits behind everything, blurred once on one static layer (never re-blurred per pane), and the
+     page's own ground is mixed over it. At strength 0 the ground is opaque and the page is Modern exactly.
+   - **Contrast first.** Under every text-bearing surface there is enough of the page's ground that small text keeps
+     its ratio; the wallpaper is felt at the edges of a pane, never where the words are. A person who asked for less
+     transparency (or more contrast) gets the flat, fully opaque page.
+
+   Everything here is a function of the `--lg-*` properties `liquid.ts` sets from one strength. */
+
+:root{
+  /* liquid.ts sets these on <html>; these are the defaults (strength 62) so the first paint is already the look. */
+  --lg-strength:62;--lg-s:.62;--lg-blur:15px;--lg-bar-blur:13px;--lg-rim:.42;
+  --lg-ground:84%;--lg-surface:96%;--lg-console:78%;--lg-radius:19px;
+  --lg-wall-base:#0b1020;
+  color-scheme:light;
+  /* The wallpaper's own ground colour, light and dark: what the page falls back to where the picture has not loaded. */
+}
+:root.dark{--lg-wall-base:#070a12}
+
+html{background:var(--lg-wall-base);min-height:100%}
+/* The page's ground, mixed over the wallpaper: no more transparent than the strength allows, so text never floats on a
+   picture. At strength 0 `--lg-ground` is 100% and this is exactly Modern's `--bg`. */
+body{min-height:100vh;background:color-mix(in srgb,var(--bg) var(--lg-ground),transparent)!important}
+
+/* ---- the wallpaper ---- */
+/* One fixed layer, carrying the picture and the blur. A static layer's `filter: blur` is painted once and cached by the
+   compositor; nothing re-blurs it while a person scrolls or while a console writes. `inset: -8%` keeps the blur's soft
+   edge off the window's rim. */
+.lg-wall{position:fixed;inset:0;z-index:-1;pointer-events:none;overflow:hidden;background:var(--lg-wall-base);background-position:center;background-size:cover}
+.lg-wall-img{position:absolute;inset:-8%;background-position:center;background-size:cover;background-repeat:no-repeat;filter:blur(var(--lg-blur));transform:scale(1.03)}
+
+/* ---- the content layer: standard materials, never glass ---- */
+/* A panel, a card, a row, a table: the page's own surface colour, only slightly let down, so whatever text sits on it
+   keeps the contrast the palette gives it. No backdrop-filter, no white film — the surface is the palette's. */
+/* The card is the board itself first: its state mask (below) is a wash over the palette's tile, never a replacement
+   for it, so a card keeps its own board drawing, its kind and its text. `--lg-card` is how much of the tile shows. */
+.panel,.tilebox,.slot,.slot-row,.prow,.mv-list>div,.mv-table,.mv-note,.fw,
+.first-steps li,.fl-map,.mk-detail,.term-item.on,.fl-advanced-state,.queued,.seg,.find,.mk-pick label,
+.lboots .panel,.fl-src button.on,.dialog,.drawer,.party-card,.pop,.menu .pop,.bswitch .pop{
+  background-color:color-mix(in srgb,var(--tile) var(--lg-surface),transparent);
+  -webkit-backdrop-filter:none;backdrop-filter:none;
+}
+/* A content surface carries the glass's own light: a soft highlight along its top edge, the pane catching the sky. The
+   blur is not repeated per pane (the wallpaper is already blurred); this is the rim and the edge, paint only. */
+.panel::before,.card:not(.mine):not(.by-agent):not(.attn)::before{
+  content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;z-index:0;
+  background:linear-gradient(180deg,color-mix(in srgb,var(--fg) calc(var(--lg-rim) * 6%),transparent),transparent 26%);
+}
+.panel>*, .card>*{position:relative;z-index:1}
+/* A panel and a card keep a fine edge so they read as one surface over the wallpaper: the palette's line, not a glow. */
+.panel,.card:not(.mine):not(.by-agent):not(.attn),.slot,.tilebox,.dialog,.drawer,.party-card,.mk-detail,.mv-table{
+  border-radius:var(--lg-radius);
+  box-shadow:0 1px 2px rgba(0,0,0,.05),0 10px 30px -22px rgba(0,0,0,.35);
+}
+:root.dark .panel,:root.dark .card,:root.dark .slot,:root.dark .tilebox,:root.dark .dialog,:root.dark .drawer,
+:root.dark .party-card,:root.dark .mk-detail,:root.dark .mv-table{box-shadow:0 1px 2px rgba(0,0,0,.35),0 10px 30px -22px rgba(0,0,0,.6)}
+/* The line the palette draws inside a surface stays visible over the let-down fill: a hairline, not a shadow ring. */
+.panel,.card:not(.mine):not(.by-agent):not(.attn),.slot,.tilebox,.dialog,.drawer,.party-card,.mk-detail,.mv-table{outline:1px solid color-mix(in srgb,var(--line) 78%,transparent);outline-offset:-1px}
+/* Small controls keep the palette's own fill; the film is only for the floating layer. Nothing here overrides a pill:
+   a card's own state (mine, an agent's) styles its pills, and a blanket rule would flatten them. */
+/* The dialogs, drawers and popovers are the functional layer (below), but they must not be lighter than the page: their
+   own glass is drawn over the same ground. */
+
+/* ---- the functional layer: the glass ---- */
+/* Only what floats above the content: the top bar, dialogs, drawers, popovers. It blurs what scrolls beneath it (a
+   real backdrop-filter, small and capped). Never change a surface's *positioning* here: styles.css owns it (the top bar
+   sticky, a dialog and a drawer fixed, a popover absolute), and overriding it once put the notification drawer at the
+   end of the document instead of over it (feedback #69). */
+.top,.dialog,.drawer,.pop,.menu .pop,.bswitch .pop,.party-card{
+  background-color:color-mix(in srgb,var(--bg) 94%,transparent)!important;
+  -webkit-backdrop-filter:blur(var(--lg-bar-blur)) saturate(1.3);
+  backdrop-filter:blur(var(--lg-bar-blur)) saturate(1.3);
+}
+/* A dialog, a drawer and a popover take a thin light rim along their top edge: the pane catching the sky. `isolation`
+   here contains the pseudo-element's blend without touching the box's own placement. */
+.dialog,.drawer,.pop,.menu .pop,.bswitch .pop,.party-card{isolation:isolate}
+.dialog::before,.drawer::before,.pop::before,.menu .pop::before,.bswitch .pop::before,.party-card::before{
+  content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;z-index:0;
+  background:linear-gradient(180deg,color-mix(in srgb,var(--fg) calc(var(--lg-rim) * 9%),transparent),transparent 30%);
+}
+.dialog>*,.drawer>*,.pop>*,.party-card>*{position:relative;z-index:1}
+.top{box-shadow:0 1px 0 color-mix(in srgb,var(--line) 80%,transparent),0 10px 30px -24px rgba(0,0,0,.5)}
+/* The bar's ground is the page's own, so it reads the same whichever way the appearance goes; a top bar never sits on a
+   bright picture alone. */
+/* The top bar takes no live blur: it sits over the console, which writes all the time, and re-blurring a full-width
+   strip on every written line is what makes a glass bar expensive. A near-opaque ground reads the same over the
+   wallpaper (feedback #67; the same reasoning styles.css already gives for its own bar). */
+.top{-webkit-backdrop-filter:none!important;backdrop-filter:none!important;background-color:color-mix(in srgb,var(--bg) 90%,transparent)!important}
+@supports not ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){
+  .dialog,.drawer,.pop,.menu .pop,.bswitch .pop,.party-card{background-color:color-mix(in srgb,var(--bg) 97%,transparent)!important}
+}
+
+/* ---- the console: the scheme's own surface, slightly glassed ---- */
+/* A terminal's colours are a person's chosen scheme; xterm draws text with them and, on this page, no background of its
+   own (`allowTransparency`, set on <html> before any console exists). The box behind it is the scheme's background, let
+   down so the wallpaper is felt behind the console but never under its glyphs: 100% at strength 0, ~80% at full
+   strength, or exactly what a person set with 设置 → 外观 → 串口透明 (`liquid.ts` folds that choice into `--lg-console`).
+   The console never takes a backdrop-filter.
+
+   The surface is painted once, on the pane that holds the console. It used to be painted on `.con`, the wrapper inside
+   it and xterm's root too — each one stacking the same let-down colour over the last — so at 79% the three read as
+   99.1% opaque and a person's transparency slider did nothing visible. The layers inside a painted pane (the wrapper,
+   xterm's own viewport/screen/rows) carry no fill of their own. */
+.con,.term-main,.term-none,.lboots,.logs,.lq{background-color:color-mix(in srgb,var(--console-bg,var(--term)) var(--lg-console),transparent)}
+/* xterm's own layers carry no fill of their own here, so the thinned box above is what a person sees through: its
+   stylesheet paints the viewport an opaque black by default, which would hide the glass the page put behind it. (xterm
+   sets the viewport to the theme's background too; with a transparent theme that is no fill, and this keeps the base
+   stylesheet's black from showing before the theme applies.) */
+.terminal .xterm-viewport,.terminal .xterm-screen,.terminal .xterm-rows,.term-screen .xterm-viewport,.term-screen .xterm-screen,.term-screen .xterm-rows,.float-shell .xterm-viewport,.float-shell .xterm-screen,.float-shell .xterm-rows{background-color:transparent!important}
+.loading{background-color:color-mix(in srgb,var(--console-bg,var(--bg)) 94%,transparent)}
+
+/* A person who asked for less transparency or more contrast gets Modern's flat page: no wallpaper, no film, no blur. */
+@media (prefers-reduced-transparency:reduce), (prefers-contrast:more){
+  .lg-wall{display:none}
+  body{background:var(--bg)!important}
+  .panel,.card,.tilebox,.slot,.slot-row,.prow,.mv-list>div,.mv-table,.mv-note,.fw,.first-steps li,.fl-map,.dialog,.drawer,.party-card,.pop,.mk-detail,.pill,.chip,.tag,.seg,.find,.queued,.top,.terminal,.term-main,.term-screen,.con,.logs{background-color:revert!important;-webkit-backdrop-filter:none!important;backdrop-filter:none!important}
+  /* A console whose fill was taken off its inner layers needs it back here: `revert` on the pane above would leave the
+     terminal on the page's flat white. */
+  .con,.term-main,.term-none,.logs,.lq{background-color:var(--console-bg,var(--term))!important}
+  .panel,.card,.tilebox,.slot,.slot-row,.prow,.mv-list>div,.mv-table,.mv-note,.fw,.first-steps li,.fl-map,.dialog,.drawer,.party-card,.pop,.mk-detail,.queued,.top{box-shadow:var(--shadow)!important;outline:none}
+  .dialog::before,.drawer::before,.pop::before,.menu .pop::before,.bswitch .pop::before,.party-card::before{display:none}
+}
+
+/* ---- the 外观 controls (the module's `modern.appearance` element) ---- */
+.lg-ctl{display:grid;gap:var(--gap-3)}
+.lg-row{display:grid;grid-template-columns:auto 1fr auto;align-items:center;gap:var(--gap-3)}
+.lg-row>span:first-child{font-size:12px;color:var(--sub);font-weight:600}
+.lg-range{appearance:none;-webkit-appearance:none;width:100%;height:26px;background:none;cursor:pointer}
+.lg-range::-webkit-slider-runnable-track{height:6px;border-radius:999px;background:linear-gradient(90deg,var(--fg) var(--lg-fill,60%),color-mix(in srgb,var(--fg) 18%,transparent) var(--lg-fill,60%))}
+.lg-range::-webkit-slider-thumb{-webkit-appearance:none;width:20px;height:20px;margin-top:-7px;border-radius:50%;background:var(--elev);box-shadow:0 1px 4px rgba(0,0,0,.35),inset 0 0 0 1px rgba(0,0,0,.06)}
+.lg-range::-moz-range-track{height:6px;border-radius:999px;background:color-mix(in srgb,var(--fg) 18%,transparent)}
+.lg-range::-moz-range-progress{height:6px;border-radius:999px;background:var(--fg)}
+.lg-range::-moz-range-thumb{width:20px;height:20px;border:0;border-radius:50%;background:var(--elev);box-shadow:0 1px 4px rgba(0,0,0,.35)}
+.lg-num{font:600 12px var(--mono);color:var(--sub);min-width:34px;text-align:right}
+.lg-walls{display:grid;grid-template-columns:repeat(auto-fill,minmax(108px,1fr));gap:var(--gap-2)}
+.lg-wall-pick{position:relative;display:grid;gap:5px;justify-items:center;padding:6px;border-radius:12px;background-color:color-mix(in srgb,var(--tile) 88%,transparent);outline:1px solid color-mix(in srgb,var(--line) 80%,transparent);outline-offset:-1px;font-size:11.5px;font-weight:600;color:var(--sub);cursor:pointer;transition:outline-color .15s,transform .12s}
+.lg-wall-pick:hover{transform:translateY(-1px)}
+.lg-wall-pick.on{outline:2px solid var(--fg);color:var(--fg)}
+.lg-thumb{width:100%;aspect-ratio:16/10;border-radius:8px;background-position:center;background-size:cover;outline:1px solid rgba(0,0,0,.12);outline-offset:-1px}
+.lg-thumb.none{display:grid;place-items:center;background:repeating-conic-gradient(rgba(127,127,127,.18) 0 25%,transparent 0 50%) 50%/12px 12px;color:var(--faint);font-size:16px}
+.lg-credit{font-size:11px;color:var(--faint);line-height:1.5}
+.lg-credit a{color:var(--sub);text-decoration:underline}
+
+/* ---- cards on a translucent page ---- */
+/* A card's surface is the tile let down by `--lg-surface`, then its state mask mixed on top at the same weight, so a
+   coloured card reads as one flat colour at half strength — and the board's own drawing (`.card .art`), which sits above
+   the surface and below the text, keeps showing through it. Nothing here paints over the picture. */
+.card{background:color-mix(in srgb,var(--tile) var(--lg-surface),transparent)}
+.card.mine{background:color-mix(in srgb,var(--primary) 88%,transparent);color:var(--primary-fg)}
+:root.dark .card.mine{background:color-mix(in srgb,#24262b var(--lg-surface),transparent);color:var(--fg)}
+.card.by-agent{--ag:#d97757;--ag-ink:color-mix(in srgb,var(--ag) 78%,#171a20);background:color-mix(in srgb,color-mix(in srgb,var(--ag) 12%,var(--tile)) var(--lg-surface),transparent)}
+.card.by-agent:hover,.card.by-agent:focus-visible{background:color-mix(in srgb,color-mix(in srgb,var(--ag) 17%,var(--tile)) var(--lg-surface),transparent)}
+:root.dark .card.by-agent{--ag-ink:color-mix(in srgb,var(--ag) 62%,#fff);background:color-mix(in srgb,color-mix(in srgb,var(--ag) 14%,var(--tile)) var(--lg-surface),transparent)}
+:root.dark .card.by-agent:hover,:root.dark .card.by-agent:focus-visible{background:color-mix(in srgb,color-mix(in srgb,var(--ag) 19%,var(--tile)) var(--lg-surface),transparent)}
+.card.attn{background:color-mix(in srgb,var(--attn-b) var(--lg-surface),transparent)}
+.card.empty,.card.proposal{background:transparent}
+/* The drawing is the board's own: on a coloured card it keeps its hue, a little stronger so the colour behind does not
+   eat it, and on a dark page it lightens rather than fades into the mask. */
+.card .art{opacity:.34;filter:saturate(1)}
+.card.by-agent .art,.card.attn .art{opacity:.42;filter:saturate(1.05)}
+.card.mine .art{opacity:.38}
+.card.free .art{opacity:.38}
+.card.gone .art{opacity:.18;filter:grayscale(.7)}
+
+/* A reduced-motion preference reaches the glass too: no pane morphs, and a wallpaper change is a cut, not a fade. */
+@media (prefers-reduced-motion: reduce){.lg-wall,.lg-wall-img{transition:none!important;animation:none!important}}
+
+/* The rim pseudo-element needs its box to be a containing block and its own stacking context. */
+.panel,.card{position:relative;isolation:isolate}

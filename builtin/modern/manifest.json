@@ -1,0 +1,10 @@
+{
+  "id": "modern",
+  "name": "Modern",
+  "category": "frontend",
+  "contracts": [],
+  "ui": {
+    "title": "Modern",
+    "frontend": { "version": 1, "entry": "index.html" }
+  }
+}

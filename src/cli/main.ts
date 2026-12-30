@@ -178,9 +178,17 @@ export async function main(argv: string[]) {
   if (command === 'serve') {
     const { startBoardd } = await import('../server/main.ts')
     const here = dirname(fileURLToPath(import.meta.url))
-    const uiDir = [join(here, 'builtin/simple-ui/ui'), join(here, '../../dist/builtin/simple-ui/ui'), join(here, 'ui'), join(here, '../../dist/ui')].find(dir => existsSync(join(dir, 'index.html'))) ?? null
+    const builtinDirs: Record<string, string[]> = {
+      'modern': [join(here, 'builtin/modern/ui'), join(here, '../../dist/builtin/modern/ui')],
+      'simple-ui': [join(here, 'builtin/simple-ui/ui'), join(here, '../../dist/builtin/simple-ui/ui')],
+    }
+    const anyBuiltin = (id: string) => builtinDirs[id]?.find(dir => existsSync(join(dir, 'index.html')))
+    // Private release: Modern is the default frontend; `--frontend` picks a built-in one (`modern`, `simple-ui`) or a
+    // module's workbench (then the built-in page stays as its fallback and the root redirects to the module).
+    const requested = flag('frontend') ?? 'modern'
+    const uiDir = anyBuiltin(requested) ?? anyBuiltin('simple-ui') ?? [join(here, 'ui'), join(here, '../../dist/ui')].find(dir => existsSync(join(dir, 'index.html'))) ?? null
     const hosts = (flag('host') ?? process.env.BOARDS_HOSTS)?.split(',').map(host => host.trim()).filter(Boolean)
-    const boardd = await startBoardd({ stateDir, port: flag('port') ? Number(flag('port')) : undefined, hosts, origin: flag('origin'), basePath: flag('base-path'), frontend: flag('frontend'), uiDir })
+    const boardd = await startBoardd({ stateDir, port: flag('port') ? Number(flag('port')) : undefined, hosts, origin: flag('origin'), basePath: flag('base-path'), frontend: anyBuiltin(requested) ? undefined : flag('frontend'), uiDir })
     console.log(`boardd 已启动：${boardd.hosts.map(host => `http://${host}:${boardd.port}/`).join('  ')}  socket ${socketPathFor(stateDir)}${uiDir ? '' : '（网页未构建）'}`)
     const stop = async () => { await boardd.close(); process.exit(0) }
     process.on('SIGINT', stop); process.on('SIGTERM', stop)

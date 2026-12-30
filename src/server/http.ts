@@ -8,7 +8,8 @@ import type { BoardEvent } from '../shared/types.ts'
 import { BoardMcpServer } from './mcp/http-transport.ts'
 import type { BoardMcpServerOptions } from './mcp/types.ts'
 import { BoardError, stripAnsi, type BoardService } from './service.ts'
-import { modernCompatGet } from './modern-compat.ts'
+import { BOOT_ID } from './modern-bff.ts'
+import { modernCompatGet, modernCompatPost } from './modern-compat.ts'
 
 const STATUS: Record<BoardError['code'], number> = { 'not-found': 404, invalid: 400, locked: 423, forbidden: 403, conflict: 409, hardware: 502 }
 const MIME: Record<string, string> = {
@@ -61,7 +62,7 @@ function originHosts(origin: string | undefined, port: number): string[] {
   return [...new Set([parsed.hostname, parsed.host, `${parsed.hostname}:${port}`])]
 }
 
-export function createApi(service: BoardService, basePath = ''): (request: IncomingMessage, response: ServerResponse, caller: Caller) => Promise<void> {
+export function createApi(service: BoardService, basePath = '', compat: { modern?: boolean } = {}): (request: IncomingMessage, response: ServerResponse, caller: Caller) => Promise<void> {
   const token = (body: any) => typeof body?.token === 'string' ? body.token : null
   const who = (caller: Caller, body: any) => ({ holder: caller.holder, token: token(body) })
   const routes: Record<string, Handler> = {
@@ -204,8 +205,15 @@ export function createApi(service: BoardService, basePath = ''): (request: Incom
     if (!pathname) return send(response, 404, { error: '没有这个地址' })
     const url = new URL(rawUrl)
     url.pathname = pathname
-    if (request.method === 'GET' && url.pathname === '/api/events') return streamEvents(service, response)
-    if (request.method === 'GET' && url.pathname === '/api/console') return streamConsole(service, url.searchParams, request, response)
+    if (request.method === 'GET' && url.pathname === '/api/events') {
+      return compat.modern ? streamModernEvents(service, response) : streamEvents(service, response)
+    }
+    if (request.method === 'GET' && url.pathname === '/api/console') {
+      return compat.modern ? streamModernConsole(service, url.searchParams, request, response) : streamConsole(service, url.searchParams, request, response)
+    }
+    if (compat.modern && request.method === 'GET' && url.pathname === '/api/logs/tail') {
+      return streamModernLogsTail(service, url.searchParams, response)
+    }
     if (request.method === 'POST' && (url.pathname === '/api/flash/upload' || url.pathname === '/api/boot/upload')) {
       return handleBinaryUpload(service, url.pathname === '/api/flash/upload' ? 'flash' : 'boot', url.searchParams, caller, request, response)
     }
@@ -223,9 +231,30 @@ export function createApi(service: BoardService, basePath = ''): (request: Incom
     }
     const route = routes[`${request.method} ${url.pathname}`]
     response.setHeader('Cache-Control', 'no-store')
-    if (!route && request.method === 'GET') {
-      const compatibility = await modernCompatGet(url.pathname, url.searchParams, service)
-      if (compatibility !== undefined) return void send(response, 200, compatibility)
+    if (request.method === 'GET') {
+      let compatibility: unknown
+      try {
+        compatibility = await modernCompatGet(url.pathname, url.searchParams, service, { holder: caller.holder, modern: compat.modern })
+      } catch (error) {
+        if (error instanceof BoardError) return void send(response, STATUS[error.code], { error: error.message, code: error.code })
+        return void send(response, 500, { error: (error as Error).message })
+      }
+      if (compatibility !== undefined) {
+        if (typeof compatibility === 'string') { response.setHeader('Content-Type', 'text/plain; charset=utf-8'); response.end(compatibility) }
+        else send(response, 200, compatibility)
+        return
+      }
+    }
+    if (!route && compat.modern && request.method === 'POST') {
+      try {
+        const body = await readJson(request)
+        const accepted = await modernCompatPost(url.pathname, body, { holder: caller.holder, token: typeof body?.token === 'string' ? body.token : null }, service)
+        if (accepted !== undefined) return void send(response, 200, accepted)
+        return void send(response, 404, { error: '没有这个接口' })
+      } catch (error) {
+        if (error instanceof BoardError) return void send(response, STATUS[error.code], { error: error.message, code: error.code })
+        return void send(response, 500, { error: (error as Error).message })
+      }
     }
     if (!route) return void send(response, 404, { error: '没有这个接口' })
     try {
@@ -296,6 +325,42 @@ async function streamConsole(service: BoardService, query: URLSearchParams, _req
   session.onOutput(data => write('output', format(decoder.decode(data, { stream: true }))))
   session.onClose(reason => { write('closed', reason); response.end() })
   response.on('close', () => session.close())
+}
+
+/** Events in the shape the Modern page listens for: a `hello` with this process's boot id, then each board change. */
+function streamModernEvents(service: BoardService, response: ServerResponse) {
+  const write = sse(response)
+  const listener = (event: BoardEvent) => write(event.type, event)
+  service.events.on('event', listener)
+  response.on('close', () => service.events.off('event', listener))
+  write('hello', { boot: BOOT_ID })
+}
+
+/** Console stream for the Modern page: the same session as mainline, with the hello/place framing its viewer expects. */
+async function streamModernConsole(service: BoardService, query: URLSearchParams, _request: IncomingMessage, response: ServerResponse) {
+  let session
+  try { session = await service.openConsole(query.get('board') ?? '', query.get('die') ?? undefined) }
+  catch (error) { return send(response, error instanceof BoardError ? STATUS[error.code] : 502, { error: (error as Error).message }) }
+  const format = (text: string) => stripAnsi(text)
+  const write = sse(response)
+  const epoch = `${query.get("board") ?? ""}:${query.get("die") ?? "die0"}:${BOOT_ID}`
+  write('hello', { boot: BOOT_ID, stamp: null })
+  write('place', { epoch, at: 0, lost: 0 })
+  const history = session.history.slice(-500).map(format)
+  write('history', history)
+  const decoder = new TextDecoder()
+  session.onOutput(data => write('output', format(decoder.decode(data, { stream: true }))))
+  session.onClose(reason => { write('closed', reason); response.end() })
+  response.on('close', () => session.close())
+}
+
+/** Log tail stream: the page asks for a board's buffered log; mainline has no incremental log buffer, so one hello. */
+async function streamModernLogsTail(service: BoardService, query: URLSearchParams, response: ServerResponse) {
+  const board = query.get('board') ?? ''
+  const lines = board ? await service.log(board, query.get('die') ?? undefined, 5000).catch(() => []) : []
+  const write = sse(response)
+  write('hello', { source: 'backend', base: 0, total: lines.length, origin: lines.length ? `buffer:${lines.length - 1}` : null, stamp: null })
+  write('history', lines.map(stripAnsi))
 }
 
 function serveStatic(uiDir: string, pathname: string, response: ServerResponse) {
@@ -379,17 +444,6 @@ async function handleBinaryUpload(
 /** The page always listens on loopback; extra hosts (such as a Tailscale address) are opt-in. */
 export async function serve(service: BoardService, options: ServeOptions): Promise<{ http: Server[], unix: Server, mcp: BoardMcpServer, close(): Promise<void> }> {
   const basePath = normalizeBasePath(options.basePath)
-  const api = createApi(service, basePath)
-  const unixApi = basePath ? createApi(service) : api
-  const mcp = new BoardMcpServer(service, service.mcpToolAdapter(), {
-    ...options.mcpOptions,
-    mcpToken: options.mcpToken ?? options.mcpOptions?.mcpToken,
-  })
-  const human = `user:${userInfo().username}`
-  const hosts = [...new Set(['127.0.0.1', ...(options.hosts ?? [])])]
-  const allowed = new Set([...hosts, 'localhost', ...originHosts(options.origin, options.port)].flatMap(host => [host, `${host}:${options.port}`]))
-  const isLoopbackHost = (host: string) => host === '127.0.0.1' || host === '::1' || host === 'localhost'
-
   const bundled = (() => {
     if (!options.uiDir) return null
     try {
@@ -402,6 +456,20 @@ export async function serve(service: BoardService, options: ServeOptions): Promi
     }
     return null
   })()
+
+  // The Modern build speaks better-boardlab's wire shapes: the HTTP API reshapes mainline's answers for it. The CLI's
+  // Unix socket keeps mainline's own shapes.
+  const modern = bundled?.id === 'modern' || options.frontend === 'modern'
+  const api = createApi(service, basePath, { modern })
+  const unixApi = createApi(service, '', { modern: false })
+  const mcp = new BoardMcpServer(service, service.mcpToolAdapter(), {
+    ...options.mcpOptions,
+    mcpToken: options.mcpToken ?? options.mcpOptions?.mcpToken,
+  })
+  const human = `user:${userInfo().username}`
+  const hosts = [...new Set(['127.0.0.1', ...(options.hosts ?? [])])]
+  const allowed = new Set([...hosts, 'localhost', ...originHosts(options.origin, options.port)].flatMap(host => [host, `${host}:${options.port}`]))
+  const isLoopbackHost = (host: string) => host === '127.0.0.1' || host === '::1' || host === 'localhost'
 
   const workbench = (id: string): string | null => {
     if (id === bundled?.id) return null
@@ -444,9 +512,14 @@ export async function serve(service: BoardService, options: ServeOptions): Promi
     }
     if (request.method === 'GET' && pathname === '/api/frontends') {
       response.setHeader('Cache-Control', 'no-store')
+      if (modern) {
+        const list = frontendList().map(item => ({ name: item.id || 'modern', title: item.name }))
+        const current = list.some(item => item.name === 'modern') ? 'modern' : list[0]?.name ?? 'modern'
+        return send(response, 200, { default: current, current, frontends: list })
+      }
       return send(response, 200, { frontends: frontendList() })
     }
-    if (pathname.startsWith('/api/')) {
+    if (pathname === '/api' || pathname.startsWith('/api/')) {
       if (options.extraHandler) {
         void Promise.resolve(options.extraHandler(request, response, { holder, local: false })).then(handled => {
           if (!handled) void api(request, response, { holder, local: false })
