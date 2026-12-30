@@ -335,6 +335,7 @@ describe('BoardLab MCP server (Streamable HTTP & stdio)', () => {
       version: '0.1.0',
       entry: 'node index.mjs',
       contracts: ['lab.telemetry@1'],
+      ui: { title: 'Telemetry Sensor', actions: [{ id: 'publish_dynamic', label: 'Publish runtime tools' }] },
       mcp: {
         tools: [
           {

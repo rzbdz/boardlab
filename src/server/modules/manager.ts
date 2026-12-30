@@ -1008,9 +1008,18 @@ export class ModuleManager {
     return item.provider.callMcpTool(toolName, params)
   }
 
+  /** Accepts only the actions the module declares in `ui.actions` or published with `$/uiActions`. */
+  assertAction(id: string, action: string): void {
+    const item = this.modules.get(id)
+    if (!item) throw new Error(`没有找到模块：${id}`)
+    const declared = [...(item.manifest.ui?.actions ?? []), ...(this.dynamicActions.get(id) ?? [])]
+    if (!declared.some(entry => entry.id === action)) throw new Error(`模块 ${id} 未声明操作：${action}`)
+  }
+
   async runAction(id: string, action: string, params: Record<string, unknown> = {}): Promise<unknown> {
     const item = this.modules.get(id)
     if (!item) throw new Error(`没有找到模块：${id}`)
+    this.assertAction(id, action)
     if (!this.enabledSet.has(id) || !item.provider) throw new Error(`模块 ${id} 未启用`)
     return item.provider.customAction(action, params)
   }

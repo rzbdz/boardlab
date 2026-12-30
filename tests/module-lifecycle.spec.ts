@@ -68,6 +68,7 @@ function writeModule(root: string, id: string, markers: string[] = [], options: 
     id, name: id, category: 'misc', version: '1.0.0',
     entry: options.entry ?? 'node index.mjs',
     contracts: options.contracts ?? ['module.events@1'],
+    ui: { title: id, actions: ['read', 'subscribe', 'state'].map(action => ({ id: action, label: action })) },
   }))
   for (const marker of markers) writeFileSync(join(dir, marker), '')
   return dir

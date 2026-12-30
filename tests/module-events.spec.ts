@@ -66,7 +66,10 @@ function writeModule(id: string, types: string[], contracts = ['module.events@1'
   mkdirSync(dir, { recursive: true })
   writeFileSync(join(dir, 'index.mjs'), EVENT_MODULE)
   writeFileSync(join(dir, 'types.json'), JSON.stringify(types))
-  const manifest: ModuleManifest = { id, name: id, category: 'misc', version: '1.0.0', entry: `${process.execPath} index.mjs`, contracts }
+  const manifest: ModuleManifest = {
+    id, name: id, category: 'misc', version: '1.0.0', entry: `${process.execPath} index.mjs`, contracts,
+    ui: { title: id, actions: [{ id: 'read', label: 'read' }, { id: 'hold', label: 'hold' }] },
+  }
   writeFileSync(join(dir, 'manifest.json'), JSON.stringify(manifest))
   return dir
 }

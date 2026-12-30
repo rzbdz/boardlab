@@ -66,7 +66,8 @@ function writeStateModule(modulesRoot: string, id: string): void {
   const moduleDir = join(modulesRoot, 'misc', id)
   mkdirSync(moduleDir, { recursive: true })
   writeFileSync(join(moduleDir, 'index.mjs'), STATE_MODULE)
-  const manifest: ModuleManifest = { id, name: `State fixture ${id}`, category: 'misc', version: '1.0.0', entry: 'node index.mjs', contracts: ['module.state@1'] }
+  const actions = ['request', 'store', 'read', 'forget', 'oversize', 'badKey'].map(action => ({ id: action, label: action }))
+  const manifest: ModuleManifest = { id, name: `State fixture ${id}`, category: 'misc', version: '1.0.0', entry: 'node index.mjs', contracts: ['module.state@1'], ui: { title: id, actions } }
   writeFileSync(join(moduleDir, 'manifest.json'), JSON.stringify(manifest))
 }
 

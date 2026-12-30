@@ -817,6 +817,7 @@ rl.on('line', (line) => {
         version: '0.1.0',
         entry: 'node index.mjs',
         contracts: ['lab.power@1'],
+        ui: { title: 'Dev Power', actions: [{ id: 'ping', label: 'Ping' }] },
       }))
       writeFileSync(join(devDir, 'index.mjs'), `
 import { createInterface } from 'node:readline';
@@ -841,6 +842,7 @@ createInterface({ input: process.stdin }).on('line', (l) => {
         version: '0.2.0',
         entry: 'node index.mjs',
         contracts: ['lab.power@1'],
+        ui: { title: 'Dev Power', actions: [{ id: 'ping', label: 'Ping' }] },
       }))
       writeFileSync(join(devDir, 'index.mjs'), `
 import { createInterface } from 'node:readline';
