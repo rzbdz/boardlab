@@ -136,6 +136,32 @@ systemctl --user enable --now boardd.service
 
 </details>
 
+#### 在同一台主机上运行第二个实例
+
+如果要在常规实例之外再运行一套独立的 BoardLab（例如管理另一组板子），给第二个 `boardd` 指定单独的 `--port` 和 `--state-dir`。槽位、锁、模块和历史都保存在状态目录里，因此两个实例互不共享。它们也不知道对方的锁：同一块板子以及它的串口和控制槽位，只能登记在其中一个实例里。
+
+`~/.config/systemd/user/boardd-second.service` 示例，发布在 `https://lab.example/second/`：
+
+```ini
+[Unit]
+Description=BoardLab Daemon (boardd, second instance)
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/path/to/boardlab
+ExecStart=/usr/bin/env node /path/to/boardlab/dist/cli.js serve --port 38128 --state-dir %h/.local/state/boardlab-second --origin https://lab.example --base-path /second
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=default.target
+```
+
+不经过反向代理时，去掉 `--origin` 和 `--base-path`。需要反向代理时，按[通过反向代理发布](#通过反向代理发布)配置，换成本实例的端口和路径。
+
+命令行通过状态目录连接这个实例：`boards list --state-dir ~/.local/state/boardlab-second`。
+
 ## 使用指南
 
 ### Web 界面
