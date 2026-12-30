@@ -17,17 +17,17 @@ import {
   StatusDot,
   type SegmentedOption,
 } from '../../components/index.ts'
-import { findActiveConsoleModules } from '../modules/moduleHelpers.tsx'
+import { boardConsoleTabs } from './boardConsole.ts'
 import { buildBoardMenu } from './boardMenu.ts'
 import { BoardPromptDialog, type BoardPrompt } from './BoardPromptDialog.tsx'
-import { BoardSheet, type BoardSheetTab } from './BoardSheet.tsx'
+import { BoardSheet } from './BoardSheet.tsx'
+import type { BoardSheetTab } from './boardConsole.ts'
 import { getBoardRowMeta, groupBoards, holderOn } from './boardState.ts'
 
 export function BoardsPage() {
   const { state, modules, you, busy, subRoute, run, confirm, navigate } = useShell()
-  const consoleModules = findActiveConsoleModules(modules)
-  const hasConsole = consoleModules.length > 0
-  const consoleLabel = consoleModules[0]?.manifest.ui?.consoleView?.label || '控制台'
+  const hasConsole = boardConsoleTabs(modules, true).length > 0
+  const consoleLabel = boardConsoleTabs(modules, true)[0]?.label || '控制台'
   const [sheet, setSheet] = useState<{ boardName: string, tab: BoardSheetTab } | null>(null)
   const [prompt, setPrompt] = useState<BoardPrompt | null>(null)
 
