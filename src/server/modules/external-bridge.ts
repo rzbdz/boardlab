@@ -100,7 +100,7 @@ export class ExternalBoardBridge {
       this.sseReq.destroy()
       this.sseReq = null
     }
-    const req = httpRequest({ socketPath: this.socketPath, method: 'GET', path: '/events',  }, response => {
+    const req = httpRequest({ socketPath: this.socketPath, method: 'GET', path: '/events' }, response => {
       if (this.stopped) {
         response.destroy()
         return
@@ -350,7 +350,7 @@ export class ExternalBoardBridge {
         for (const fn of closeListeners) fn(reason)
       }
 
-      const req = httpRequest({ socketPath: this.socketPath, method: 'GET', path: `/boards/console?${q.toString()}`,  }, response => {
+      const req = httpRequest({ socketPath: this.socketPath, method: 'GET', path: `/boards/console?${q.toString()}` }, response => {
         const status = response.statusCode ?? 500
         if (status >= 400) {
           const chunks: Buffer[] = []

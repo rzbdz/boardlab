@@ -3,7 +3,6 @@
 import type { Board } from '../../shared/types.ts'
 
 export const EXTERNAL_BOARDS_PROTOCOL = 'boardlab.external-boards/1'
-export const EXTERNAL_BOARDS_PROTOCOL_HEADER = 'x-boardlab-external-boards'
 
 export function parseExternalBoards(value: unknown): Board[] | null {
   if (!value || typeof value !== 'object' || !Array.isArray((value as { boards?: unknown }).boards)) return null
