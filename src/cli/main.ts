@@ -156,6 +156,13 @@ export function serveBanner(hosts: string[], port: number, basePath: string, soc
   return `boardd 已启动：${hosts.map(host => `http://${host}:${port}${basePath}/`).join('  ')}  socket ${socketPath}${uiBuilt ? '' : '（网页未构建）'}`
 }
 
+/** The `boards serve` flags as `startBoardd` options. */
+export function serveOptions(flags: Args['flags'], stateDir: string, uiDir: string | null) {
+  const flag = (name: string) => { const value = flags.get(name); return typeof value === 'string' ? value : undefined }
+  const hosts = (flag('host') ?? process.env.BOARDS_HOSTS)?.split(',').map(host => host.trim()).filter(Boolean)
+  return { stateDir, port: flag('port') ? Number(flag('port')) : undefined, hosts, origin: flag('origin'), basePath: flag('base-path'), uiDir, frontend: flag('frontend') }
+}
+
 export async function main(argv: string[]) {
   const { positional, flags, multi } = parseArgs(argv)
   const [command, ...rest] = positional
@@ -169,8 +176,7 @@ export async function main(argv: string[]) {
     const { startBoardd } = await import('../server/main.ts')
     const here = dirname(fileURLToPath(import.meta.url))
     const uiDir = [join(here, 'builtin/simple-ui/ui'), join(here, '../../dist/builtin/simple-ui/ui'), join(here, 'ui'), join(here, '../../dist/ui')].find(dir => existsSync(join(dir, 'index.html'))) ?? null
-    const hosts = (flag('host') ?? process.env.BOARDS_HOSTS)?.split(',').map(host => host.trim()).filter(Boolean)
-    const boardd = await startBoardd({ stateDir, port: flag('port') ? Number(flag('port')) : undefined, hosts, origin: flag('origin'), basePath: flag('base-path'), uiDir, frontend: flag('frontend') })
+    const boardd = await startBoardd(serveOptions(flags, stateDir, uiDir))
     const { normalizeBasePath } = await import('../server/http.ts')
     console.log(serveBanner(boardd.hosts, boardd.port, normalizeBasePath(flag('base-path')), socketPathFor(stateDir), Boolean(uiDir)))
     const stop = async () => { await boardd.close(); process.exit(0) }

@@ -6,9 +6,10 @@ import { openDatabase } from './db.ts'
 import { fastbootTool, listSerialAdapters, listUsb } from './hardware.ts'
 import { serve } from './http.ts'
 import { BoardService } from './service.ts'
-import { createGitUpdateDriver } from './updates.ts'
+import { createGitUpdateDriver, type UpdateDriver } from './updates.ts'
 
-export async function startBoardd(options: { stateDir: string, port?: number, hosts?: string[], origin?: string, basePath?: string, uiDir?: string | null, frontend?: string, modulesDir?: string | null }) {
+/** `updateDriver: null` runs without update checks, which read the checkout's git remote. */
+export async function startBoardd(options: { stateDir: string, port?: number, hosts?: string[], origin?: string, basePath?: string, uiDir?: string | null, frontend?: string, modulesDir?: string | null, updateDriver?: UpdateDriver | null }) {
   const db = openDatabase(join(options.stateDir, 'boards.sqlite'))
   const socketPath = socketPathFor(options.stateDir)
   const service = new BoardService({
@@ -18,7 +19,7 @@ export async function startBoardd(options: { stateDir: string, port?: number, ho
     managedModulesDir: join(options.stateDir, 'modules'),
     stateDir: options.stateDir,
     socketPath,
-    updateDriver: createGitUpdateDriver(),
+    updateDriver: options.updateDriver === undefined ? createGitUpdateDriver() : options.updateDriver ?? undefined,
   })
   // Pick up controller slot changes made while boardd was down from any enabled control module with a discover action.
   void service.discoverControlSlots('boardd')
