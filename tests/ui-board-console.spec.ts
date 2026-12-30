@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { button, cleanup, click, fakeDocument, FakeEventSource, findAll, h, openPageAt, render, stubFetch, tabLabels, textOf } from './helpers/ui-dom.ts'
+import { button, cleanup, click, fakeDocument, FakeEventSource, findAll, h, openPageAt, press, render, stubFetch, tabLabels, textOf } from './helpers/ui-dom.ts'
 import type { Board, ModuleInfo } from '../src/shared/types.ts'
 import { boardConsoleTabs } from '../src/ui/features/boards/boardConsole.ts'
 import { BoardsPage } from '../src/ui/features/boards/BoardsPage.tsx'
@@ -180,5 +180,47 @@ describe('board sheet', () => {
     await sheet(testBoard({ holder: YOU }), 'console:removed', [VIEWER])
     expect(sheetTabs()).toEqual(['概览', '控制台', '日志', '连接'])
     expect(activeTab()).toBe('控制台')
+  })
+})
+
+describe('board card keys', () => {
+  const card = () => findAll(fakeDocument.body, element => element.getAttribute('data-board') === 'b')[0]!
+
+  async function freeBoard() {
+    stubFetch(() => ({ lines: [] }))
+    await render(inShell(h(BoardsPage), { state: testState({ boards: [testBoard()] }) }))
+  }
+
+  it('open the sheet with Enter or Space pressed on the card itself', async () => {
+    for (const key of ['Enter', ' ']) {
+      await freeBoard()
+      const event = await press(card(), key)
+      expect(sheetTabs()).toContain('概览')
+      expect(activeTab()).toBe('概览')
+      expect(event.defaultPrevented).toBe(true)
+      await cleanup()
+    }
+  })
+
+  it('leave Enter and Space on 拿锁, the ⋯ button and a menu item to that control', async () => {
+    await freeBoard()
+    const more = button('b 更多操作')
+    for (const key of ['Enter', ' ']) {
+      for (const control of [button('拿锁'), more]) {
+        const event = await press(control, key)
+        expect(event.defaultPrevented).toBe(false)
+        expect(sheetTabs()).toEqual([])
+      }
+    }
+    await click(more)
+    const items = findAll(fakeDocument.body, isMenuItem)
+    expect(items.map(textOf)).toContain('拿锁')
+    for (const key of ['Enter', ' ']) {
+      for (const item of items) {
+        const event = await press(item, key)
+        expect(event.defaultPrevented).toBe(false)
+        expect(sheetTabs()).toEqual([])
+      }
+    }
   })
 })

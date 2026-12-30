@@ -3,7 +3,7 @@ import { useMemo, type KeyboardEvent } from 'react'
 import type { MarketModule, ModuleInfo, ModuleUpdateItem } from '../../../shared/types.ts'
 import { api } from '../../api.ts'
 import { useShell } from '../../app/context.ts'
-import { Button, EmptyState, Panel, Switch } from '../../components/index.ts'
+import { Button, EmptyState, isOwnActivationKey, Panel, Switch } from '../../components/index.ts'
 import { findConflictingEnabledModules, findUpdateOffer, localInstallBadge, moduleIcon } from './moduleHelpers.tsx'
 import { installedDiscovery } from './moduleDiscovery.ts'
 import { ModuleFilterBar, NoMatches, useModuleFilter } from './ModuleFilter.tsx'
@@ -47,7 +47,7 @@ export function InstalledGrid({
   }
 
   const handleCardKey = (event: KeyboardEvent<HTMLDivElement>, id: string) => {
-    if (event.key === 'Enter' || event.key === ' ') {
+    if (isOwnActivationKey(event)) {
       event.preventDefault()
       onSelect(id)
     }

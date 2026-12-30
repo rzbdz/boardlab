@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { cleanup, click, fakeDocument, findAll, h, render, stubFetch, textOf, typeInto, type FakeElement } from './helpers/ui-dom.ts'
+import { cleanup, click, fakeDocument, findAll, h, press, render, stubFetch, textOf, typeInto, type FakeElement } from './helpers/ui-dom.ts'
 import type { MarketModule, ModuleInfo } from '../src/shared/types.ts'
 import { InstalledGrid } from '../src/ui/features/modules/InstalledGrid.tsx'
 import { MarketList } from '../src/ui/features/modules/MarketList.tsx'
@@ -125,5 +125,28 @@ describe('module market list', () => {
     await renderMarket()
     await click(categoryTabs('按分类筛选模块市场')[1]!)
     expect(shown('data-market-id')).toEqual(['ha-power'])
+  })
+})
+
+describe('installed module cards', () => {
+  it('open with Enter or Space pressed on the card, and leave the keys on the switch to the switch', async () => {
+    stubFetch(() => ({}))
+    const selected: string[] = []
+    await render(inShell(h(InstalledGrid, {
+      modules: INSTALLED, market: [], updateById: new Map(),
+      onSelect: id => { selected.push(id) }, onOpenMarket: () => {}, onOpenLocal: () => {}, onReload: async () => {},
+    })))
+    const [card] = findAll(fakeDocument.body, element => element.getAttribute('data-module-id') === 'scan-tools')
+    const [toggle] = findAll(card!, element => element.getAttribute('role') === 'switch')
+    for (const key of ['Enter', ' ']) {
+      const event = await press(toggle!, key)
+      expect(event.defaultPrevented).toBe(false)
+    }
+    expect(selected).toEqual([])
+    for (const key of ['Enter', ' ']) {
+      const event = await press(card!, key)
+      expect(event.defaultPrevented).toBe(true)
+    }
+    expect(selected).toEqual(['scan-tools', 'scan-tools'])
   })
 })
