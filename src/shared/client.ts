@@ -3,7 +3,7 @@ import { request } from 'node:http'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type {
-  BoardDetail, FastbootStatus, Lease, LocalModulePreview, LockResult, MarketModule, ModuleConfigState, ModuleInfo, ModuleSource, ModuleUiFileState, Scan, SendResult, Slot, State, TargetDetail, TargetSummary, UpdateChannel, UpdatesSummary, UpgradeResult,
+  BoardDetail, FastbootStatus, Lease, LocalModulePreview, LockResult, MarketModule, ModuleConfigState, ModuleInfo, ModuleRequest, ModuleSource, ModuleUiFileState, Scan, SendResult, Slot, State, TargetDetail, TargetSummary, UpdateChannel, UpdatesSummary, UpgradeResult,
 } from './types.ts'
 import type { LeaseClaims } from '../kernel/provider.ts'
 import type { RunRecord } from '../kernel/runs.ts'
@@ -83,6 +83,9 @@ export class BoardsClient {
   removeBoard(name: string) { return this.call<{ ok: true }>('POST', '/api/boards/remove', { name }) }
   exportToml() { return this.call<string>('GET', '/api/export.toml') }
   modules() { return this.call<{ modules: ModuleInfo[] }>('GET', '/api/modules') }
+  moduleRequests() { return this.call<{ requests: ModuleRequest[] }>('GET', '/api/modules/requests') }
+  answerModuleRequest(id: string, answer: string) { return this.call<ModuleRequest>('POST', '/api/modules/requests/answer', { id, answer }) }
+  cancelModuleRequest(id: string) { return this.call<ModuleRequest>('POST', '/api/modules/requests/cancel', { id }) }
   module(id: string) { return this.call<ModuleInfo>('GET', `/api/module?id=${encodeURIComponent(id)}`) }
   toggleModule(id: string, enabled?: boolean) { return this.call<ModuleInfo>('POST', '/api/modules/toggle', { id, enabled }) }
   moduleConfig(id: string) { return this.call<ModuleConfigState>('GET', `/api/modules/config?id=${encodeURIComponent(id)}`) }

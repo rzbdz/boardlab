@@ -1,13 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { spawn } from 'node:child_process'
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { openDatabase } from '../src/server/db.ts'
+import { serve } from '../src/server/http.ts'
 import { Registry } from '../src/kernel/registry.ts'
 import { ModuleManager } from '../src/server/modules/manager.ts'
 import { ModuleRequestStore } from '../src/server/modules/request-store.ts'
 import type { ModuleManifest } from '../src/server/modules/types.ts'
 import { BoardError, BoardService } from '../src/server/service.ts'
+import { BoardsClient } from '../src/shared/client.ts'
+import { freePort } from './helpers/ports.ts'
 
 let directory: string
 beforeEach(() => { directory = mkdtempSync(join(tmpdir(), 'module-requests-')) })
@@ -342,3 +346,130 @@ process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: 100, method: 'module.r
     }
   }, 15_000)
 })
+
+function cli(args: string[], stateDir: string): Promise<{ status: number | null, stdout: string, stderr: string }> {
+  const child = spawn(process.execPath, [resolve('dist/cli.js'), ...args, '--state-dir', stateDir], {
+    env: { PATH: process.env.PATH ?? '', HOME: directory, USER: 'alice' },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  })
+  let stdout = ''
+  let stderr = ''
+  child.stdout.on('data', chunk => { stdout += chunk })
+  child.stderr.on('data', chunk => { stderr += chunk })
+  return new Promise((done, fail) => {
+    child.on('error', fail)
+    child.on('close', status => done({ status, stdout, stderr }))
+  })
+}
+
+describe('module request person surfaces', () => {
+  it('lists, answers and cancels requests over HTTP and the CLI, rejecting agents', async () => {
+    const modules = installRequestFixture()
+    const stateDir = join(directory, 'surface')
+    mkdirSync(stateDir, { recursive: true })
+    const db = openDatabase(join(stateDir, 'boards.sqlite'))
+    const svc = new BoardService({
+      db,
+      modulesDir: modules,
+      hardware: { usb: () => [], serialAdapters: () => [], fastboot: { run: async () => '' } },
+    })
+    const port = await freePort()
+    const socketPath = join(stateDir, 'boardd.sock')
+    const server = await serve(svc, { port, socketPath, uiDir: null })
+    try {
+      const pending = await waitFor(async () => svc.modulesManager.requests.pending('user:alice'), value => value.length === 1)
+      const request = pending[0]!
+      const baseUrl = `http://127.0.0.1:${port}`
+
+      // A person on the page lists requests through the HTTP API; an agent is refused.
+      const listed = await fetch(`${baseUrl}/api/modules/requests`, { headers: { 'X-Boards-User': 'alice' } })
+      expect(listed.status).toBe(200)
+      expect((await listed.json() as { requests: Array<{ id: string, prompt: string }> }).requests).toEqual([
+        expect.objectContaining({ id: request.id, moduleId: 'request-fixture', prompt: 'Press reset', choices: ['done', 'cannot'] }),
+      ])
+      const agentClient = client(socketPath, 'agent:alice:codex/s1')
+      await expect(agentClient.moduleRequests()).rejects.toMatchObject({ status: 403, message: expect.stringMatching(/只有人/) })
+      await expect(agentClient.answerModuleRequest(request.id, 'done')).rejects.toMatchObject({ status: 403 })
+
+      // The CLI lists the same pending request as a person.
+      const list = await cli(['requests', '--as', 'user:alice'], stateDir)
+      expect(list.status, list.stderr).toBe(0)
+      expect(list.stdout).toContain(request.id)
+      expect(list.stdout).toContain('Press reset')
+      expect(list.stdout).toContain('1. done')
+      const listJson = await cli(['requests', 'list', '--json', '--as', 'user:alice'], stateDir)
+      expect(listJson.status).toBe(0)
+      expect(JSON.parse(listJson.stdout)).toEqual({ requests: [expect.objectContaining({ id: request.id })] })
+
+      // An agent cannot answer or cancel through the CLI.
+      const agentCli = await cli(['requests', 'answer', request.id, 'done', '--as', 'agent:alice:codex/s1'], stateDir)
+      expect(agentCli.status).toBe(1)
+      expect(agentCli.stderr).toMatch(/只有人/)
+
+      // Bad choices are refused by the CLI and leave the request pending.
+      const bad = await cli(['requests', 'answer', request.id, '--choice', '3', '--as', 'user:alice'], stateDir)
+      expect(bad.status).toBe(1)
+      expect(bad.stderr).toMatch(/没有这个选项/)
+      expect((await client(socketPath, 'user:alice').moduleRequests()).requests.map(item => item.id)).toEqual([request.id])
+
+      // The person answers by choice number; the module process is notified.
+      const answered = await cli(['requests', 'answer', request.id, '--choice', '1', '--as', 'user:alice'], stateDir)
+      expect(answered.status, answered.stderr).toBe(0)
+      expect(answered.stdout).toContain('已回答 request-fixture')
+
+      const empty = await cli(['requests', '--as', 'user:alice'], stateDir)
+      expect(empty.status).toBe(0)
+      expect(empty.stdout).toContain('没有待回答的模块请求')
+
+      // Answer a free-text request with a positional answer, then cancel a third one through the CLI.
+      const free = svc.modulesManager.requests.store.create('request-fixture', { prompt: 'Which cable?' })
+      const freeAnswered = await cli(['requests', 'answer', free.id.slice(0, 8), 'USB-C', '--as', 'user:alice'], stateDir)
+      expect(freeAnswered.status, freeAnswered.stderr).toBe(0)
+      expect(svc.modulesManager.requests.store.read('request-fixture', free.id)).toMatchObject({ status: 'answered', answer: 'USB-C', answeredBy: 'user:alice' })
+      const second = svc.modulesManager.requests.store.create('request-fixture', { prompt: 'Unplug' })
+      const cancelled = await cli(['requests', 'cancel', second.id.slice(0, 8), '--as', 'user:alice'], stateDir)
+      expect(cancelled.status, cancelled.stderr).toBe(0)
+      expect(cancelled.stdout).toContain('已取消 request-fixture')
+      expect(svc.modulesManager.requests.store.read('request-fixture', second.id)).toMatchObject({ status: 'cancelled', cancelledBy: 'user:alice' })
+    } finally {
+      await server.close()
+      svc.modulesManager.stopAll()
+      db.close()
+    }
+  }, 15_000)
+
+  it('answers a request through the HTTP API with the page identity header', async () => {
+    const modules = installRequestFixture()
+    const stateDir = join(directory, 'page')
+    mkdirSync(stateDir, { recursive: true })
+    const db = openDatabase(join(stateDir, 'boards.sqlite'))
+    const svc = new BoardService({
+      db,
+      modulesDir: modules,
+      hardware: { usb: () => [], serialAdapters: () => [], fastboot: { run: async () => '' } },
+    })
+    const port = await freePort()
+    const server = await serve(svc, { port, socketPath: join(stateDir, 'boardd.sock'), uiDir: null })
+    try {
+      const pending = await waitFor(async () => svc.modulesManager.requests.pending('user:alice'), value => value.length === 1)
+      const request = pending[0]!
+      const baseUrl = `http://127.0.0.1:${port}`
+      const bad = await fetch(`${baseUrl}/api/modules/requests/answer`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Boards-User': 'alice' }, body: JSON.stringify({ id: request.id, answer: 'maybe' }),
+      })
+      expect(bad.status).toBe(400)
+      expect(await bad.json()).toMatchObject({ error: '回答不在可选项中' })
+      const answered = await fetch(`${baseUrl}/api/modules/requests/answer`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Boards-User': 'bob' }, body: JSON.stringify({ id: request.id, answer: 'cannot' }),
+      })
+      expect(answered.status).toBe(200)
+      expect(await answered.json()).toMatchObject({ id: request.id, status: 'answered', answer: 'cannot', answeredBy: 'user:bob' })
+    } finally {
+      await server.close()
+      svc.modulesManager.stopAll()
+      db.close()
+    }
+  }, 15_000)
+})
+
+function client(socketPath: string, holder: string) { return new BoardsClient(socketPath, holder) }

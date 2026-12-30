@@ -51,6 +51,6 @@ describe('base-path request URLs', () => {
     const [frame] = findAll(fakeDocument.body, element => element.nodeName === 'IFRAME')
     expect(frame!.getAttribute('src')).toBe('/lab/api/modules/demo/ui/pages/tab.html?theme=light')
     expect(FakeEventSource.opened.map(source => source.url)).toEqual(['/lab/api/events'])
-    expect(calls.map(call => call.url).sort()).toEqual(['/lab/api/modules', '/lab/api/state'])
+    expect(calls.map(call => call.url).sort()).toEqual(['/lab/api/modules', '/lab/api/modules/requests', '/lab/api/state'])
   })
 })
