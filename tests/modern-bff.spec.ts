@@ -99,6 +99,9 @@ describe('Modern BFF', () => {
       expect(await json('/api/logs?board=com260&meta=1')).toMatchObject({ source: 'backend', total: logs.lines.length })
       const index = await json('/api')
       expect(index.described).toEqual(expect.arrayContaining([{ method: 'GET', path: '/api/state', about: '', module: 'boardd' }]))
+      // A frontend asks the index before a call an older boardd would answer 404 to.
+      expect(index.endpoints).toEqual(expect.arrayContaining(['GET /api/logs', 'GET /api/module-markets', 'POST /api/cancel']))
+      expect(index.endpoints).not.toContain('GET /api/boots')
       expect(await json('/api/openapi.json')).toMatchObject({ openapi: '3.1.0', paths: { '/api/state': { get: expect.any(Object) } } })
       for (const path of ['/api/alerts', '/api/human/requests', '/api/console-watch', '/api/chat/sessions', '/api/ca', '/api/files/usage', '/api/market', '/api/markets', '/api/jtag/debuggers', '/api/nexus-images/autocache/cache', '/api/boardctrl/site', '/api/labs/kinds', '/api/labs/slots', '/api/boot/methods', '/api/boot/options', '/api/flash/tools', '/api/relay', '/api/serial/config?board=com260', '/api/boots', '/api/boot-marks']) {
         expect((await fetch(base + path)).status, path).toBe(404)

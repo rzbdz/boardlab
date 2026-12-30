@@ -69,6 +69,12 @@ data and follows the same rules as the rest of boardd:
   does not implement (for example the alerts bus, human requests, chat, image
   markets or JTAG) answers `404`. It never answers an empty shape or a fake
   success, and no write is accepted without doing the work.
+- **The API index says what is served.** `GET /api` lists mainline's routes
+  together with the Modern reads and writes the adapter answers, and nothing
+  else. The bundled Modern page asks the index before a call an older boardd
+  would answer `404` to (the notification bus, boot marks, boot records, the
+  file store, the release source) and leaves that part out where it is not
+  served; on a boardd that has them the same page uses them as before.
 - **Writes go through mainline's own operations.** Console input uses the
   lease-checked `send`; cancel stops the run store's running run; update
   actions call mainline's update service. Everything else is either mainline's

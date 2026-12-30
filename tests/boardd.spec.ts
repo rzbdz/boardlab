@@ -1122,6 +1122,12 @@ describe('boardd API', () => {
       }
       const index = await (await fetch(`http://127.0.0.1:${port}/api`)).json()
       expect(index.described).toEqual(expect.arrayContaining([{ method: 'GET', path: '/api/state', about: '', module: 'boardd' }]))
+      // The index says what this boardd serves, so a frontend asks before calling: the Modern reads and writes are
+      // listed, and what mainline has no capability for is not.
+      expect(index.endpoints).toEqual(expect.arrayContaining(['GET /api/logs', 'GET /api/system/version', 'POST /api/console/input']))
+      for (const missing of ['GET /api/boots', 'GET /api/boot-marks', 'GET /api/files/usage', 'GET /api/alerts', 'GET /api/system/source']) {
+        expect(index.endpoints, missing).not.toContain(missing)
+      }
     } finally { await running.close() }
   })
 })

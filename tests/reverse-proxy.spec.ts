@@ -219,7 +219,9 @@ describe('CLI addresses with a base path', () => {
     })
   })
 
-  const cli = (...args: string[]) => spawnSync(process.execPath, [resolve('dist/cli.js'), ...args], { encoding: 'utf8' })
+  // `--disable-warning=ExperimentalWarning`: the CLI reaches `node:sqlite`, whose own experimental notice on some Node
+  // builds is not a message from boardd, and the assertion below is about boardd's.
+  const cli = (...args: string[]) => spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', resolve('dist/cli.js'), ...args], { encoding: 'utf8' })
 
   it('puts --base-path into the HTTP address of `boards mcp config` and says the token is needed', () => {
     const run = cli('mcp', 'config', '--port', '38127', '--base-path', '/lab/')

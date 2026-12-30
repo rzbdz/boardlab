@@ -18,6 +18,21 @@ export interface CompatContext {
   routes?: string[]
 }
 
+/**
+ * The reads and writes this layer answers in the Modern wire shapes. `GET /api` lists them beside mainline's own routes,
+ * so a frontend can tell what this boardd serves before it calls: what mainline has no capability for (the boot
+ * records, the file store, the notification bus, a release source) stays 404 and is not listed.
+ */
+const MODERN_ENDPOINTS = [
+  'GET /api/board', 'GET /api/history', 'GET /api/logs', 'GET /api/models', 'GET /api/module-markets',
+  'GET /api/state', 'GET /api/system/version', 'POST /api/cancel', 'POST /api/console/input', 'POST /api/system/update',
+]
+
+/** Mainline's routes and the Modern ones this layer answers, each once. */
+function listedRoutes(routes: string[]): string[] {
+  return [...new Set([...routes, ...MODERN_ENDPOINTS])].sort((a, b) => a.localeCompare(b))
+}
+
 function apiIndex(routes: string[]) {
   const described = routes.map(key => {
     const [method = 'GET', path = ''] = key.split(' ')
@@ -63,8 +78,8 @@ export async function modernCompatGet(path: string, query: Query, service: Board
     case '/api/models': return { models: [...new Set(service.boards().map(board => board.product).filter((item): item is string => !!item))] }
     case '/api/module-markets': return { markets: [], pages: MODULE_PAGES, problems: [] }
     case '/api':
-    case '/api/': return apiIndex(context.routes ?? [])
-    case '/api/openapi.json': return openapi(context.routes ?? [], service.updatesSummary().boardlab.runningVersion)
+    case '/api/': return apiIndex(listedRoutes(context.routes ?? []))
+    case '/api/openapi.json': return openapi(listedRoutes(context.routes ?? []), service.updatesSummary().boardlab.runningVersion)
     case '/api/logs': {
       const board = query.get('board')
       if (!board) return { lines: [], matched: 0, truncated: false, total: 0, base: 0, origin: null, positions: [], numbers: [], source: 'backend' }
