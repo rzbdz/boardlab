@@ -5,6 +5,7 @@ import { api } from '../../api.ts'
 import { useShell } from '../../app/context.ts'
 import { Button, EmptyState, GroupedList, Panel, Row, SearchField } from '../../components/index.ts'
 import { moduleCategoryLabel, moduleIcon } from './moduleHelpers.tsx'
+import { filterMarketModules } from './moduleDiscovery.ts'
 
 export function MarketList({
   market,
@@ -41,15 +42,7 @@ export function MarketList({
 
   const activeCategory = categories.some(c => c.key === category) ? category : 'all'
 
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase()
-    return market.filter(item => {
-      if (activeCategory !== 'all' && (item.category || 'other') !== activeCategory) return false
-      if (!q) return true
-      const hay = `${item.name} ${item.id} ${item.description ?? ''} ${item.contracts.join(' ')}`.toLowerCase()
-      return hay.includes(q)
-    })
-  }, [market, query, activeCategory])
+  const filtered = useMemo(() => filterMarketModules(market, query, activeCategory), [market, query, activeCategory])
 
   const hasFilter = Boolean(query.trim() || activeCategory !== 'all')
 
@@ -89,8 +82,8 @@ export function MarketList({
       ) : filtered.length === 0 ? (
         <Panel>
           <EmptyState
-            title="没有匹配的模块"
-            description={hasFilter ? '换个分类或关键词试试，或清空筛选条件。' : '当前没有可用模块，可以前往「来源」检查并同步。'}
+            title={hasFilter ? '没有匹配的模块' : '模块市场为空'}
+            description={hasFilter ? '换个分类或关键词试试，或清空筛选条件。' : '还没有从来源发现模块，可以前往「来源」检查并同步。'}
             action={hasFilter
               ? <Button onClick={() => { setQuery(''); setCategory('all') }}>清空筛选</Button>
               : <Button onClick={onOpenSources}>查看来源</Button>}
