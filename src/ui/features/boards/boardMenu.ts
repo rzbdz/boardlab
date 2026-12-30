@@ -3,8 +3,18 @@ import type { Board, Slot } from '../../../shared/types.ts'
 import { api } from '../../api.ts'
 import type { ConfirmOptions } from '../../app/context.ts'
 import { inChinese, type MenuItem } from '../../components/index.ts'
+import type { BoardConsoleAction } from './boardConsole.ts'
 import type { BoardPrompt } from './BoardPromptDialog.tsx'
-import { getBoardRowMeta, holderOn } from './boardState.ts'
+import { getBoardRowMeta, holderOn, type BoardRowMeta } from './boardState.ts'
+
+/** The one button on a board's card. When it opens the console, 放锁 moves into the `⋯` menu. */
+export type BoardCardAction = 'console' | 'unlock' | 'unqueue' | 'queue' | 'lock'
+
+export function boardCardAction(board: Board, meta: Pick<BoardRowMeta, 'mine' | 'queuePosition'>, consoleAction: BoardConsoleAction | null): BoardCardAction {
+  if (meta.mine) return consoleAction ? 'console' : 'unlock'
+  if (board.lease) return meta.queuePosition >= 0 ? 'unqueue' : 'queue'
+  return 'lock'
+}
 
 export function buildBoardMenu(options: {
   board: Board
@@ -15,10 +25,11 @@ export function buildBoardMenu(options: {
   confirm: (opts: ConfirmOptions) => void
   onPrompt: (prompt: BoardPrompt) => void
   onOpenSheet?: (tab: 'overview' | 'console') => void
-  hasConsole?: boolean
+  /** From `boardConsoleAction`; when set, the row's button opens the console and 放锁 moves into this menu. */
+  consoleAction?: BoardConsoleAction | null
   excludePrimary?: boolean
 }): MenuItem[] {
-  const { board, slots, you, busy, run, confirm, onPrompt, onOpenSheet, hasConsole = false, excludePrimary = false } = options
+  const { board, slots, you, busy, run, confirm, onPrompt, onOpenSheet, consoleAction = null, excludePrimary = false } = options
   const meta = getBoardRowMeta(board, slots, you)
   const nextWaiter = board.waiters[0]
   const nextLabel = nextWaiter ? holderOn(board, nextWaiter.holder, you).label : null
@@ -26,11 +37,11 @@ export function buildBoardMenu(options: {
   const items: MenuItem[] = []
   if (onOpenSheet) {
     items.push({ label: '查看详情', onSelect: () => onOpenSheet('overview') })
-    if (hasConsole) {
+    if (consoleAction) {
       items.push({
         label: '打开控制台',
-        disabled: !meta.canConsole,
-        title: meta.canConsole ? undefined : (board.remote && !board.remote.permissions.consoleRead ? '该 Token 未授予串口权限' : '没有在线的串口'),
+        disabled: consoleAction.disabledReason !== null,
+        title: consoleAction.disabledReason ?? undefined,
         onSelect: () => onOpenSheet('console'),
       })
     }
@@ -68,7 +79,7 @@ export function buildBoardMenu(options: {
         }),
       })
     }
-    if (!excludePrimary && hasConsole) {
+    if (!excludePrimary && consoleAction) {
       pushSeparator()
       items.push({
         label: nextLabel ? `放锁给${inChinese(nextLabel)}`.trimEnd() : '放锁',

@@ -17,17 +17,14 @@ import {
   StatusDot,
   type SegmentedOption,
 } from '../../components/index.ts'
-import { boardConsoleTabs } from './boardConsole.ts'
-import { buildBoardMenu } from './boardMenu.ts'
+import { boardActivationTab, boardConsoleAction, type BoardConsoleAction, type BoardSheetTab } from './boardConsole.ts'
+import { boardCardAction, buildBoardMenu } from './boardMenu.ts'
 import { BoardPromptDialog, type BoardPrompt } from './BoardPromptDialog.tsx'
 import { BoardSheet } from './BoardSheet.tsx'
-import type { BoardSheetTab } from './boardConsole.ts'
 import { getBoardRowMeta, groupBoards, holderOn } from './boardState.ts'
 
 export function BoardsPage() {
   const { state, modules, you, busy, subRoute, run, confirm, navigate } = useShell()
-  const hasConsole = boardConsoleTabs(modules, true).length > 0
-  const consoleLabel = boardConsoleTabs(modules, true)[0]?.label || '控制台'
   const [sheet, setSheet] = useState<{ boardName: string, tab: BoardSheetTab } | null>(null)
   const [prompt, setPrompt] = useState<BoardPrompt | null>(null)
 
@@ -76,7 +73,7 @@ export function BoardsPage() {
 
   const activeBoard = sheet ? state.boards.find(b => b.name === sheet.boardName) ?? null : null
 
-  const buildMenu = (board: Board) => buildBoardMenu({
+  const buildMenu = (board: Board, consoleAction: BoardConsoleAction | null) => buildBoardMenu({
     board,
     slots: state.slots,
     you,
@@ -85,7 +82,7 @@ export function BoardsPage() {
     confirm,
     onPrompt: setPrompt,
     onOpenSheet: tab => setSheet({ boardName: board.name, tab }),
-    hasConsole,
+    consoleAction,
   })
 
   if (!state.slots.length && !state.boards.length) {
@@ -139,6 +136,8 @@ export function BoardsPage() {
               <div className="board-card-grid">
               {group.boards.map(board => {
                 const meta = getBoardRowMeta(board, state.slots, you)
+                const consoleAction = boardConsoleAction(board, meta.canConsole, modules)
+                const cardAction = boardCardAction(board, meta, consoleAction)
                 const nextWaiter = board.waiters[0]
                 const nextLabel = nextWaiter ? holderOn(board, nextWaiter.holder, you).label : null
                 return (
@@ -146,7 +145,7 @@ export function BoardsPage() {
                     key={board.name}
                     className="board-card"
                     data-board={board.name}
-                    onActivate={() => setSheet({ boardName: board.name, tab: hasConsole && meta.mine && meta.canConsole ? 'console' : 'overview' })}
+                    onActivate={() => setSheet({ boardName: board.name, tab: boardActivationTab(meta.mine, consoleAction) })}
                   >
                     <SlotGlyph label={meta.glyphText} tone={meta.tone} />
                     <div className="board-main">
@@ -160,40 +159,36 @@ export function BoardsPage() {
                       className="board-state"
                     />
                     <div className="board-actions" onClick={event => event.stopPropagation()}>
-                      {meta.mine ? (
-                        hasConsole ? (
-                          <Button
-                            disabled={!meta.canConsole}
-                            title={meta.canConsole ? undefined : (board.remote && !board.remote.permissions.consoleRead ? '该 Token 未授予串口权限' : '没有在线的串口')}
-                            onClick={() => setSheet({ boardName: board.name, tab: 'console' })}
-                          >
-                            {consoleLabel}
-                          </Button>
-                        ) : (
-                          <Button
-                            disabled={busy || !meta.canControl}
-                            onClick={() => void run(nextLabel ? `已放锁，已交给${inChinese(nextLabel)}`.trimEnd() : '已放锁', () => api.unlock(board.name))}
-                          >
-                            {nextLabel ? `放锁给${inChinese(nextLabel)}`.trimEnd() : '放锁'}
-                          </Button>
-                        )
-                      ) : board.lease ? (
-                        meta.queuePosition >= 0 ? (
-                          <Button disabled={busy || !meta.canControl} onClick={() => void run('已退出排队', () => api.unqueue(board.name))}>
-                            退出排队
-                          </Button>
-                        ) : (
-                          <Button disabled={busy || !meta.canControl} onClick={() => setPrompt({ kind: 'queue', board })}>
-                            排队
-                          </Button>
-                        )
+                      {cardAction === 'console' && consoleAction ? (
+                        <Button
+                          disabled={consoleAction.disabledReason !== null}
+                          title={consoleAction.disabledReason ?? undefined}
+                          onClick={() => setSheet({ boardName: board.name, tab: 'console' })}
+                        >
+                          {consoleAction.label}
+                        </Button>
+                      ) : cardAction === 'unlock' ? (
+                        <Button
+                          disabled={busy || !meta.canControl}
+                          onClick={() => void run(nextLabel ? `已放锁，已交给${inChinese(nextLabel)}`.trimEnd() : '已放锁', () => api.unlock(board.name))}
+                        >
+                          {nextLabel ? `放锁给${inChinese(nextLabel)}`.trimEnd() : '放锁'}
+                        </Button>
+                      ) : cardAction === 'unqueue' ? (
+                        <Button disabled={busy || !meta.canControl} onClick={() => void run('已退出排队', () => api.unqueue(board.name))}>
+                          退出排队
+                        </Button>
+                      ) : cardAction === 'queue' ? (
+                        <Button disabled={busy || !meta.canControl} onClick={() => setPrompt({ kind: 'queue', board })}>
+                          排队
+                        </Button>
                       ) : (
                         <Button variant="primary" disabled={busy || !meta.canControl} onClick={() => setPrompt({ kind: 'lock', board })}>
                           拿锁
                         </Button>
                       )}
                       <Menu
-                        items={buildMenu(board)}
+                        items={buildMenu(board, consoleAction)}
                         trigger={({ toggle, ref }) => (
                           <button
                             ref={ref}
