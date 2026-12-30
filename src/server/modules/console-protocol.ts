@@ -11,6 +11,8 @@ export interface ConsoleBackendHello {
 
 export interface ConsoleBackendOnlineEvent {
   aliases: string[]
+  /** How many entries were not a non-empty string and were left out. */
+  skipped: number
 }
 
 export type ConsoleBackendSessionEvent =
@@ -26,8 +28,8 @@ function record(value: unknown): Record<string, unknown> | null {
 export function parseOnlineEvent(value: unknown): ConsoleBackendOnlineEvent | null {
   const input = record(value)
   if (!input || !Array.isArray(input.aliases)) return null
-  if (!input.aliases.every(alias => typeof alias === 'string' && alias.length > 0)) return null
-  return { aliases: [...new Set(input.aliases)] }
+  const aliases = input.aliases.filter((alias): alias is string => typeof alias === 'string' && alias.length > 0)
+  return { aliases: [...new Set(aliases)], skipped: input.aliases.length - aliases.length }
 }
 
 export function parseSessionEvent(type: string, value: unknown, fallbackAlias: string, transport: string): ConsoleBackendSessionEvent | null {

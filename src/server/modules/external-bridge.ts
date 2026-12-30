@@ -35,6 +35,7 @@ export class ExternalBoardBridge {
   private sseReq: ClientRequest | null = null
   private reconnectTimer: NodeJS.Timeout | null = null
   private syncInFlight: Promise<void> | null = null
+  private lastSkipped = ''
 
   constructor(
     readonly moduleId: string,
@@ -64,6 +65,7 @@ export class ExternalBoardBridge {
     }
     const hadBoards = this.cachedBoards.length > 0
     this.cachedBoards = []
+    this.lastSkipped = ''
     if (hadBoards) this.onEvent({ type: 'changed', board: null })
   }
 
@@ -72,14 +74,14 @@ export class ExternalBoardBridge {
     if (this.syncInFlight) return this.syncInFlight
     this.syncInFlight = (async () => {
       try {
-        const res = await this.callJson<{ boards?: Board[] }>('GET', '/boards', undefined, { timeoutMs: 8000 })
+        const res = await this.callJson<unknown>('GET', '/boards', undefined, { timeoutMs: 8000 })
         if (this.stopped) return
-        const list = parseExternalBoards(res)
-        if (list === null) return
-        const normalized: Board[] = list.map(board => ({
+        const snapshot = parseExternalBoards(res)
+        if (snapshot === null) return
+        this.reportSkipped(snapshot.skipped)
+        const normalized: Board[] = snapshot.boards.map(board => ({
           ...board,
-          source: 'remote',
-          remote: board.remote ? { ...board.remote, moduleId: this.moduleId } : null,
+          remote: { ...board.remote!, moduleId: this.moduleId, peerLabel: board.remote!.peerLabel || this.moduleId },
         }))
         const before = JSON.stringify(this.cachedBoards)
         const after = JSON.stringify(normalized)
@@ -92,6 +94,14 @@ export class ExternalBoardBridge {
       }
     })()
     return this.syncInFlight
+  }
+
+  /** Logs the entries the module sent but boardd cannot use, once each time that list changes. */
+  private reportSkipped(skipped: string[]): void {
+    const key = skipped.join('\n')
+    if (key === this.lastSkipped) return
+    this.lastSkipped = key
+    if (skipped.length) console.error(`[modules] ${this.moduleId}: skipped malformed external board entries:\n  ${skipped.join('\n  ')}`)
   }
 
   private connectEvents(): void {
