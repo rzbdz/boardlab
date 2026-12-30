@@ -29,6 +29,8 @@ Panel, GroupedList and Row, SlotGlyph, StatusDot (dot and words), Button (primar
 
 Anything two features use lives in `components/` and is exported from `components/index.ts`. A feature folder holds only what is specific to it.
 
+Overlays (menus, dialogs, sheets) handle Escape only through `useEscape`, which gives each key press to the overlay opened last; never add another Escape listener.
+
 ## Features
 
 - `boards`: tabs for local slots, peer-shared remote nodes, and empty slots (only when there are any); board cards grouped by host, whose button opens the console when it can be opened or a console module can say why not, and otherwise releases your lock (`boardConsoleAction`); the board sheet with 概览 (holder, purpose, queue, actions), the console (one tab per enabled module with a `consoleView`, or the built-in one), 日志 (the recent serial log of each readable chip, with search and 刷新; only offered when a chip can be read), and 连接 (ports per die); prompts for 拿锁, 排队, 抢锁 and flashing.

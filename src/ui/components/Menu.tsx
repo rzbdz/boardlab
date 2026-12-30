@@ -2,6 +2,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { menuKeyTarget } from './keys.ts'
+import { useEscape } from './useEscape.ts'
 
 export type MenuItem =
   | { kind?: 'item', label: string, onSelect: () => void, danger?: boolean, checked?: boolean, disabled?: boolean, title?: string }
@@ -45,6 +46,8 @@ export function Menu({
     anchorRef.current?.focus({ preventScroll: true })
   }
 
+  useEscape(closeToTrigger, open)
+
   useLayoutEffect(() => {
     if (!open || !anchorRef.current || !menuRef.current) return
     const rect = anchorRef.current.getBoundingClientRect()
@@ -73,19 +76,11 @@ export function Menu({
       if (menuRef.current?.contains(target) || anchorRef.current?.contains(target)) return
       setOpen(false)
     }
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.stopPropagation()
-        closeToTrigger()
-      }
-    }
     const onScroll = () => setOpen(false)
     document.addEventListener('mousedown', onPointerDown)
-    document.addEventListener('keydown', onKeyDown)
     window.addEventListener('resize', onScroll)
     return () => {
       document.removeEventListener('mousedown', onPointerDown)
-      document.removeEventListener('keydown', onKeyDown)
       window.removeEventListener('resize', onScroll)
     }
   }, [open])

@@ -1,8 +1,9 @@
 /** Centered modal Dialog for prompts, confirmations and pickers. */
-import { useEffect, type ReactNode } from 'react'
+import type { ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { IconButton } from './Button.tsx'
 import { IconX } from './icons.tsx'
+import { useEscape } from './useEscape.ts'
 
 export function Dialog({
   title,
@@ -19,16 +20,7 @@ export function Dialog({
   actions: ReactNode
   children?: ReactNode
 }) {
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.stopPropagation()
-        onClose()
-      }
-    }
-    window.addEventListener('keydown', onKey, true)
-    return () => window.removeEventListener('keydown', onKey, true)
-  }, [onClose])
+  useEscape(onClose)
 
   const sizeClass = size === 'sm' ? '' : `modal-${size}`
 

@@ -1,10 +1,11 @@
 /** Right inset Sheet with optional header menu and segmented control. */
-import { useEffect, type ReactNode } from 'react'
+import type { ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { IconButton } from './Button.tsx'
 import { IconMore, IconX } from './icons.tsx'
 import { Menu, type MenuItem } from './Menu.tsx'
 import { Segmented, type SegmentedOption } from './Segmented.tsx'
+import { useEscape } from './useEscape.ts'
 
 export function Sheet<T extends string = string>({
   title,
@@ -27,13 +28,7 @@ export function Sheet<T extends string = string>({
   onClose: () => void
   children: ReactNode
 }) {
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose()
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [onClose])
+  useEscape(onClose)
 
   return createPortal(
     <>
