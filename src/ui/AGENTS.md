@@ -11,7 +11,7 @@ app/                the shell: layout, sidebar, top bar, routing, theme, identit
 components/         shared, feature-agnostic building blocks
 features/<name>/    one folder per section: boards, history, scan, modules, settings, debug (preview only)
 api.ts              the only place that calls boardd
-styles/             tokens.css, base.css, components.css, overlays.css, one file per feature
+styles/             tokens.css, base.css, components.css, overlays.css, one file per feature (split by component past the size limit)
 ```
 
 Allowed imports, and only these:
@@ -35,7 +35,7 @@ Anything two features use lives in `components/` and is exported from `component
 - `history`: one entry per use of a board (a lease from take to release, with the actions under it), plus entries for configuration, scans and modules; grouped by day, newest first; two lines until expanded; one search field and a 筛选 menu.
 - `scan`: slot selection, 开始扫描 / 取消扫描 with the reason it is blocked, live steps and result, proposals with 忽略 / 登记, raw evidence behind a disclosure.
 - `modules`: 已安装 / 模块市场 / 来源; module sheet with the settings form generated from the manifest (redacting `password` fields via `secretsSet`), files (replace, restore), actions, manual slot editor for `lab.power@1` modules without `discover`, details and uninstall; local install dialog.
-- `settings`: BoardLab version and update channel, running and source build, update and deploy; module sync schedule.
+- `settings`: the workbench frontends to switch to (only when a module offers one), BoardLab version and update channel, running and source build, update and deploy; module sync schedule.
 - `debug`: preview-only tools for driving the fake bench. It must never appear outside `pnpm run preview`.
 
 A feature's `index.ts` exports only its section descriptor and its page component.
@@ -44,9 +44,10 @@ A feature's `index.ts` exports only its section descriptor and its page componen
 
 The reference is the static prototype "M3", light and dark. Keep the page calm and low-density.
 
-- Skeleton: a flush white sidebar (240 px, hairline border); a slim top bar with the boardd connection state, the light/dark switch and the user; Inter; accent `#0F62FE`.
-- Canvas `#F3F5F8` (dark `#0E1116`). Content sits in soft white panels (radius 16, one shared soft shadow; dark uses a hairline instead).
-- Lists are grouped rows inside one panel. A board row starts with a rounded square showing the slot number (green free, grey held by someone else, accent yours, red a problem), then the name and one secondary line, then on the right the state as a dot and a few words, one button and a `⋯` menu.
+- Skeleton: a flush sidebar (224 px, white, dark `#12161E`, hairline border); a slim top bar (56 px) with the boardd connection state, the light/dark switch and the user; Inter; accent `#0F62FE` (dark `#4C8DFF`).
+- Canvas `#EEF1F5` (dark `#0D1015`); page content is at most 1240 px wide and centred. Content sits in white panels (dark `#161B23`) with a hairline border and radius 16; light adds one shared soft shadow, dark has none.
+- Boards and installed modules are cards in a grid with as many columns as fit, each at least 300 px wide, one column on narrow screens. A card lifts by 2 px on hover with a stronger border and a deeper shadow; rows and panels only change their background or border.
+- Other lists are grouped rows inside one panel. A board card starts with a rounded square showing the slot number (green free, grey held by someone else, accent yours, red a problem), then the name and one secondary line, then the state as a dot and a few words, one button and a `⋯` menu.
 - No stat cards, no badges on badges, no boxes inside boxes. A list item shows at most two lines. Technical details (ids, contracts, process ids, paths) sit behind a disclosure.
 - Every colour, radius, shadow, font size and spacing comes from `styles/tokens.css`. No hard-coded values and no ad-hoc inline styles. Type scale: 12 / 13 / 14 / 16 / 22 / 28.
 
