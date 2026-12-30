@@ -1,4 +1,5 @@
 /** Right inset Sheet for a board: 概览 / 控制台 / 日志 / 连接. */
+import { useEffect } from 'react'
 import type { Board } from '../../../shared/types.ts'
 import { api } from '../../api.ts'
 import { useShell } from '../../app/context.ts'
@@ -13,7 +14,8 @@ import {
   shortLink,
   type KvItem,
 } from '../../components/index.ts'
-import { boardConsoleTabs, resolveBoardConsole, type BoardSheetTab } from './boardConsole.ts'
+import { boardConsoleTabs, resolveBoardConsole, resolveBoardSheetTab, type BoardSheetTab } from './boardConsole.ts'
+import { offersBoardLogs } from './boardLog.ts'
 import { buildBoardMenu } from './boardMenu.ts'
 import type { BoardPrompt } from './BoardPromptDialog.tsx'
 import { BOARD_MODE_LABEL, boardControlLabel, getBoardRowMeta, holderOn } from './boardState.ts'
@@ -37,7 +39,13 @@ export function BoardSheet({
   const meta = getBoardRowMeta(board, state.slots, you)
   const consoleTabs = boardConsoleTabs(modules, meta.canConsole)
   const resolvedConsole = resolveBoardConsole(consoleTabs, tab)
-  const effectiveTab = resolvedConsole?.key ?? (tab === 'logs' || tab === 'conn' ? tab : 'overview')
+  const logsOffered = offersBoardLogs(board)
+  const effectiveTab = resolveBoardSheetTab(tab, consoleTabs, logsOffered)
+
+  // A 日志 tab that cannot be read any more stays on 概览 instead of coming back by itself.
+  useEffect(() => {
+    if (tab === 'logs' && !logsOffered) onTabChange('overview')
+  }, [tab, logsOffered, onTabChange])
   const nextWaiter = board.waiters[0]
   const nextLabel = nextWaiter ? holderOn(board, nextWaiter.holder, you).label : null
 
@@ -114,7 +122,7 @@ export function BoardSheet({
       tabs={[
         { key: 'overview', label: '概览' },
         ...consoleTabs.map(item => ({ key: item.key, label: item.label })),
-        { key: 'logs', label: '日志' },
+        ...(logsOffered ? [{ key: 'logs' as const, label: '日志' }] : []),
         { key: 'conn', label: '连接' },
       ]}
       activeTab={effectiveTab}

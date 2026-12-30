@@ -270,8 +270,24 @@
 .board-log-workbench > .search-wrap {
   flex: none;
 }
-.board-log-workbench > .segmented {
-  align-self: flex-start;
+.board-log-toolbar {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+}
+.board-log-refresh {
+  margin-left: auto;
+}
+.board-log-notice {
+  flex: none;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-control);
+  background: var(--warn-soft);
+  color: var(--warn);
+  font-size: var(--text-sm);
+  overflow-wrap: anywhere;
 }
 .board-log-lines {
   flex: 1;

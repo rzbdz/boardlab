@@ -47,20 +47,6 @@ export function findConflictingEnabledModules(modules: ModuleInfo[], target: Mod
   )
 }
 
-export function findActiveConsoleModules(modules: ModuleInfo[]): ModuleInfo[] {
-  return modules
-    .filter(m => m.enabled && Boolean(m.manifest.ui?.consoleView?.entry))
-    .sort((a, b) => {
-      const aBackend = a.manifest.capabilities?.includes('console-backend') ? 0 : 1
-      const bBackend = b.manifest.capabilities?.includes('console-backend') ? 0 : 1
-      return aBackend - bBackend || a.manifest.name.localeCompare(b.manifest.name)
-    })
-}
-
-export function findActiveConsoleModule(modules: ModuleInfo[]): ModuleInfo | null {
-  return findActiveConsoleModules(modules)[0] ?? null
-}
-
 export function moduleIcon(category: string, manifest?: Pick<ModuleManifest, 'contracts' | 'ui'>): ReactNode {
   if (
     manifest?.contracts?.some(c => c.startsWith('lab.scan@')) ||
