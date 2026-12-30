@@ -20,7 +20,7 @@ Vitest suites (`*.spec.ts`), run with `pnpm test`. They run against fake hardwar
 | `fakes/bench.ts` | `Bench`: fake `lab.power@1` providers, `ConsoleBackend`, serial ports, USB devices and fastboot wired per slot, with `press` and `emit` to drive them. |
 | `fakes/mux-framing.ts` | Length-prefixed JSON framing helper for fake serial daemon sockets in console module tests. |
 | `helpers/mcp-env.ts` | A full fake environment and `/mcp` request helpers. |
-| `helpers/ui-dom.ts` | Just enough of a browser for react-dom to mount components in Node, with `render`, `click`, `press`, `typeInto`, `stubFetch` and a fake `EventSource`. Import it before any component. It has no layout: check sizes, focus and themes in `pnpm run preview`. |
+| `helpers/ui-dom.ts` | Just enough of a browser for react-dom to mount components in Node, with `render`, `click`, `press`, `pressFocused`, `typeInto`, `stubFetch`, a fake `EventSource`, focus (`document.activeElement`, no focus events) and iframes whose `contentWindow` takes listeners (`loadFrame`, `pressInFrame`). Import it before any component. It has no layout and no default actions (Tab does not move the focus): check sizes, focus order and themes in `pnpm run preview`. |
 | `helpers/ui-shell.ts`, `helpers/ui-boards.ts` | A test `State` with the shell context around a component, and boards and modules for it. |
 | `helpers/ports.ts` | `freePort()`: a port the system hands out, for a test boardd's HTTP listener. |
 | `helpers/hub.ts` | `HUB_DIR` (`BOARDS_TEST_HUB` or the sibling `boardlab-hub` checkout) and `hubModule()`, for tests that need the real module sources. |

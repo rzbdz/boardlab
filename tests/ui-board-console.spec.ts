@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { button, cleanup, click, fakeDocument, FakeEventSource, findAll, h, openPageAt, press, render, stubFetch, tabLabels, textOf } from './helpers/ui-dom.ts'
+import { button, cleanup, click, fakeDocument, FakeEventSource, findAll, h, loadFrame, openPageAt, press, pressInFrame, render, stubFetch, tabLabels, textOf, type FakeElement } from './helpers/ui-dom.ts'
 import type { Board, ModuleInfo } from '../src/shared/types.ts'
 import { boardConsoleTabs, boardDetailStage, resolveBoardConsole } from '../src/ui/features/boards/boardConsole.ts'
 import { boardArtwork, boardCardInitials, boardCardPalette, groupBoardsByHost } from '../src/ui/features/boards/boardState.ts'
 import { BoardsPage } from '../src/ui/features/boards/BoardsPage.tsx'
 import { BoardSheet } from '../src/ui/features/boards/BoardSheet.tsx'
+import { Dialog } from '../src/ui/components/Dialog.tsx'
 import type { BoardSheetTab } from '../src/ui/features/boards/boardConsole.ts'
 import { chip, moduleInfo, testBoard, YOU } from './helpers/ui-boards.ts'
 import { inShell, testState } from './helpers/ui-shell.ts'
@@ -223,6 +224,87 @@ describe('board card keys', () => {
         expect(sheetTabs()).toEqual([])
       }
     }
+  })
+})
+
+describe('Escape in a module console', () => {
+  const frame = (): FakeElement => findAll(fakeDocument.body, element => element.nodeName === 'IFRAME')[0]!
+
+  /** The board sheet on the console view of `viewer`, counting how often it is asked to close. */
+  async function consoleSheet() {
+    stubFetch(() => ({ lines: [] }))
+    const board = testBoard({ holder: YOU })
+    const closed = { count: 0 }
+    const sheetOn = (tab: BoardSheetTab) => inShell(
+      h(BoardSheet, { board, tab, onTabChange: () => {}, onClose: () => { closed.count += 1 }, onPrompt: () => {} }),
+      { state: testState({ boards: [board] }), modules: VIEW },
+    )
+    const view = await render(sheetOn('console:viewer'))
+    return { closed, frame: frame(), showTab: (tab: BoardSheetTab) => view.rerender(sheetOn(tab)) }
+  }
+
+  it('closes the sheet on an Escape the view left alone', async () => {
+    const { closed, frame } = await consoleSheet()
+    await loadFrame(frame)
+    const event = await pressInFrame(frame, 'Escape')
+    expect(closed.count).toBe(1)
+    expect(event.defaultPrevented).toBe(false)
+  })
+
+  it('leaves an Escape the view handled, one being composed, and every other key in the frame', async () => {
+    const { closed, frame } = await consoleSheet()
+    // The view's own handler, there before the frame finishes loading: a terminal sending Escape to the board.
+    frame.contentWindow!.addEventListener('keydown', event => {
+      if ((event as unknown as { key: string }).key === 'Escape' && (event as unknown as { sendToBoard?: boolean }).sendToBoard) event.preventDefault()
+    })
+    await loadFrame(frame)
+    await pressInFrame(frame, 'Escape', { sendToBoard: true })
+    await pressInFrame(frame, 'Escape', { isComposing: true })
+    for (const key of ['Enter', 'a', 'ArrowDown', 'Tab']) await pressInFrame(frame, key)
+    expect(closed.count).toBe(0)
+    await pressInFrame(frame, 'Escape')
+    expect(closed.count).toBe(1)
+  })
+
+  it('does nothing before the frame has loaded, and forwards once after every later load', async () => {
+    const { closed, frame } = await consoleSheet()
+    await pressInFrame(frame, 'Escape')
+    expect(closed.count).toBe(0)
+    await loadFrame(frame)
+    await loadFrame(frame)
+    await pressInFrame(frame, 'Escape')
+    expect(closed.count).toBe(1)
+  })
+
+  it('stops listening when the console goes away', async () => {
+    const { closed, frame, showTab } = await consoleSheet()
+    await loadFrame(frame)
+    await showTab('overview')
+    expect(findAll(fakeDocument.body, element => element.nodeName === 'IFRAME')).toEqual([])
+    await pressInFrame(frame, 'Escape')
+    expect(closed.count).toBe(0)
+  })
+
+  it('loads a frame whose window cannot be reached', async () => {
+    const { closed, frame } = await consoleSheet()
+    frame.contentWindow!.addEventListener = () => { throw new Error('SecurityError') }
+    await loadFrame(frame)
+    await loadFrame(frame)
+    expect(closed.count).toBe(0)
+    expect(findAll(fakeDocument.body, element => element.nodeName === 'IFRAME')).toHaveLength(1)
+  })
+
+  it('closes only a dialog open over the sheet', async () => {
+    const { closed, frame } = await consoleSheet()
+    await loadFrame(frame)
+    let dialogClosed = 0
+    const dialog = await render(h(Dialog, { title: '拿锁 b', onClose: () => { dialogClosed += 1 }, actions: null }))
+    await pressInFrame(frame, 'Escape')
+    expect(dialogClosed).toBe(1)
+    expect(closed.count).toBe(0)
+    await dialog.rerender(h('div'))
+    await pressInFrame(frame, 'Escape')
+    expect(closed.count).toBe(1)
   })
 })
 

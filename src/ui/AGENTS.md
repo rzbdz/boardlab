@@ -56,7 +56,7 @@ Plain user words. Chinese punctuation in Chinese text (`，` not `,`). The viewe
 
 ## Module views
 
-Module pages (`navTabs`, `consoleView`) are served from `/api/modules/<id>/ui/` and shown in iframes. The host passes the board, the theme and callbacks through the URL and `postMessage`; a module view never receives lease tokens. Keep the host side generic: no module id may be special-cased in `app/` or a feature.
+Module pages (`navTabs`, `consoleView`) are served from `/api/modules/<id>/ui/` and shown in iframes. The host passes the board, the theme and callbacks through the URL and `postMessage`; a module view never receives lease tokens. An Escape pressed in a console view that no handler in the view cancelled is passed on to the host page, so it closes the open menu, dialog or board sheet as it would outside the frame; a view that uses Escape itself (a terminal sending it to the board) calls `preventDefault()` on it. Keep the host side generic: no module id may be special-cased in `app/` or a feature.
 
 ## Size limits
 

@@ -7,6 +7,27 @@ function readDocumentTheme(): 'light' | 'dark' {
   return document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light'
 }
 
+/**
+ * Hands an Escape the module view left alone to the host page, where Dialog, Menu and Sheet decide what it closes.
+ * Listening in the bubble phase on the frame's window runs after the view's own handlers; a view that uses Escape
+ * itself (a terminal sending it to the board) calls `preventDefault()` and keeps it. Returns the detach function,
+ * or null when the frame's window cannot be reached.
+ */
+function forwardUnhandledEscape(win: Window): (() => void) | null {
+  const onKeyDown = (event: KeyboardEvent) => {
+    if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: event.code, bubbles: true, cancelable: true }))
+  }
+  try {
+    win.addEventListener('keydown', onKeyDown)
+  } catch {
+    return null
+  }
+  return () => {
+    try { win.removeEventListener('keydown', onKeyDown) } catch { /* the frame is gone */ }
+  }
+}
+
 export function ModuleConsoleFrame({
   moduleId,
   entry,
@@ -76,6 +97,19 @@ export function ModuleConsoleFrame({
   const [loadedSrc, setLoadedSrc] = useState('')
   const ready = loadedSrc === src
 
+  const detachKeysRef = useRef<(() => void) | null>(null)
+  const listenForKeys = () => {
+    detachKeysRef.current?.()
+    detachKeysRef.current = null
+    let win: Window | null = null
+    try { win = frameRef.current?.contentWindow ?? null } catch { win = null }
+    if (win) detachKeysRef.current = forwardUnhandledEscape(win)
+  }
+  useEffect(() => () => {
+    detachKeysRef.current?.()
+    detachKeysRef.current = null
+  }, [])
+
   return (
     <div className="board-console-host">
       <iframe
@@ -86,6 +120,7 @@ export function ModuleConsoleFrame({
         title={`${board.name} ${label}`}
         onLoad={() => {
           setLoadedSrc(src)
+          listenForKeys()
           postContext()
         }}
       />
