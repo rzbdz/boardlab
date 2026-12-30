@@ -21,7 +21,7 @@ import { boardConsoleTabs, type BoardSheetTab } from './boardConsole.ts'
 import { buildBoardMenu } from './boardMenu.ts'
 import { BoardPromptDialog, type BoardPrompt } from './BoardPromptDialog.tsx'
 import { BoardSheet } from './BoardSheet.tsx'
-import { getBoardRowMeta } from './boardState.ts'
+import { boardCardInitials, getBoardRowMeta } from './boardState.ts'
 
 export function BoardsPage() {
   const { state, modules, you, busy, subRoute, run, confirm, navigate } = useShell()
@@ -168,9 +168,12 @@ export function BoardsPage() {
                     data-board={board.name}
                     onActivate={() => setSheet({ boardName: board.name, tab: meta.mine && meta.canConsole ? 'console' : 'overview' })}
                   >
-                    <SlotGlyph label={meta.glyphText} tone={meta.tone} />
+                    <div className={`board-card-art ${meta.tone}`} aria-hidden="true">
+                      {boardCardInitials(board, meta.glyphText)}
+                    </div>
                     <div className="board-main">
-                      <div className="board-name">{board.name}</div>
+                      <div className="board-card-location">{board.remote?.peerLabel ?? board.lab?.id ?? '本机工作台'} · {meta.glyphText}</div>
+                      <div className="board-name" title={board.name}>{board.name}</div>
                       <div className="board-meta">{meta.secondaryLine}</div>
                     </div>
                     <StatusDot

@@ -39,6 +39,12 @@ export function boardProblem(board: Board): string | null {
   return null
 }
 
+/** Short visual identity used by Modern board cards and the board detail header. */
+export function boardCardInitials(board: Board, fallback: string): string {
+  const compact = board.name.replace(/[^a-z0-9]/gi, '').slice(0, 2)
+  return (compact || fallback).toUpperCase()
+}
+
 export function getBoardRowMeta(board: Board, slots: Slot[], you: string): BoardRowMeta {
   const remote = board.remote ?? null
   const slot = !remote && board.slot !== null ? slots.find(item => item.slot === board.slot) : undefined

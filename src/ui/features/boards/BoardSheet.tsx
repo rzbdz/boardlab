@@ -15,7 +15,7 @@ import {
 import { boardConsoleTabs, resolveBoardConsole, type BoardSheetTab } from './boardConsole.ts'
 import { buildBoardMenu } from './boardMenu.ts'
 import type { BoardPrompt } from './BoardPromptDialog.tsx'
-import { BOARD_MODE_LABEL, boardControlLabel, getBoardRowMeta } from './boardState.ts'
+import { BOARD_MODE_LABEL, boardCardInitials, boardControlLabel, getBoardRowMeta } from './boardState.ts'
 import { ModuleConsoleFrame } from './ModuleConsoleFrame.tsx'
 import { BoardLogs } from './BoardLogs.tsx'
 
@@ -124,8 +124,19 @@ export function BoardSheet({
       consoleMode={Boolean(resolvedConsole) || effectiveTab === 'logs'}
       onClose={onClose}
     >
+      <div className="board-sheet-content">
       {effectiveTab === 'overview' && (
-        <div className="stack-20">
+        <div className="stack-20 board-overview">
+          <div className="board-detail-hero">
+            <div className={`board-detail-art ${meta.tone}`} aria-hidden="true">
+              {boardCardInitials(board, meta.glyphText)}
+            </div>
+            <div>
+              <p className="board-detail-eyebrow">{board.product ?? '开发板'} · {board.soc?.toUpperCase() ?? 'SOC 未知'}</p>
+              <h3 className="board-detail-name">{board.name}</h3>
+              <p className="board-detail-location">{subtitle}</p>
+            </div>
+          </div>
           <KvList items={overviewItems} />
 
           {board.waiters.length > 0 && (
@@ -196,6 +207,7 @@ export function BoardSheet({
 
       {effectiveTab === 'conn' && <KvList items={connItems} />}
       {effectiveTab === 'logs' && <BoardLogs key={board.name} board={board} />}
+      </div>
     </Sheet>
   )
 }
