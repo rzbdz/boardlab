@@ -108,7 +108,7 @@ export function InstalledGrid({
           />
         </Panel>
       ) : (
-        <div className="module-grid">
+        <div className="module-grid" data-modern-module-view="installed">
           {filtered.map(mod => {
             const m = mod.manifest
             const updateOffer = findUpdateOffer(mod, marketById)

@@ -47,7 +47,7 @@ export function MarketList({
   const hasFilter = Boolean(query.trim() || activeCategory !== 'all')
 
   return (
-    <div className="stack-16">
+    <div className="stack-16" data-modern-module-view="market">
       <div className="mod-toolbar">
         <SearchField
           value={query}

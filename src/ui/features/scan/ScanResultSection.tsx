@@ -51,7 +51,7 @@ export function ScanResultSection({ scan }: { scan: Scan | null }) {
 
   if (!scan) {
     return (
-      <section>
+      <section className="scan-result-section" data-modern-scan-region="result">
         <div className="section-label">上次扫描</div>
         <Panel>
           <EmptyState description="还没有扫描记录。" />
@@ -76,7 +76,7 @@ export function ScanResultSection({ scan }: { scan: Scan | null }) {
 
   if (running) {
     return (
-      <section>
+      <section className="scan-result-section" data-modern-scan-region="running">
         <div className="scan-section-head">
           <div className="section-label">正在扫描槽位 {scan.scope.join('、')}</div>
           <StatusDot tone="mine" label="进行中" />
@@ -104,7 +104,7 @@ export function ScanResultSection({ scan }: { scan: Scan | null }) {
   const statusLabel = scan.status === 'failed' ? '失败' : scan.status === 'cancelled' ? '已取消' : null
 
   return (
-    <section>
+    <section className="scan-result-section" data-modern-scan-region="result">
       <div className="scan-section-head">
         <div className="section-label">
           上次扫描：{formatFriendlyDateTime(scan.startedAt)}，用时 {duration}

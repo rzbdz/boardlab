@@ -86,7 +86,7 @@ export function ModulesPage() {
   ]
 
   return (
-    <div className="modules-page">
+    <div className="modules-page" data-modern-region="modules">
       <div className="page-header">
         <div className="page-title-group">
           <h1 className="page-title">模块</h1>

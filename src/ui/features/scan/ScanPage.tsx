@@ -80,7 +80,7 @@ export function ScanPage() {
       : undefined
 
   return (
-    <div className="stack-20">
+    <div className="stack-20 scan-page" data-modern-region="scan">
       <div className="page-header scan-page-header">
         <div className="page-title-group">
           <h1 className="page-title">扫描</h1>
@@ -90,7 +90,7 @@ export function ScanPage() {
 
       <ProposalSection proposals={state.proposals} />
 
-      <section>
+      <section className="scan-slot-section">
         <div className="section-label">选择槽位</div>
         {sortedSlots.length === 0 ? (
           <Panel>

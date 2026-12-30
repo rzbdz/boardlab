@@ -79,7 +79,7 @@ export function HistoryPage() {
   }
 
   return (
-    <div className="history-page">
+    <div className="history-page" data-modern-region="history">
       <div className="page-header">
         <div className="page-title-group">
           <h1 className="page-title">历史</h1>
@@ -145,7 +145,7 @@ export function HistoryPage() {
             </Panel>
           )}
           {dayGroups.map(group => (
-            <section key={group.key} className="history-day-group">
+            <section key={group.key} className="history-day-group" data-history-day={group.key}>
               <div className="section-label">{group.label}</div>
               <Panel>
                 {group.entries.map(entry => (

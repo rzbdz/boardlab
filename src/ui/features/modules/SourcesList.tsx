@@ -86,7 +86,7 @@ export function SourcesList({
   }
 
   return (
-    <Panel>
+    <Panel className="mod-sources-panel" data-modern-module-view="sources">
       <GroupedList>
         {sources.map(source => {
           const displayName = normalizeChineseParens(source.name)

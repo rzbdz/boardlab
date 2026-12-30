@@ -4,6 +4,18 @@
   max-width: 880px;
 }
 
+.settings-page .settings-panel,
+.settings-page > .panel {
+  border: 1px solid var(--hairline-soft);
+  border-radius: var(--radius-panel);
+  box-shadow: var(--panel-shadow);
+}
+
+.settings-page .settings-panel:hover,
+.settings-page > .panel:hover {
+  transform: translateY(-1px);
+}
+
 .settings-panel {
   position: relative;
   overflow: hidden;
@@ -73,6 +85,17 @@
   line-height: 1.35;
 }
 
+.settings-card-title::before {
+  content: '';
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin: 0 var(--space-2) 3px 0;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 4px var(--accent-soft);
+}
+
 .settings-card-sub {
   margin: 4px 0 0;
   font-size: var(--text-sm);
@@ -127,6 +150,23 @@
 .settings-frontend-copy { display: grid; gap: 4px; }
 .settings-frontend-copy strong { font-size: var(--text-base); }
 .settings-frontend-copy span { color: var(--fg-3); font-size: var(--text-sm); }
+
+.settings-frontend-option:has(input:checked)::after {
+  content: '当前';
+  margin-left: auto;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+  color: var(--accent-fg);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.settings-page .kv-list,
+.settings-page .settings-actions {
+  border-radius: var(--radius-control);
+}
 
 @media (max-width: 640px) {
   .settings-frontend-list { grid-template-columns: 1fr; }

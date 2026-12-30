@@ -36,7 +36,7 @@ export function ProposalSection({ proposals }: { proposals: Proposal[] }) {
   )
 
   return (
-    <section>
+    <section className="scan-proposals-section" data-modern-scan-region="proposals">
       <div className="scan-section-head">
         <div className="section-label">待处理建议</div>
         {proposals.length > 1 && (
