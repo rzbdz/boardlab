@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { ModuleInfo } from '../src/shared/types.ts'
-import { boardConsoleTabs, resolveBoardConsole } from '../src/ui/features/boards/boardConsole.ts'
-import { boardCardInitials, boardCardPalette, groupBoardsByHost } from '../src/ui/features/boards/boardState.ts'
+import { boardConsoleTabs, boardDetailStage, resolveBoardConsole } from '../src/ui/features/boards/boardConsole.ts'
+import { boardArtwork, boardCardInitials, boardCardPalette, groupBoardsByHost } from '../src/ui/features/boards/boardState.ts'
 
 function moduleInfo(id: string, options: { enabled?: boolean, view?: boolean, backend?: boolean } = {}): ModuleInfo {
   return {
@@ -19,10 +19,26 @@ function moduleInfo(id: string, options: { enabled?: boolean, view?: boolean, ba
 }
 
 describe('board console tabs', () => {
+  it('maps board detail tabs to stable desktop workbench stages', () => {
+    expect(boardDetailStage('overview')).toBe('overview')
+    expect(boardDetailStage('console')).toBe('console')
+    expect(boardDetailStage('console:serial')).toBe('console')
+    expect(boardDetailStage('logs')).toBe('logs')
+    expect(boardDetailStage('conn')).toBe('connection')
+  })
+
   it('creates stable Modern card initials and falls back for non-Latin names', () => {
     const board = { name: 'USBTEST-Master-k1-s1' } as never
     expect(boardCardInitials(board, '7')).toBe('US')
     expect(boardCardInitials({ name: '板子一号' } as never, '7')).toBe('7')
+  })
+
+  it('maps public product identity to independent artwork and protects against SoC collisions', () => {
+    expect(boardArtwork('k1-x MUSE-Card', 'k1').key).toBe('compute')
+    expect(boardArtwork('k3 COM260-GPIO', 'k3').key).toBe('carrier')
+    expect(boardArtwork('k1 EVB', 'k1').key).toBe('generic')
+    expect(boardArtwork('unknown product', 'k3').key).toBe('generic')
+    expect(boardArtwork(null).icon).toBe('assets/board-generic.svg')
   })
 
   it('assigns stable colourful identity palettes and groups cards by host', () => {

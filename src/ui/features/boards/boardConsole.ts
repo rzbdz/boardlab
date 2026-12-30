@@ -3,6 +3,15 @@ import type { ModuleInfo } from '../../../shared/types.ts'
 export type BoardSheetTab = 'overview' | 'conn' | 'logs' | 'console' | `console:${string}`
 type ConsoleTab = { key: 'console' | `console:${string}`, label: string, view?: { moduleId: string, entry: string } }
 
+export type BoardDetailStage = 'overview' | 'console' | 'logs' | 'connection'
+
+export function boardDetailStage(tab: BoardSheetTab): BoardDetailStage {
+  if (tab === 'logs') return 'logs'
+  if (tab === 'conn') return 'connection'
+  if (tab === 'console' || tab.startsWith('console:')) return 'console'
+  return 'overview'
+}
+
 export function boardConsoleTabs(modules: ModuleInfo[], canConsole: boolean): ConsoleTab[] {
   if (!canConsole) return []
   const views = modules.flatMap(({ enabled, manifest }) => {

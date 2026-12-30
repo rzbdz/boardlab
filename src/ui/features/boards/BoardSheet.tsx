@@ -12,7 +12,7 @@ import {
   shortLink,
   type KvItem,
 } from '../../components/index.ts'
-import { boardConsoleTabs, resolveBoardConsole, type BoardSheetTab } from './boardConsole.ts'
+import { boardConsoleTabs, boardDetailStage, resolveBoardConsole, type BoardSheetTab } from './boardConsole.ts'
 import { buildBoardMenu } from './boardMenu.ts'
 import type { BoardPrompt } from './BoardPromptDialog.tsx'
 import { BOARD_MODE_LABEL, boardCardInitials, boardControlLabel, getBoardRowMeta } from './boardState.ts'
@@ -37,6 +37,7 @@ export function BoardSheet({
   const consoleTabs = boardConsoleTabs(modules, meta.canConsole)
   const resolvedConsole = resolveBoardConsole(consoleTabs, tab)
   const effectiveTab = resolvedConsole?.key ?? (tab === 'logs' || tab === 'conn' ? tab : 'overview')
+  const stage = boardDetailStage(effectiveTab)
   const nextWaiter = board.waiters[0]
   const nextLabel = nextWaiter ? displayHolder(nextWaiter.holder, you).label : null
 
@@ -125,8 +126,9 @@ export function BoardSheet({
       onClose={onClose}
     >
       <div className="board-sheet-content">
-      {effectiveTab === 'overview' && (
-        <div className="stack-20 board-overview">
+      <div className="board-detail-workbench">
+        <aside className="board-detail-sidebar" aria-label="板子信息">
+          <button type="button" className="board-detail-back" onClick={onClose}>← 板子</button>
           <div className="board-detail-hero">
             <div className={`board-detail-art ${meta.tone}`} aria-hidden="true">
               {boardCardInitials(board, meta.glyphText)}
@@ -137,47 +139,63 @@ export function BoardSheet({
               <p className="board-detail-location">{subtitle}</p>
             </div>
           </div>
-          <KvList items={overviewItems} />
 
-          {board.waiters.length > 0 && (
-            <div className="field-group">
-              <span className="field-label">排队顺序</span>
-              <ol className="board-queue-list">
-                {board.waiters.map((waiter, index) => {
-                  const who = displayHolder(waiter.holder, you)
-                  return (
-                    <li key={waiter.id} className={`board-queue-item ${who.isYou ? 'yours' : ''}`.trim()}>
-                      <span className="board-queue-pos">{index + 1}</span>
-                      <strong title={who.tooltip}>{who.label}</strong>
-                      <span>{waiter.purpose || '等待使用'}</span>
-                    </li>
-                  )
-                })}
-              </ol>
+          <div className="stack-20 board-overview">
+            <KvList items={overviewItems} />
+
+            {board.waiters.length > 0 && (
+              <div className="field-group">
+                <span className="field-label">排队顺序</span>
+                <ol className="board-queue-list">
+                  {board.waiters.map((waiter, index) => {
+                    const who = displayHolder(waiter.holder, you)
+                    return (
+                      <li key={waiter.id} className={`board-queue-item ${who.isYou ? 'yours' : ''}`.trim()}>
+                        <span className="board-queue-pos">{index + 1}</span>
+                        <strong title={who.tooltip}>{who.label}</strong>
+                        <span>{waiter.purpose || '等待使用'}</span>
+                      </li>
+                    )
+                  })}
+                </ol>
+              </div>
+            )}
+
+            <div className="board-detail-status-card">
+              <strong>{holder ? `${holder.label} 在用` : '空闲'}</strong>
+              <span>{holder ? '当前操作受锁保护。' : '单步动作会自动拿锁，长期操作建议点击拿锁。'}</span>
             </div>
-          )}
 
-          <div className="sheet-actions">
-            {meta.mine && (
-              <Button
-                variant="primary"
-                disabled={busy || !meta.canControl}
-                onClick={() => void run(nextLabel ? `已放锁，已交给 ${nextLabel}` : '已放锁', () => api.unlock(board.name))}
-              >
-                {nextLabel ? `放锁给 ${nextLabel}` : '放锁'}
-              </Button>
-            )}
-            {!board.lease && (
-              <Button variant="primary" disabled={busy || !meta.canControl} onClick={() => onPrompt({ kind: 'lock', board })}>
-                拿锁
-              </Button>
-            )}
-            {board.lease && !meta.mine && meta.queuePosition < 0 && (
-              <Button variant="primary" disabled={busy || !meta.canControl} onClick={() => onPrompt({ kind: 'queue', board })}>
-                排队
-              </Button>
-            )}
+            <div className="sheet-actions">
+              {meta.mine && (
+                <Button
+                  variant="primary"
+                  disabled={busy || !meta.canControl}
+                  onClick={() => void run(nextLabel ? `已放锁，已交给 ${nextLabel}` : '已放锁', () => api.unlock(board.name))}
+                >
+                  {nextLabel ? `放锁给 ${nextLabel}` : '放锁'}
+                </Button>
+              )}
+              {!board.lease && (
+                <Button variant="primary" disabled={busy || !meta.canControl} onClick={() => onPrompt({ kind: 'lock', board })}>
+                  拿锁
+                </Button>
+              )}
+              {board.lease && !meta.mine && meta.queuePosition < 0 && (
+                <Button variant="primary" disabled={busy || !meta.canControl} onClick={() => onPrompt({ kind: 'queue', board })}>
+                  排队
+                </Button>
+              )}
+            </div>
           </div>
+        </aside>
+
+        <section className={`board-detail-stage board-detail-stage-${stage}`} aria-label="板子工作区">
+      {effectiveTab === 'overview' && (
+        <div className="board-detail-welcome">
+          <div className="board-detail-welcome-mark" aria-hidden="true">⌘</div>
+          <h3>板子工作区</h3>
+          <p>从上方切换到串口或日志，查看这块板子的实时工作状态。</p>
         </div>
       )}
 
@@ -207,6 +225,8 @@ export function BoardSheet({
 
       {effectiveTab === 'conn' && <KvList items={connItems} />}
       {effectiveTab === 'logs' && <BoardLogs key={board.name} board={board} />}
+        </section>
+      </div>
       </div>
     </Sheet>
   )

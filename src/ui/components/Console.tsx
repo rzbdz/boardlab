@@ -123,7 +123,7 @@ export function Console({
           <button type="button" className={`console-toggle ${showTime ? 'active' : ''}`} onClick={() => setShowTime(value => !value)}>时间</button>
           <button type="button" className={`console-toggle ${highlight ? 'active' : ''}`} onClick={() => setHighlight(value => !value)}>高亮</button>
           {onlineDies.length > 1 && (
-            <div role="group" aria-label="芯片切换" style={{ display: 'inline-flex', gap: 4 }}>
+            <div role="group" aria-label="芯片切换" className="console-die-switch">
               {onlineDies.map(d => (
                 <button
                   key={d.die}

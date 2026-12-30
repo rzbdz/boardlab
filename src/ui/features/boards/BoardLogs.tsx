@@ -28,7 +28,13 @@ export function BoardLogs({ board }: { board: Board }) {
 
   return (
     <div className="board-log-workbench">
-      <SearchField value={query} onChange={setQuery} placeholder="搜索日志关键词" label="搜索日志" />
+      <div className="board-log-toolbar">
+        <div>
+          <strong>串口日志</strong>
+          <span>{lines.length ? `${lines.length} 行` : '实时读取'}</span>
+        </div>
+        <SearchField value={query} onChange={setQuery} placeholder="搜索日志关键词" label="搜索日志" />
+      </div>
       {!result ? <div className="board-log-empty" role="status">加载中…</div>
         : 'error' in result ? <div className="board-log-empty" role="alert">无法读取日志：{result.error}</div>
           : filtered.length === 0 ? <div className="board-log-empty" role="status">{lines.length ? '没有匹配的日志。' : '没有日志。'}</div>
