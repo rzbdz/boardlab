@@ -1,4 +1,4 @@
-/** Right inset Sheet for a board: 概览 / 控制台（按控制台模块显隐） / 连接. */
+/** Right inset Sheet for a board: 概览 / 控制台（按控制台模块显隐） / 日志 / 连接. */
 import { useEffect } from 'react'
 import type { Board } from '../../../shared/types.ts'
 import { api } from '../../api.ts'
@@ -18,8 +18,9 @@ import { buildBoardMenu } from './boardMenu.ts'
 import type { BoardPrompt } from './BoardPromptDialog.tsx'
 import { BOARD_MODE_LABEL, boardControlLabel, getBoardRowMeta, holderOn } from './boardState.ts'
 import { ModuleConsoleFrame } from './ModuleConsoleFrame.tsx'
+import { BoardLogs } from './BoardLogs.tsx'
 
-export type BoardSheetTab = 'overview' | 'conn' | 'console' | `console:${string}`
+export type BoardSheetTab = 'overview' | 'logs' | 'conn' | 'console' | `console:${string}`
 
 export function BoardSheet({
   board,
@@ -134,11 +135,12 @@ export function BoardSheet({
       tabs={[
         { key: 'overview', label: '概览' },
         ...consoleTabs.map(item => ({ key: item.key, label: item.label })),
+        { key: 'logs', label: '日志' },
         { key: 'conn', label: '连接' },
       ]}
       activeTab={effectiveTab}
       onTabChange={onTabChange}
-      consoleMode={Boolean(resolvedConsole)}
+      consoleMode={Boolean(resolvedConsole) || effectiveTab === 'logs'}
       onClose={onClose}
     >
       {effectiveTab === 'overview' && (
@@ -199,6 +201,8 @@ export function BoardSheet({
           onRefresh={refresh}
         />
       )}
+
+      {effectiveTab === 'logs' && <BoardLogs board={board} />}
 
       {effectiveTab === 'conn' && <KvList items={connItems} />}
     </Sheet>
