@@ -43,12 +43,16 @@ export interface ServeOptions {
 type Caller = { holder: string, local: boolean }
 type Handler = (input: { body: any, query: URLSearchParams, caller: Caller, request: IncomingMessage, response: ServerResponse }) => unknown
 
+/**
+ * The base path in the percent-encoded form request paths arrive in, without a trailing slash; `''` and `/` mean none.
+ * Dot segments are refused before parsing because the URL parser would resolve them, `%2e` included.
+ */
 export function normalizeBasePath(value = ''): string {
-  if (!value) return ''
-  if (!value.startsWith('/') || value.includes('?') || value.includes('#') || value.includes('//')) throw new Error('base path 必须是以 / 开头的 URL 路径')
-  const normalized = value.replace(/\/+$/, '')
-  if (!normalized || normalized.split('/').some(part => part === '.' || part === '..')) throw new Error('base path 不是合法的 URL 路径')
-  return normalized
+  if (!value || value === '/') return ''
+  if (!value.startsWith('/') || /[?#\\\s]/.test(value) || value.includes('//')) throw new Error('base path 必须是以 / 开头的 URL 路径，不能含有 ?、#、\\、空白或 //')
+  const trimmed = value.replace(/\/$/, '')
+  if (trimmed.split('/').slice(1).some(part => /^(?:\.|%2e){1,2}$/i.test(part))) throw new Error('base path 不能含有 . 或 .. 路径段')
+  return new URL(trimmed, 'http://boardd').pathname
 }
 
 function originHosts(origin: string | undefined, port: number): string[] {
@@ -379,6 +383,11 @@ export async function serve(service: BoardService, options: ServeOptions): Promi
   const hosts = [...new Set(['127.0.0.1', ...(options.hosts ?? [])])]
   const allowed = new Set([...[...hosts, 'localhost'].map(host => `${host}:${options.port}`), ...originHosts(options.origin, options.port)])
   const isLoopbackHost = (host: string) => host === '127.0.0.1' || host === '::1' || host === 'localhost'
+  // --origin and --base-path mean a reverse proxy on this machine forwards outside requests to a TCP listener, often
+  // with Host rewritten, so boardd cannot tell them from local ones: every TCP listener then counts as a network one
+  // (/mcp needs the token, no assumed owner). Local agents keep the Unix socket and `boards mcp`.
+  const behindProxy = Boolean(options.origin || basePath)
+  const listenerKind = (host: string): 'loopback' | 'network' => !behindProxy && isLoopbackHost(host) ? 'loopback' : 'network'
 
   const bundled = (() => {
     if (!options.uiDir) return null
@@ -479,7 +488,7 @@ export async function serve(service: BoardService, options: ServeOptions): Promi
 
   const http: Server[] = []
   for (const host of hosts) {
-    const server = createServer(handleFor(isLoopbackHost(host) ? 'loopback' : 'network'))
+    const server = createServer(handleFor(listenerKind(host)))
     await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(options.port, host, resolve) })
     http.push(server)
   }

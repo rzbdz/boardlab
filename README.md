@@ -314,10 +314,35 @@ Install and enable an `external-boards` module—such as the official `remote-pe
 | `--state-dir <dir>` | `BOARDS_STATE_DIR` | `~/.local/state/troy-boards` | Directory for SQLite database, Unix socket, module data, and installed modules |
 | `--port <port>` | — | `38127` | HTTP port for Web UI, REST API, and `/mcp` |
 | `--host <addr,...>` | `BOARDS_HOSTS` | *(loopback only)* | Additional bind addresses besides `127.0.0.1` (e.g., a Tailscale IP) |
+| `--origin <url>` | — | — | Public origin of a reverse proxy in front of `boardd` (e.g., `https://lab.example`); its host is accepted in `Host` and `Origin` headers. Puts `/mcp` behind `BOARDS_MCP_TOKEN` on every HTTP listener |
+| `--base-path <path>` | — | *(none)* | URL prefix the reverse proxy serves BoardLab under (e.g., `/lab`); `/` means none. Puts `/mcp` behind `BOARDS_MCP_TOKEN` on every HTTP listener |
+| `--frontend <module id>` | — | *(built-in page)* | Page served at `/`: the frontend of an enabled module instead of the built-in page; `?frontend=<id>` picks another one per visit |
 | `--as <holder>` | `BOARDS_HOLDER` | `user:$USER` | Caller identity for CLI commands, such as `agent:codex/s1` (owner defaults to `$USER`); `boards mcp` derives agent identity separately |
-| — | `BOARDS_MCP_TOKEN` | — | Required Bearer token to expose `/mcp` on non-loopback `--host` interfaces |
+| — | `BOARDS_MCP_TOKEN` | — | Required Bearer token to expose `/mcp` on non-loopback `--host` interfaces, and on every HTTP listener when `--origin` or `--base-path` is set |
 | — | `BOARDS_MODULES_DIR` | — | Local module tree (e.g., a `boardlab-hub` checkout) loaded directly and used as offline registry fallback |
 | — | `BOARDS_OFFICIAL_REGISTRY_URL` | *(official hub)* | Override URL for the built-in `official` module registry source |
+
+### Behind a reverse proxy
+
+`--origin` and `--base-path` let a reverse proxy on the same machine publish BoardLab, for example at `https://lab.example/lab/`:
+
+```sh
+BOARDS_MCP_TOKEN=<token> boards serve --origin https://lab.example --base-path /lab
+```
+
+```nginx
+location /lab/ {
+    proxy_pass http://127.0.0.1:38127;   # no URI part: the /lab prefix is passed on unchanged
+    proxy_http_version 1.1;
+    proxy_set_header Connection '';
+    proxy_buffering off;                 # keeps server-sent events (/api/events, consoles, /mcp) streaming
+    proxy_read_timeout 1h;
+}
+```
+
+- The page has no login of its own: everyone who reaches it acts as the user running `boardd`. The proxy must restrict access (authentication, client certificates or a private network).
+- Every request arrives from the proxy on loopback, often with `Host` rewritten, so `boardd` cannot tell an outside request from a local one. With `--origin` or `--base-path` set, `/mcp` therefore requires `BOARDS_MCP_TOKEN` on every HTTP listener (and answers `404` without it). Local agents keep using `boards mcp` (stdio over the Unix socket), which needs no token.
+- `boards mcp config --base-path /lab` prints the HTTP client address with the prefix.
 
 ## Updating
 
@@ -338,7 +363,8 @@ See [Migration and operations](docs/migration.md) for release handover, rollback
 ## Security Model
 
 - **Loopback by default** — The Web UI and HTTP API bind only to `127.0.0.1` unless `--host` / `BOARDS_HOSTS` is explicitly set. Every browser caller reaching `boardd` acts with the privileges of the OS user running `boardd` (including editing custom slot scripts), so extra bind addresses must be restricted to trusted private networks (such as a personal Tailnet). Requests with unrecognized `Host` headers and cross-site write requests are rejected.
-- **Authenticated remote MCP** — `/mcp` is enabled unconditionally on loopback and the local Unix socket, but returns `404` on non-loopback addresses unless `BOARDS_MCP_TOKEN` is configured and clients present `Authorization: Bearer <token>`.
+- **Authenticated remote MCP** — `/mcp` is enabled unconditionally on loopback and the local Unix socket, but returns `404` on non-loopback addresses unless `BOARDS_MCP_TOKEN` is configured and clients present `Authorization: Bearer <token>`. Behind a reverse proxy (`--origin` or `--base-path` set) loopback counts as a non-loopback address too, because the proxy forwards outside requests there; only the Unix socket stays open without a token.
+- **Reverse proxies** — The page has no login of its own; when it is published through a reverse proxy, the proxy must restrict who reaches it.
 - **Local socket permissions** — The CLI communicates with `boardd` over a mode `0600` Unix domain socket inside the state directory (whose SQLite database is also mode `0600`).
 - **Write-only credentials** — Module configuration fields declared as `type: "password"` (such as controller tokens) and module registry tokens are write-only: they are never returned in API payloads, rendered in the UI, or written to logs or operation history.
 - **Coordination vs. OS isolation** — Board leases and console input gates prevent concurrent interference among cooperating users and agents; they are not an OS privilege boundary against processes running under the same system account.

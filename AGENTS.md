@@ -52,7 +52,7 @@ Firmware is not part of this repository. Boot firmware and the scan probe ship i
 These hold across the whole codebase; the directory guides say where each is enforced.
 
 - HTTP listens on `127.0.0.1` unless `--host` / `BOARDS_HOSTS` adds addresses. Unknown `Host` headers and cross-site writes are rejected.
-- `/mcp` is served on loopback and the Unix socket; on any other address only when `BOARDS_MCP_TOKEN` is set, with `Authorization: Bearer <token>` required.
+- `/mcp` is served on loopback and the Unix socket; on any other address only when `BOARDS_MCP_TOKEN` is set, with `Authorization: Bearer <token>` required. With `--origin` or `--base-path` set, boardd sits behind a reverse proxy that forwards outside requests to loopback, so every TCP listener counts as another address; only the Unix socket stays open without the token.
 - An MCP session never acts as a person (`user:*`), so human-only actions such as taking a lock by force stay unreachable over MCP. Ending a session releases its leases and withdraws its queue entries.
 - The state database and the Unix socket are mode `0600`. Credentials (`password` fields in module configurations and module source tokens) are write-only: never returned by the API, shown on the page, logged or recorded in history.
 

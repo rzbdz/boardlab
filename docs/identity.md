@@ -48,7 +48,7 @@ Callers may leave out what BoardLab can fill in. One function normalizes a holde
 | `claude:<id>`, `codex:<id>`, `mcp:<id>`, `dsh:<id>`, `workspace:<id>` | `agent:<caller>:<prefix>/<id>` |
 | any other prefix | refused, with the correct form in the message |
 
-`<caller>` is the operating system user on the CLI, the Unix socket and loopback (a page or MCP client on loopback that names its person in `X-Boards-User` gets that name instead). A network MCP client names its person in `X-Boards-User`; without it the owner stays out (`agent:codex/s1`) and is shown as unknown rather than attributed to whoever runs boardd. A holder that already has an origin is never given a local owner.
+`<caller>` is the operating system user on the CLI, the Unix socket and loopback (a page or MCP client on loopback that names its person in `X-Boards-User` gets that name instead). A network MCP client names its person in `X-Boards-User`; without it the owner stays out (`agent:codex/s1`) and is shown as unknown rather than attributed to whoever runs boardd. When boardd runs behind a reverse proxy (`--origin` or `--base-path` set), an MCP client on loopback counts as a network client, since the proxy forwards outside requests there. A holder that already has an origin is never given a local owner.
 
 MCP never acts as a person: when the requested holder is a person, or none is given, the session gets `agent:<caller>:<client>/<first 8 of the session id>`. `boards mcp` uses `--as`, then `BOARDS_HOLDER`, then `CLAUDE_CODE_SESSION_ID` as `agent:<user>:claude/<id>`, then `agent:<user>:mcp/<pid>`.
 

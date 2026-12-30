@@ -38,7 +38,8 @@ const USAGE = `用法：boards <命令> [参数] [--json] [--as <持有人>]
   updates [--check]                    查看 BoardLab 与模块可用更新
   upgrade [--channel stable|preview]   在全部无锁时升级 BoardLab
   mcp [--as <持有人>] [--state-dir <dir>]   启动 MCP stdio 服务（供 Agent 接入）
-  mcp config [--port ${DEFAULT_PORT}]            打印 MCP 客户端接入配置（stdio 与 HTTP）
+  mcp config [--port ${DEFAULT_PORT}] [--base-path <路径>]   打印 MCP 客户端接入配置（stdio 与 HTTP）；
+                                       boardd 带 --origin 或 --base-path 启动时，HTTP 的 /mcp 需要 BOARDS_MCP_TOKEN
   remove <board> | export
   serve [--port ${DEFAULT_PORT}] [--host <额外监听地址,…>] [--origin <安全来源>] [--base-path <路径>] [--state-dir <dir>] [--frontend <模块 ID>]
 
@@ -150,6 +151,11 @@ function streamConsole(client: BoardsClient, board: string, die?: string): Promi
   })
 }
 
+/** What `boards serve` prints once boardd listens: the page on every listener, below the base path. */
+export function serveBanner(hosts: string[], port: number, basePath: string, socketPath: string, uiBuilt: boolean): string {
+  return `boardd 已启动：${hosts.map(host => `http://${host}:${port}${basePath}/`).join('  ')}  socket ${socketPath}${uiBuilt ? '' : '（网页未构建）'}`
+}
+
 export async function main(argv: string[]) {
   const { positional, flags, multi } = parseArgs(argv)
   const [command, ...rest] = positional
@@ -165,7 +171,8 @@ export async function main(argv: string[]) {
     const uiDir = [join(here, 'builtin/simple-ui/ui'), join(here, '../../dist/builtin/simple-ui/ui'), join(here, 'ui'), join(here, '../../dist/ui')].find(dir => existsSync(join(dir, 'index.html'))) ?? null
     const hosts = (flag('host') ?? process.env.BOARDS_HOSTS)?.split(',').map(host => host.trim()).filter(Boolean)
     const boardd = await startBoardd({ stateDir, port: flag('port') ? Number(flag('port')) : undefined, hosts, origin: flag('origin'), basePath: flag('base-path'), uiDir, frontend: flag('frontend') })
-    console.log(`boardd 已启动：${boardd.hosts.map(host => `http://${host}:${boardd.port}/`).join('  ')}  socket ${socketPathFor(stateDir)}${uiDir ? '' : '（网页未构建）'}`)
+    const { normalizeBasePath } = await import('../server/http.ts')
+    console.log(serveBanner(boardd.hosts, boardd.port, normalizeBasePath(flag('base-path')), socketPathFor(stateDir), Boolean(uiDir)))
     const stop = async () => { await boardd.close(); process.exit(0) }
     process.on('SIGINT', stop); process.on('SIGTERM', stop)
     return
@@ -173,6 +180,8 @@ export async function main(argv: string[]) {
   if (command === 'mcp') {
     if (rest[0] === 'config') {
       const port = flag('port') ? Number(flag('port')) : DEFAULT_PORT
+      const { normalizeBasePath } = await import('../server/http.ts')
+      const basePath = normalizeBasePath(flag('base-path'))
       const givenStateDir = flag('state-dir')
       const givenHolder = flag('as')
       const stdioArgs = ['mcp']
@@ -192,13 +201,14 @@ export async function main(argv: string[]) {
           mcpServers: {
             boardlab: {
               type: 'http',
-              url: `http://127.0.0.1:${port}/mcp`,
+              url: `http://127.0.0.1:${port}${basePath}/mcp`,
               ...(givenHolder ? { headers: { 'X-Boards-Holder': givenHolder } } : {}),
             },
           },
         },
       }
       console.log(JSON.stringify(snippet, null, 2))
+      if (basePath) console.error('注意：在反向代理后，HTTP 的 /mcp 需要 boardd 配置 BOARDS_MCP_TOKEN，客户端要带上 Authorization: Bearer <token>；本机的 Agent 请用 stdio。')
       return
     }
     const { resolveStdioHolder } = await import('../server/mcp/identity.ts')

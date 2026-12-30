@@ -43,7 +43,7 @@ Each tool file exports an array of `{ definition, readOnly, run(args, ctx) }`; `
 ## Rules
 
 - **Identity**: holders follow [docs/identity.md](../../../docs/identity.md) and are parsed only by `src/shared/holder.ts`. An MCP holder is never a person, so MCP cannot act as one and human-only operations such as taking a lock by force stay out of reach. Over HTTP the holder comes from `X-Boards-Holder`, normalized with the caller's owner (the OS user on the Unix socket and loopback, `X-Boards-User` when valid, none for a network client without it); an unknown prefix is refused with 400. When the header is missing or names a person, boardd makes `agent:[<owner>:]<client>/<first 8 of the session id>`. Over stdio the order is `--as`, `BOARDS_HOLDER`, `CLAUDE_CODE_SESSION_ID` (as `agent:<user>:claude/<id>`), then `agent:<user>:mcp/<pid>`.
-- **Network access**: `/mcp` works on loopback and the Unix socket. On any other listener it exists only when `BOARDS_MCP_TOKEN` is set, and then requires `Authorization: Bearer <token>`; without the variable it answers 404.
+- **Network access**: `/mcp` works on loopback and the Unix socket. On any other listener it exists only when `BOARDS_MCP_TOKEN` is set, and then requires `Authorization: Bearer <token>`; without the variable it answers 404. With `--origin` or `--base-path` set, boardd is behind a reverse proxy and cannot tell outside requests from local ones, so `http.ts` passes every TCP listener as `network` (token required, no assumed owner); the Unix socket and stdio are unchanged.
 - **Session end**: DELETE, a closed stdio bridge (its event stream gone for more than 5 seconds), 24 hours unused, eviction past the session limit and server shutdown all end a session. Ending releases the session's leases and withdraws its queue entries, recording 「MCP 会话结束自动释放」, without resetting any board. When another live session shares the holder, a lease that can only be found by holder name is left alone.
 - **Waiting**: `board_lock` with `wait` waits at most one hour, then leaves the queue and fails.
 - **Stateless requests**: a request without `Mcp-Session-Id` may call read-only tools only and never stores a lease token.
@@ -58,5 +58,6 @@ No file in `mcp/` over 300 lines; no `tools/*.ts` over 250 lines. Split by respo
 - `tests/helpers/mcp-env.ts`: the shared fake-hardware environment and `/mcp` request helpers.
 - `tests/mcp.spec.ts`: protocol, transports, client configuration, module tools.
 - `tests/mcp-safety.spec.ts`: locks, sessions, identity and the operations MCP must refuse.
+- `tests/reverse-proxy.spec.ts`: `/mcp` with `--origin` or `--base-path` set, and base path parsing.
 
 A change to identity, session end, network access or a tool's `readOnly` flag needs a test in `mcp-safety.spec.ts`.
