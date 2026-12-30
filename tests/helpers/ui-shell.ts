@@ -32,6 +32,7 @@ export function shellValue(overrides: Partial<ShellContextValue> = {}): ShellCon
   return {
     state: testState(),
     modules: [] as ModuleInfo[],
+    modulesError: null,
     connected: true,
     you: YOU,
     busy: false,

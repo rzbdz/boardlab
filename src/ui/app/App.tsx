@@ -31,7 +31,7 @@ import { ModuleTabPage } from './ModuleTabPage.tsx'
 import { Sidebar, type SidebarItem } from './Sidebar.tsx'
 import { useTheme } from './theme.ts'
 import { TopBar } from './TopBar.tsx'
-import { refreshFailureNotice, type RefreshHealth } from './refreshError.ts'
+import { modulesFailureNotice, refreshFailureNotice, type RefreshHealth } from './refreshError.ts'
 
 const FEATURES: FeatureDescriptor[] = [boardsFeature, scanFeature, modulesFeature, historyFeature, settingsFeature, debugFeature]
 
@@ -85,6 +85,8 @@ export function App() {
   const [retrying, setRetrying] = useState(false)
   const youRef = useRef('')
   const healthRef = useRef<RefreshHealth>({ loaded: false, failing: false })
+  const modulesHealthRef = useRef<RefreshHealth>({ loaded: false, failing: false })
+  const [modulesError, setModulesError] = useState<string | null>(null)
 
   const toast = useCallback((text: string, error = false) => {
     const id = Date.now() + Math.random()
@@ -98,12 +100,22 @@ export function App() {
     try {
       const [next, mods] = await Promise.all([
         api.state(),
-        api.modules().catch(() => ({ modules: [] as ModuleInfo[] })),
+        api.modules().then(res => res.modules, (error: unknown) => ({ error })),
       ])
       youRef.current = next.you
       healthRef.current = { loaded: true, failing: false }
       setState(next)
-      setModules(mods.modules)
+      if (Array.isArray(mods)) {
+        modulesHealthRef.current = { loaded: true, failing: false }
+        setModules(mods)
+        setModulesError(null)
+      } else {
+        // Keep the last list read: an empty one would drop module tabs and console views and claim nothing is installed.
+        const notice = modulesFailureNotice(mods.error, modulesHealthRef.current)
+        modulesHealthRef.current = { ...modulesHealthRef.current, failing: true }
+        setModulesError(notice.panel)
+        if (notice.toast) toast(notice.toast, true)
+      }
       setConnected(true)
       setLoadError(null)
     } catch (error) {
@@ -301,6 +313,7 @@ export function App() {
               value={{
                 state,
                 modules,
+                modulesError,
                 connected,
                 you: state.you,
                 busy,

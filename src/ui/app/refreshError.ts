@@ -1,4 +1,7 @@
-/** Decides how the shell reports a failed refresh: the panel for a page that never loaded, one toast for a loaded page. */
+/**
+ * Decides how the shell reports a failed refresh, of the whole state or of the module list alone: the panel for data
+ * that never loaded, one toast for loaded data that has gone stale.
+ */
 
 /** What the shell knows about earlier refreshes when the next one fails. */
 export interface RefreshHealth {
@@ -22,10 +25,20 @@ export function refreshErrorReason(error: unknown): string {
   return message || '原因不明，请确认 boardd 正在运行。'
 }
 
-export function refreshFailureNotice(error: unknown, health: RefreshHealth): RefreshFailureNotice {
+function failureNotice(error: unknown, health: RefreshHealth, stale: string): RefreshFailureNotice {
   const reason = refreshErrorReason(error)
   if (!health.loaded) return { panel: reason, toast: null }
-  // The connection banner stays while refreshes keep failing; the toast only marks the change from working to failing.
+  // The toast only marks the change from working to failing, not every refresh that keeps failing.
   if (health.failing) return { panel: null, toast: null }
-  return { panel: null, toast: `刷新失败，页面上的数据可能已过时：${reason}` }
+  return { panel: null, toast: `${stale}${reason}` }
+}
+
+/** A failed read of the state: the connection banner stays while it keeps failing. */
+export function refreshFailureNotice(error: unknown, health: RefreshHealth): RefreshFailureNotice {
+  return failureNotice(error, health, '刷新失败，页面上的数据可能已过时：')
+}
+
+/** A failed read of the module list alone: the page keeps the last list it read, without a banner. */
+export function modulesFailureNotice(error: unknown, health: RefreshHealth): RefreshFailureNotice {
+  return failureNotice(error, health, '读取模块列表失败，显示的模块可能已过时：')
 }
