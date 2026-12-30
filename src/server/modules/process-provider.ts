@@ -19,12 +19,14 @@ export class ProcessProvider implements Provider {
   private readonly onNotification?: (method: string, params: Record<string, unknown>) => void
   private readonly onRequest?: (method: string, params: Record<string, unknown>) => Promise<unknown> | unknown
   private readonly onExit?: () => void
+  private readonly onStart?: () => void
+  private exited: Promise<void> = Promise.resolve()
 
   constructor(
     readonly manifest: ModuleManifest,
     private readonly dir: string,
     private readonly env: Record<string, string> = {},
-    options: { onNotification?: (method: string, params: Record<string, unknown>) => void, onRequest?: (method: string, params: Record<string, unknown>) => Promise<unknown> | unknown, onExit?: () => void } = {},
+    options: { onNotification?: (method: string, params: Record<string, unknown>) => void, onRequest?: (method: string, params: Record<string, unknown>) => Promise<unknown> | unknown, onExit?: () => void, onStart?: () => void } = {},
   ) {
     this.id = manifest.id
     this.title = manifest.name
@@ -32,6 +34,7 @@ export class ProcessProvider implements Provider {
     this.onNotification = options.onNotification
     this.onRequest = options.onRequest
     this.onExit = options.onExit
+    this.onStart = options.onStart
   }
 
   get running(): boolean {
@@ -106,17 +109,31 @@ export class ProcessProvider implements Provider {
 
     child.on('error', (err) => {
       if (this.process !== child) return
+      if (child.pid === undefined) {
+        // The command could not be started at all: no 'exit' follows, so end it here and let the next call try again.
+        this.process = null
+        const code = (err as NodeJS.ErrnoException).code ?? err.message
+        const failure = new KernelError('failed', `无法启动模块 ${this.id} 的命令 ${command}（${code}）：请检查 manifest 中的 entry 以及该命令是否存在、可执行。`)
+        for (const [, req] of this.pending.entries()) {
+          clearTimeout(req.timer)
+          req.reject(failure)
+        }
+        this.pending.clear()
+        this.onExit?.()
+        return
+      }
       for (const [id, req] of this.pending.entries()) {
         clearTimeout(req.timer)
         req.reject(err)
       }
       this.pending.clear()
     })
+    this.onStart?.()
   }
 
   private async handleRequest(child: ChildProcess, id: string | number, method: string, params: Record<string, unknown>): Promise<void> {
     try {
-      if (!this.onRequest) throw new Error(`module request is not supported: ${method}`)
+      if (!this.onRequest) throw new Error(`boardd 不接受此模块的请求 ${method}：请改用 boardd 为模块提供的接口。`)
       const result = await this.onRequest(method, params)
       child.stdin?.write(JSON.stringify({ jsonrpc: '2.0', id, result }) + '\n')
     } catch (error) {
@@ -124,21 +141,20 @@ export class ProcessProvider implements Provider {
     }
   }
 
-  stop(): void {
+  /** Stops the process; the promise resolves once it has exited, which is at most about 2 s after SIGTERM. */
+  stop(): Promise<void> {
     this.stopped = true
-    if (this.process) {
-      this.process.kill('SIGTERM')
-      const p = this.process
-      setTimeout(() => {
-        if (p.exitCode === null && p.signalCode === null) p.kill('SIGKILL')
-      }, 2000).unref()
+    const child = this.process
+    if (child) {
       this.process = null
+      this.exited = terminate(child)
     }
     for (const [, req] of this.pending.entries()) {
       clearTimeout(req.timer)
       req.reject(new KernelError('cancelled', '模块已停止'))
     }
     this.pending.clear()
+    return this.exited
   }
 
   async call(call: ProviderCall): Promise<unknown> {
@@ -270,6 +286,8 @@ export class ProcessProvider implements Provider {
   }
 
   private write(message: JsonRpcRequest | { jsonrpc: '2.0', method: string, params?: Record<string, unknown> }, onFailure?: (error: Error) => void): void {
+    // A child without a pid failed to spawn; its 'error' event rejects the pending requests with the reason.
+    if (this.process && this.process.pid === undefined) return
     const stdin = this.process?.stdin
     if (!stdin) {
       onFailure?.(new Error('模块进程未运行'))
@@ -283,4 +301,18 @@ export class ProcessProvider implements Provider {
       onFailure?.(error instanceof Error ? error : new Error(String(error)))
     }
   }
+}
+
+function terminate(child: ChildProcess): Promise<void> {
+  // A child that failed to spawn has no pid and never emits 'exit'.
+  if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return Promise.resolve()
+  return new Promise(resolve => {
+    const kill = setTimeout(() => child.kill('SIGKILL'), 2000)
+    kill.unref()
+    child.once('exit', () => {
+      clearTimeout(kill)
+      resolve()
+    })
+    child.kill('SIGTERM')
+  })
 }

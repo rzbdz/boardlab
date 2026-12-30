@@ -33,6 +33,14 @@ export async function startBoardd(options: { stateDir: string, port?: number, ho
   service.modulesManager.setSocketPath(socketPath)
   return {
     service, port, hosts: ['127.0.0.1', ...(options.hosts ?? [])],
-    async close() { service.stopModuleAutoSync(); service.modulesManager.stopAll(); await server.close(); db.close() },
+    async close() {
+      service.stopModuleAutoSync()
+      // Every module gets SIGTERM at once and SIGKILL 2 s later, so a module that calls boardd while shutting down
+      // cannot hold up the exit; the database stays open until all of them are gone.
+      const modulesStopped = service.modulesManager.stopAll()
+      await server.close()
+      await modulesStopped
+      db.close()
+    },
   }
 }
