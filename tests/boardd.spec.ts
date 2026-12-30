@@ -1157,6 +1157,16 @@ describe('CLI arguments', () => {
     expect(lock.flags.get('wait')).toBe(true)
     expect(lock.flags.get('for')).toBe('调试')
   })
+
+  it('does not read the argument after --check or --refresh as its value', () => {
+    const updates = parseArgs(['updates', '--check', '--state-dir', '/tmp/lab', '--json'])
+    expect(updates.flags.get('check')).toBe(true)
+    expect(updates.flags.get('state-dir')).toBe('/tmp/lab')
+    expect(updates.flags.get('json')).toBe(true)
+    const market = parseArgs(['module', 'market', '--refresh', '--json'])
+    expect(market.flags.get('refresh')).toBe(true)
+    expect(market.flags.get('json')).toBe(true)
+  })
 })
 
 describe('usb diff', () => {

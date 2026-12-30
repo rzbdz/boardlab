@@ -51,7 +51,7 @@ export function parseArgs(argv: string[]): Args {
   const positional: string[] = []
   const flags = new Map<string, string | true>()
   const multi = new Map<string, string[]>()
-  const booleans = new Set(['json', 'wait', 'yes', 'raw', 'all', 'confirm', 'help', 'reboot'])
+  const booleans = new Set(['json', 'wait', 'yes', 'raw', 'all', 'confirm', 'help', 'reboot', 'check', 'refresh'])
   const pushMulti = (name: string, value: string) => {
     const list = multi.get(name) ?? []
     list.push(value)
