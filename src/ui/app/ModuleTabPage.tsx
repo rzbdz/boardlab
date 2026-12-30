@@ -1,6 +1,7 @@
 /** Seamless host frame for module-contributed custom sidebar tabs (served from /api/modules/:id/ui/*). */
 import { useEffect, useRef, useState } from 'react'
-import { appPath } from '../api.ts'
+import { appPath, workbenchRoot } from '../api.ts'
+import { moduleContext } from './moduleContext.ts'
 
 export function ModuleTabPage({
   moduleId,
@@ -9,6 +10,7 @@ export function ModuleTabPage({
   subtitle,
   layout = 'default',
   theme,
+  user,
   onToast,
   onRefresh,
 }: {
@@ -18,19 +20,25 @@ export function ModuleTabPage({
   subtitle?: string
   layout?: 'default' | 'full'
   theme: 'light' | 'dark'
+  user: string
   onToast: (text: string, error?: boolean) => void
   onRefresh: () => Promise<void>
 }) {
   const frameRef = useRef<HTMLIFrameElement>(null)
   const initialThemeRef = useRef(theme)
   const relEntry = entry.replace(/^\/+/, '').replace(/^ui\//, '') || 'index.html'
+  const basePath = workbenchRoot()
   const src = appPath(`/api/modules/${encodeURIComponent(moduleId)}/ui/${relEntry}?theme=${initialThemeRef.current}`)
   const [loadedSrc, setLoadedSrc] = useState('')
   const ready = loadedSrc === src
+  const sendContext = () => {
+    frameRef.current?.contentWindow?.postMessage(moduleContext(theme, user, basePath), window.location.origin)
+    frameRef.current?.contentWindow?.postMessage({ type: 'boardlab:theme', theme }, window.location.origin)
+  }
 
   useEffect(() => {
-    frameRef.current?.contentWindow?.postMessage({ type: 'boardlab:theme', theme }, window.location.origin)
-  }, [theme])
+    sendContext()
+  }, [theme, user])
 
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
@@ -57,7 +65,7 @@ export function ModuleTabPage({
           title={label}
           onLoad={() => {
             setLoadedSrc(src)
-            frameRef.current?.contentWindow?.postMessage({ type: 'boardlab:theme', theme }, window.location.origin)
+            sendContext()
           }}
         />
       </div>
@@ -79,7 +87,7 @@ export function ModuleTabPage({
         title={label}
         onLoad={() => {
           setLoadedSrc(src)
-          frameRef.current?.contentWindow?.postMessage({ type: 'boardlab:theme', theme }, window.location.origin)
+          sendContext()
         }}
       />
     </div>
