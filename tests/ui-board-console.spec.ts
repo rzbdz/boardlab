@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { ModuleInfo } from '../src/shared/types.ts'
 import { boardConsoleTabs, resolveBoardConsole } from '../src/ui/features/boards/boardConsole.ts'
-import { boardCardInitials } from '../src/ui/features/boards/boardState.ts'
+import { boardCardInitials, boardCardPalette, groupBoardsByHost } from '../src/ui/features/boards/boardState.ts'
 
 function moduleInfo(id: string, options: { enabled?: boolean, view?: boolean, backend?: boolean } = {}): ModuleInfo {
   return {
@@ -23,6 +23,20 @@ describe('board console tabs', () => {
     const board = { name: 'USBTEST-Master-k1-s1' } as never
     expect(boardCardInitials(board, '7')).toBe('US')
     expect(boardCardInitials({ name: '板子一号' } as never, '7')).toBe('7')
+  })
+
+  it('assigns stable colourful identity palettes and groups cards by host', () => {
+    const boards = [
+      { name: 'slot-2', slot: 2, remote: null, lab: null },
+      { name: 'slot-1', slot: 1, remote: null, lab: null },
+      { name: 'remote', slot: null, remote: { peerLabel: 'USBTEST-MASTER', remoteSlot: 1 }, lab: null },
+    ] as never
+    expect(boardCardPalette(boards[0])).toMatch(/^palette-[1-6]$/)
+    expect(boardCardPalette(boards[0])).toBe(boardCardPalette(boards[0]))
+    expect(groupBoardsByHost(boards).map(group => [group.label, group.boards.map(board => board.name)])).toEqual([
+      ['USBTEST-MASTER', ['remote']],
+      ['本机工作台', ['slot-1', 'slot-2']],
+    ])
   })
 
   it('offers the built-in live console for readable serial without an enabled console view', () => {

@@ -21,7 +21,7 @@ import { boardConsoleTabs, type BoardSheetTab } from './boardConsole.ts'
 import { buildBoardMenu } from './boardMenu.ts'
 import { BoardPromptDialog, type BoardPrompt } from './BoardPromptDialog.tsx'
 import { BoardSheet } from './BoardSheet.tsx'
-import { boardCardInitials, getBoardRowMeta } from './boardState.ts'
+import { boardCardInitials, boardCardPalette, getBoardRowMeta, groupBoardsByHost } from './boardState.ts'
 
 export function BoardsPage() {
   const { state, modules, you, busy, subRoute, run, confirm, navigate } = useShell()
@@ -77,20 +77,7 @@ export function BoardsPage() {
       ? state.boards.filter(b => b.lab?.id === activeView.slice(4))
       : localBoards
 
-  const boardGroups = useMemo(() => {
-    const groups = new Map<string, Board[]>()
-    for (const board of shownBoards) {
-      const label = board.remote
-        ? board.remote.peerLabel
-        : board.lab
-          ? `实验室 ${board.lab.id}`
-          : '本机工作台'
-      const list = groups.get(label) ?? []
-      list.push(board)
-      groups.set(label, list)
-    }
-    return [...groups.entries()]
-  }, [shownBoards])
+  const boardGroups = useMemo(() => groupBoardsByHost(shownBoards), [shownBoards])
 
   const freeCount = state.boards.filter(b => !b.lease).length
   const mineCount = state.boards.filter(b => b.lease?.holder === you).length
@@ -151,13 +138,13 @@ export function BoardsPage() {
       {activeView !== 'empty' ? (
         shownBoards.length > 0 ? (
           <div className="board-groups">
-            {boardGroups.map(([group, boards]) => <section key={group} className="board-group">
+            {boardGroups.map(group => <section key={group.key} className="board-group" data-host={group.label}>
               <div className="board-group-heading">
-                <span>{group}</span>
-                <span className="board-group-count">{boards.length}</span>
+                <span>{group.label}</span>
+                <span className="board-group-count" aria-label={`${group.boards.length} 块板子`}>{group.boards.length}</span>
               </div>
               <div className="board-card-grid">
-              {boards.map(board => {
+              {group.boards.map(board => {
                 const meta = getBoardRowMeta(board, state.slots, you)
                 const nextWaiter = board.waiters[0]
                 const nextLabel = nextWaiter ? displayHolder(nextWaiter.holder, you).label : null
@@ -168,7 +155,7 @@ export function BoardsPage() {
                     data-board={board.name}
                     onActivate={() => setSheet({ boardName: board.name, tab: meta.mine && meta.canConsole ? 'console' : 'overview' })}
                   >
-                    <div className={`board-card-art ${meta.tone}`} aria-hidden="true">
+                    <div className={`board-card-art ${meta.tone} ${boardCardPalette(board)}`} aria-hidden="true">
                       {boardCardInitials(board, meta.glyphText)}
                     </div>
                     <div className="board-main">

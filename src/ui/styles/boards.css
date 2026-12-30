@@ -100,6 +100,14 @@
 .board-card-art.problem,
 .board-detail-art.problem { background: linear-gradient(145deg, var(--board-art-problem-start), var(--board-art-problem-end)); }
 
+/* The identity mark remains recognisable when several free cards share the same state. */
+.board-card-art.palette-1 { background: linear-gradient(145deg, var(--board-art-start), var(--board-art-end)); }
+.board-card-art.palette-2 { background: linear-gradient(145deg, var(--board-art-free-start), var(--board-art-free-end)); }
+.board-card-art.palette-3 { background: linear-gradient(145deg, var(--board-art-mine-start), var(--board-art-mine-end)); }
+.board-card-art.palette-4 { background: linear-gradient(145deg, var(--board-art-other-start), var(--board-art-other-end)); }
+.board-card-art.palette-5 { background: linear-gradient(145deg, var(--board-art-problem-start), var(--board-art-problem-end)); }
+.board-card-art.palette-6 { background: linear-gradient(145deg, color-mix(in srgb, var(--accent) 72%, var(--free)), var(--board-art-end)); }
+
 .board-card-location {
   margin-bottom: 5px;
   color: var(--fg-3);
