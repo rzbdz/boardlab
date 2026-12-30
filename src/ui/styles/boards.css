@@ -259,3 +259,52 @@
   white-space: pre-wrap;
   word-break: break-all;
 }
+
+.board-log-workbench {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  flex: 1;
+  min-height: 0;
+}
+.board-log-workbench > .search-wrap {
+  flex: none;
+}
+.board-log-lines {
+  flex: 1;
+  min-height: 0;
+  margin: 0;
+  overflow: auto;
+  padding: var(--space-3);
+  border: 1px solid var(--term-border);
+  border-radius: var(--radius-control);
+  background: var(--term-bg);
+  color: var(--term-fg);
+  font-family: var(--mono);
+  font-size: var(--text-xs);
+  line-height: 1.7;
+  white-space: pre-wrap;
+}
+.board-log-line {
+  display: grid;
+  grid-template-columns: 4ch minmax(0, 1fr);
+  gap: var(--space-3);
+}
+.board-log-text {
+  overflow-wrap: anywhere;
+}
+.board-log-number {
+  color: var(--term-muted);
+  user-select: none;
+  text-align: right;
+}
+.board-log-empty {
+  display: grid;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  text-align: center;
+  place-items: center;
+  color: var(--fg-3);
+}
