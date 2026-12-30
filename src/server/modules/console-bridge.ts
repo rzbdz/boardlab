@@ -16,6 +16,7 @@ export class ConsoleBridgeError extends Error {
 
 export class ConsoleBackendBridge implements ConsoleBackend {
   private onlineAliases = new Set<string>()
+  private lastSkippedAliases = 0
   private stopped = false
   private eventReq: ReturnType<typeof httpRequest> | null = null
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null
@@ -40,6 +41,7 @@ export class ConsoleBackendBridge implements ConsoleBackend {
     this.eventReq?.destroy()
     this.eventReq = null
     this.onlineAliases.clear()
+    this.lastSkippedAliases = 0
   }
 
   online(alias: string): boolean {
@@ -84,6 +86,10 @@ export class ConsoleBackendBridge implements ConsoleBackend {
           if (type === 'online') {
             const online = parseOnlineEvent(payload)
             if (!online) return
+            if (online.skipped !== this.lastSkippedAliases) {
+              this.lastSkippedAliases = online.skipped
+              if (online.skipped) console.error(`[modules] ${this.moduleId}: skipped ${online.skipped} online alias entries that are not non-empty strings`)
+            }
             this.onlineAliases = new Set(online.aliases)
             this.onEvent({ type: 'changed', board: null })
           }
