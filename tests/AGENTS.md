@@ -14,9 +14,12 @@ Vitest suites (`*.spec.ts`), run with `pnpm test`. They run against fake hardwar
 | `remote-peer.spec.ts` | Two boardd instances sharing boards through the peer module. The people-and-agents test needs remote-peer 0.2.0 and says so when it skips. |
 | `mcp.spec.ts`, `mcp-safety.spec.ts` | The MCP server; see [`src/server/mcp/AGENTS.md`](../src/server/mcp/AGENTS.md). |
 | `updates.spec.ts` | Self-update on temporary git repositories. |
+| `ui-*.spec.ts`, `frontend-module.spec.ts` | The web page: pure functions, and the real components mounted in Node, clicked and read as a person sees them; frontends that modules offer. |
 | `fakes/bench.ts` | `Bench`: fake `lab.power@1` providers, `ConsoleBackend`, serial ports, USB devices and fastboot wired per slot, with `press` and `emit` to drive them. |
 | `fakes/mux-framing.ts` | Length-prefixed JSON framing helper for fake serial daemon sockets in console module tests. |
 | `helpers/mcp-env.ts` | A full fake environment and `/mcp` request helpers. |
+| `helpers/ui-dom.ts` | Just enough of a browser for react-dom to mount components in Node, with `render`, `click`, `typeInto`, `stubFetch` and a fake `EventSource`. Import it before any component. It has no layout: check sizes, focus and themes in `pnpm run preview`. |
+| `helpers/ui-shell.ts`, `helpers/ui-boards.ts` | A test `State` with the shell context around a component, and boards and modules for it. |
 | `helpers/ports.ts` | `freePort()`: a port the system hands out, for a test boardd's HTTP listener. |
 | `helpers/hub.ts` | `HUB_DIR` (`BOARDS_TEST_HUB` or the sibling `boardlab-hub` checkout) and `hubModule()`, for tests that need the real module sources. |
 

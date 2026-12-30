@@ -1,11 +1,16 @@
-import { describe, expect, it } from 'vitest'
-import type { HistoryResponse } from '../src/shared/types.ts'
+import { afterEach, describe, expect, it } from 'vitest'
+import { button, buttons, cleanup, click, fakeDocument, h, render, stubFetch, textOf, waitFor } from './helpers/ui-dom.ts'
+import type { HistoryResponse, Scan } from '../src/shared/types.ts'
+import { HistoryPage } from '../src/ui/features/history/HistoryPage.tsx'
 import {
   HistoryLoader,
   historyLoadErrorMessage,
-  nextHistoryLimit,
   type HistoryLoadState,
 } from '../src/ui/features/history/historyRecovery.ts'
+import { YOU } from './helpers/ui-boards.ts'
+import { inShell } from './helpers/ui-shell.ts'
+
+afterEach(cleanup)
 
 interface Pending {
   limit: number
@@ -32,15 +37,10 @@ function setup() {
   return { loader, pending, states, settle }
 }
 
-describe('history recovery helpers', () => {
-  it('keeps a readable API failure for the retry state', () => {
+describe('history load errors', () => {
+  it('keeps the server message and has a fallback', () => {
     expect(historyLoadErrorMessage(new Error('连接中断'))).toBe('连接中断')
     expect(historyLoadErrorMessage({})).toBe('无法加载历史记录。')
-  })
-
-  it('advances pagination by one page', () => {
-    expect(nextHistoryLimit(50)).toBe(100)
-    expect(nextHistoryLimit(100, 25)).toBe(125)
   })
 })
 
@@ -247,5 +247,69 @@ describe('history loader', () => {
     loader.reload()
     await settle()
     expect(states.length).toBe(before)
+  })
+})
+
+function scan(slot: number): Scan {
+  const at = `2026-01-01T0${slot}:00:00Z`
+  return { id: `scan-${slot}`, holder: YOU, scope: [slot], status: 'done', startedAt: at, finishedAt: at, message: null, steps: [], result: [] }
+}
+
+/** boardd's /api/history: the scans of the first `limit / 50` pages, or a 503 while `down` is set. */
+function historyServer(pages: number) {
+  const server = {
+    down: false,
+    calls: stubFetch(url => {
+      if (server.down) return new Response(JSON.stringify({ error: '服务暂停' }), { status: 503 })
+      const limit = Number(new URL(url, 'http://boardd').searchParams.get('limit'))
+      const shown = Math.min(limit / 50, pages)
+      return { actions: [], leases: [], scans: Array.from({ length: shown }, (_, index) => scan(index + 1)), hasMore: shown < pages } satisfies HistoryResponse
+    }),
+  }
+  return server
+}
+
+const pageText = () => textOf(fakeDocument.body)
+
+describe('history page', () => {
+  it('shows the error with 重试 when the first load fails, and the history once 重试 succeeds', async () => {
+    const server = historyServer(1)
+    server.down = true
+    await render(inShell(h(HistoryPage)))
+    await waitFor(() => expect(pageText()).toContain('无法加载历史记录服务暂停'))
+    expect(pageText()).not.toContain('正在加载历史记录')
+
+    server.down = false
+    await click(button('重试'))
+    await waitFor(() => expect(pageText()).toContain('扫描了槽位 1'))
+    expect(pageText()).not.toContain('服务暂停')
+  })
+
+  it('loads one more page with 加载更多 and hides it when nothing is left', async () => {
+    const server = historyServer(2)
+    await render(inShell(h(HistoryPage)))
+    await waitFor(() => expect(pageText()).toContain('扫描了槽位 1'))
+    expect(pageText()).not.toContain('扫描了槽位 2')
+
+    await click(button('加载更多'))
+    await waitFor(() => expect(pageText()).toContain('扫描了槽位 2'))
+    expect(buttons('加载更多')).toEqual([])
+    expect(server.calls.map(call => call.url)).toEqual(['/api/history?limit=50', '/api/history?limit=100'])
+  })
+
+  it('keeps the loaded history under a banner with 重试 when a refresh fails', async () => {
+    const server = historyServer(1)
+    const { rerender } = await render(inShell(h(HistoryPage), { refreshKey: 0 }))
+    await waitFor(() => expect(pageText()).toContain('扫描了槽位 1'))
+
+    server.down = true
+    await rerender(inShell(h(HistoryPage), { refreshKey: 1 }))
+    await waitFor(() => expect(pageText()).toContain('无法刷新历史记录，当前仍显示上次加载的记录。'))
+    expect(pageText()).toContain('扫描了槽位 1')
+
+    server.down = false
+    await click(button('重试'))
+    await waitFor(() => expect(pageText()).not.toContain('无法刷新历史记录'))
+    expect(pageText()).toContain('扫描了槽位 1')
   })
 })
