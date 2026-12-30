@@ -1,7 +1,6 @@
 /** Versioned manager IPC messages for the generic console-backend capability. */
 
 export const CONSOLE_BACKEND_PROTOCOL = 'boardlab.console-backend/1'
-export const CONSOLE_BACKEND_PROTOCOL_HEADER = 'x-boardlab-console-backend'
 
 export interface ConsoleBackendHello {
   alias: string
