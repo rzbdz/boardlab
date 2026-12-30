@@ -313,10 +313,35 @@ boards module link /path/to/my-module
 | `--state-dir <目录>` | `BOARDS_STATE_DIR` | `~/.local/state/troy-boards` | SQLite 数据库、Unix Socket、模块数据与已安装模块目录 |
 | `--port <端口>` | — | `38127` | Web 界面、HTTP API 与 `/mcp` 监听端口 |
 | `--host <地址,...>` | `BOARDS_HOSTS` | *（仅 `127.0.0.1`）* | 除 `127.0.0.1` 外额外监听的网卡地址（例如 Tailscale 地址） |
+| `--origin <URL>` | — | — | `boardd` 前面反向代理的公开来源（例如 `https://lab.example`），其主机名可出现在 `Host` 与 `Origin` 请求头中；设置后所有 HTTP 监听地址上的 `/mcp` 都需要 `BOARDS_MCP_TOKEN` |
+| `--base-path <路径>` | — | *（无）* | 反向代理发布 BoardLab 所用的 URL 前缀（例如 `/lab`），`/` 表示没有前缀；设置后所有 HTTP 监听地址上的 `/mcp` 都需要 `BOARDS_MCP_TOKEN` |
+| `--frontend <模块 ID>` | — | *（内置页面）* | `/` 打开的页面：用已启用模块提供的前端代替内置页面；访问时可用 `?frontend=<ID>` 临时换一个 |
 | `--as <持有人>` | `BOARDS_HOLDER` | `user:$USER` | CLI 调用者的锁持有人标识，例如 `agent:codex/s1`（主人默认是 `$USER`）；`boards mcp` 会按会话规则单独推导 |
-| — | `BOARDS_MCP_TOKEN` | — | 在非回环地址上开放 `/mcp` 时必须配置的 Bearer 访问令牌 |
+| — | `BOARDS_MCP_TOKEN` | — | 在非回环地址上开放 `/mcp` 时必须配置的 Bearer 访问令牌；设置了 `--origin` 或 `--base-path` 时，所有 HTTP 监听地址都需要它 |
 | — | `BOARDS_MODULES_DIR` | — | 本地模块目录（如 `boardlab-hub` 检出路径），直接加载并在官方源离线时作后备 |
 | — | `BOARDS_OFFICIAL_REGISTRY_URL` | *（官方模块源）* | 覆盖内置 `official` 模块源的 `registry.json` 地址 |
+
+### 通过反向代理发布
+
+用 `--origin` 和 `--base-path` 可以让同一台机器上的反向代理发布 BoardLab，例如发布在 `https://lab.example/lab/`：
+
+```sh
+BOARDS_MCP_TOKEN=<token> boards serve --origin https://lab.example --base-path /lab
+```
+
+```nginx
+location /lab/ {
+    proxy_pass http://127.0.0.1:38127;   # 不带 URI，/lab 前缀原样转发
+    proxy_http_version 1.1;
+    proxy_set_header Connection '';
+    proxy_buffering off;                 # 保证 server-sent events（/api/events、串口、/mcp）实时推送
+    proxy_read_timeout 1h;
+}
+```
+
+- 网页本身没有登录：能打开网页的人都以运行 `boardd` 的系统用户身份操作。必须由反向代理限制访问（身份认证、客户端证书或私有网络）。
+- 所有请求都由代理从回环地址转发进来，`Host` 也常被改写，`boardd` 无法区分外部请求和本机请求。因此设置了 `--origin` 或 `--base-path` 后，所有 HTTP 监听地址上的 `/mcp` 都需要 `BOARDS_MCP_TOKEN`（未配置时返回 `404`）。本机的 Agent 继续使用 `boards mcp`（经 Unix Socket 的 stdio），不需要令牌。
+- `boards mcp config --base-path /lab` 打印带前缀的 HTTP 接入地址。
 
 ## 版本更新
 
@@ -335,7 +360,8 @@ boards upgrade --channel preview
 ## 安全模型
 
 - **默认仅监听回环地址** — Web 界面与 HTTP API 默认只绑定 `127.0.0.1`。由于任何能访问网页的人都以运行 `boardd` 的本机系统用户身份执行操作（包括编辑自定义槽位 Shell 脚本），通过 `--host` / `BOARDS_HOSTS` 添加的额外监听地址只应开放给受信任的私有网络（如个人 Tailnet）。不在监听白名单内的 `Host` 请求头与跨站写请求一律拒绝。
-- **远程 MCP 强制鉴权** — `/mcp` 在本地回环与 Unix Socket 上默认可用；在其他监听地址上，未配置 `BOARDS_MCP_TOKEN` 时直接返回 `404`，配置后客户端必须携带 `Authorization: Bearer <token>`。
+- **远程 MCP 强制鉴权** — `/mcp` 在本地回环与 Unix Socket 上默认可用；在其他监听地址上，未配置 `BOARDS_MCP_TOKEN` 时直接返回 `404`，配置后客户端必须携带 `Authorization: Bearer <token>`。在反向代理后（设置了 `--origin` 或 `--base-path`），代理会把外部请求转发到回环地址，因此回环地址也按其他地址处理，只有 Unix Socket 不需要令牌。
+- **反向代理** — 网页本身没有登录；通过反向代理发布时，必须由代理限制谁能访问。
 - **本地套接口与数据库权限** — CLI 通过状态目录内权限为 `0600` 的 Unix Domain Socket 访问 `boardd`，SQLite 状态库文件权限同样限制为 `0600`。
 - **凭据只写不回显** — 模块配置中声明为 `type: "password"` 的字段（如控制器访问令牌）以及模块源访问令牌均为只写存储，绝不出现在接口响应、前端页面、日志或审计记录中。
 - **防误操作与系统权限边界** — 租约锁与串口输入闸门用于防止人与 Agent 之间的并发误操作，而非操作系统级的权限隔离边界；同一系统用户下的其他本地进程始终可以绕过 `boardd` 直接访问硬件设备。

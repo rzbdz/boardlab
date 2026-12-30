@@ -1038,7 +1038,7 @@ describe('boardd API', () => {
     const uiDir = join(dir, 'ui')
     mkdirSync(uiDir, { recursive: true })
     writeFileSync(join(uiDir, 'index.html'), '<!doctype html><base href="./"><main>BoardLab</main>')
-    const port = 38000 + Math.floor(Math.random() * 1000)
+    const port = await freePort()
     const running = await serve(svc, { port, socketPath, uiDir, basePath: '/boardlab-mainline', origin: 'http://boardlab.example.test' })
     try {
       const root = await fetch(`http://127.0.0.1:${port}/api/state`)
