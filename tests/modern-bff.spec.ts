@@ -28,6 +28,8 @@ function modernUiDir() {
   const uiDir = join(dir, 'modern', 'ui')
   mkdirSync(uiDir, { recursive: true })
   writeFileSync(join(uiDir, 'index.html'), '<!doctype html><title>Modern</title>')
+  mkdirSync(join(uiDir, 'views'), { recursive: true })
+  writeFileSync(join(uiDir, 'views', 'modules.js'), 'export const ui = { module: "modern", views() { return [] } }')
   writeFileSync(join(dir, 'modern', 'manifest.json'), JSON.stringify({
     id: 'modern', name: 'Modern', category: 'frontend', contracts: [], ui: { title: 'Modern', frontend: { version: 1, entry: 'index.html' } },
   }))
@@ -61,16 +63,15 @@ describe('Modern BFF', () => {
       expect(state.boards[0]).toMatchObject({
         name: 'com260', slot: 1, slotRef: 'slot:1', slotLabel: '1', backend: 'local', lab: null, busy: null, stepping: null,
       })
-      expect(state).toMatchObject({ yields: [], attention: [], restored: null, markets: [], loadProblems: [] })
+      expect(state).toMatchObject({ yields: [], attention: [], restored: null, markets: [] })
       expect(state.labs).toEqual([])
-      // Module page parts the mainline does not hold answer with empty shapes.
-      expect(state.alerts).toEqual({ recent: [] })
-      expect(state.human).toEqual({ open: 0, items: [] })
-      expect(state.clients).toMatchObject({ machines: [] })
-      expect(state['nexus-images'].autocache).toMatchObject({ enabled: false, schedule: { time: '08:00', timezone: 'Asia/Shanghai' } })
-      const ids = state.modules.map((mod: { id: string }) => mod.id)
-      expect(ids).toEqual(expect.arrayContaining(['modern', 'system', 'clients', 'nexus-images', 'boardctrl']))
+      // Only boardd's modules and the frontend's own view parts are listed; no uninstalled module has a state part.
+      const expected = [...new Set(['modern', 'system', ...svc.modules().map(mod => mod.manifest.id)])].sort()
+      expect(state.modules.map((mod: { id: string }) => mod.id).sort()).toEqual(expected)
       expect(state.modules.every((mod: { id: string, title: string }) => mod.id && mod.title)).toBe(true)
+      for (const key of ['alerts', 'human', 'feedback', 'chat', 'clients', 'console-watch', 'boardtoolset', 'nexus-images', 'plugins']) {
+        expect(state).not.toHaveProperty(key)
+      }
 
       const detail = await json('/api/board?name=com260')
       expect(detail.board).toMatchObject({ name: 'com260', backend: 'local', slotRef: 'slot:1' })
@@ -85,27 +86,32 @@ describe('Modern BFF', () => {
     } finally { await running.close() }
   })
 
-  it('answers the Modern contract endpoints and page catalog', async () => {
-    const { running, json } = await withServer(true)
+  it('serves the frontend own page part and only the capabilities boardd has', async () => {
+    const { running, json, base, post } = await withServer(true)
     try {
       expect(await json('/api/frontends')).toEqual({ default: 'modern', current: 'modern', frontends: [{ name: 'modern', title: 'Modern' }] })
-      const catalog = await json('/api/module-markets')
-      expect(catalog.pages.map((page: { id: string }) => page.id)).toEqual([
-        'spacemit-dc-ca', 'nexus-images', 'human', 'chat', 'feedback', 'alerts', 'console-watch', 'nyaterm', 'market',
-        'terminal', 'clients', 'boardctrl', 'boardtoolset', 'jtag-debugger',
-      ])
-      expect(catalog.pages.every((page: { ui: string }) => page.ui.startsWith('module-ui/') && page.ui.endsWith('/ui.js'))).toBe(true)
+      // The page part is the Modern frontend's own module page; no uninstalled module brings a page part.
+      expect(await json('/api/module-markets')).toEqual({ markets: [], pages: [{ id: 'modern', ui: 'views/modules.js' }], problems: [] })
       const version = await json('/api/system/version')
       expect(version).toMatchObject({ handover: { stable: expect.any(Boolean) } })
       const logs = await json('/api/logs?board=com260')
       expect(logs).toMatchObject({ source: 'backend', base: 0, matched: logs.lines.length })
       expect(await json('/api/logs?board=com260&meta=1')).toMatchObject({ source: 'backend', total: logs.lines.length })
-      expect(await json('/api/openapi.json')).toMatchObject({ openapi: '3.1.0' })
+      const index = await json('/api')
+      expect(index.described).toEqual(expect.arrayContaining([{ method: 'GET', path: '/api/state', about: '', module: 'boardd' }]))
+      expect(await json('/api/openapi.json')).toMatchObject({ openapi: '3.1.0', paths: { '/api/state': { get: expect.any(Object) } } })
+      for (const path of ['/api/alerts', '/api/human/requests', '/api/console-watch', '/api/chat/sessions', '/api/ca', '/api/files/usage', '/api/market', '/api/markets', '/api/jtag/debuggers', '/api/nexus-images/autocache/cache', '/api/boardctrl/site', '/api/labs/kinds', '/api/labs/slots', '/api/boot/methods', '/api/boot/options', '/api/flash/tools', '/api/relay', '/api/serial/config?board=com260', '/api/boots', '/api/boot-marks']) {
+        expect((await fetch(base + path)).status, path).toBe(404)
+      }
+      expect((await post('/api/market/install', {})).status).toBe(404)
+      const page = await fetch(`${base}/views/modules.js`)
+      expect(page.status).toBe(200)
+      expect(page.headers.get('content-type')).toContain('javascript')
     } finally { await running.close() }
   })
 
-  it('sends console input under the lock and accepts optional-capability writes', async () => {
-    const { bench, svc, running, json, post } = await withServer(true)
+  it('sends console input under the lock and rejects writes boardd does not have', async () => {
+    const { bench, svc, running, post, base } = await withServer(true)
     try {
       const refused = await post('/api/console/input', { board: 'com260', die: 'die0', data: 'x' }, 'alice')
       expect(refused.status).toBe(423)
@@ -116,15 +122,19 @@ describe('Modern BFF', () => {
       expect(bench.sent.some(item => item.alias === 'com260' && item.data === 'x')).toBe(true)
       // Typing on the console stays out of the history, as the page's interactive input is not a recorded command.
       expect(svc.detail('com260').actions.some(action => action.kind === 'send')).toBe(false)
-      expect(await (await post('/api/confirm', { target: 'com260' })).json()).toEqual({ ok: true })
-      expect(await (await post('/api/feedback', { subject: 'x' })).json()).toMatchObject({ ok: true })
-      expect((await post('/api/no-such-endpoint', {})).status).toBe(404)
-      expect((await fetch(`${running.http[0]!.address() && `http://127.0.0.1:${(running.http[0]!.address() as { port: number }).port}`}/api/board?name=missing`)).status).toBe(404)
+      // Optional capabilities mainline does not have are absent, not fake successes.
+      for (const path of ['/api/confirm', '/api/yields', '/api/take-over', '/api/feedback', '/api/alerts/channels', '/api/human/resolve', '/api/market/reload', '/api/frontends', '/api/no-such-endpoint']) {
+        expect((await post(path, {})).status, path).toBe(404)
+      }
+      // Cancel only stops a run that is actually running.
+      const cancel = await post('/api/cancel', { target: 'com260' })
+      expect(cancel.status).toBe(404)
+      expect((await fetch(`${base}/api/board?name=missing`)).status).toBe(404)
     } finally { await running.close() }
   })
 
   it('keeps mainline shapes when the simple page is served', async () => {
-    const { running, json } = await withServer(false)
+    const { running, json, base } = await withServer(false)
     try {
       const state = await json('/api/state', { headers: { 'X-Boards-User': 'alice' } })
       expect(state.you).toBe('user:alice')
@@ -133,8 +143,7 @@ describe('Modern BFF', () => {
       expect(state).not.toHaveProperty('modules')
       expect(await json('/api/frontends')).toEqual({ frontends: [] })
       // Writes outside the Modern contract stay 404.
-      const unknown = await fetch(`${running.http[0]!.address() && `http://127.0.0.1:${(running.http[0]!.address() as { port: number }).port}`}/api/feedback`, { method: 'POST', body: '{}' })
-      expect(unknown.status).toBe(404)
+      expect((await fetch(`${base}/api/feedback`, { method: 'POST', body: '{}' })).status).toBe(404)
     } finally { await running.close() }
   })
 })

@@ -236,7 +236,7 @@ export function createApi(service: BoardService, basePath = '', compat: { modern
     if (request.method === 'GET') {
       let compatibility: unknown
       try {
-        compatibility = await modernCompatGet(url.pathname, url.searchParams, service, { holder: caller.holder, modern: compat.modern })
+        compatibility = await modernCompatGet(url.pathname, url.searchParams, service, { holder: caller.holder, modern: compat.modern, routes: Object.keys(routes) })
       } catch (error) {
         if (error instanceof BoardError) return void send(response, STATUS[error.code], { error: error.message, code: error.code })
         return void send(response, 500, { error: (error as Error).message })

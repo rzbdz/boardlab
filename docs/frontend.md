@@ -47,3 +47,36 @@ SimpleUI is bundled under `dist/builtin/simple-ui`. Its descriptor records
 the frontend entry and the release ships all browser assets alongside it.
 The bundled frontend needs no module process, marketplace connection, or
 first-start install.
+
+## Modern frontend adapter
+
+The bundled Modern frontend (`dist/builtin/modern`, selected with
+`--frontend modern`) was built against the better-boardlab wire shapes. Boardd
+answers those shapes through an adapter in `src/server/modern-bff.ts` and
+`src/server/modern-compat.ts`. The adapter is a translation of mainline's own
+data and follows the same rules as the rest of boardd:
+
+- **Boardd is the source of truth.** State, boards, history, modules, module
+  sources, the module market, updates and logs come from boardd's service and
+  HTTP routes. The adapter renames fields and fills enums; it does not add
+  entities, pages or capabilities.
+- **Module code is the only source of module UI.** `state.modules` lists the
+  modules boardd has loaded (`GET /api/modules`) plus the two view parts the
+  Modern bundle carries itself (its appearance and version settings). A module
+  that is not installed contributes nothing: no module entry, no state part, no
+  page, no endpoint.
+- **Missing capabilities are absent.** An endpoint for a capability mainline
+  does not implement (for example the alerts bus, human requests, chat, image
+  markets or JTAG) answers `404`. It never answers an empty shape or a fake
+  success, and no write is accepted without doing the work.
+- **Writes go through mainline's own operations.** Console input uses the
+  lease-checked `send`; cancel stops the run store's running run; update
+  actions call mainline's update service. Everything else is either mainline's
+  own route or not there.
+- **The module page is the frontend's own.** Modern's module page
+  (`/api/module-markets` → `views/modules.js`) is a page part of the Modern
+  frontend, listed under its own id. It reads boardd's module API
+  (`/api/modules`, `/api/modules/sources`, `/api/modules/market`) and presents
+  installed modules, the market and its sources in the page's own element
+  language. Adding a source installs nothing; installed modules are loaded by
+  boardd. It does not ship page parts for modules that are not installed.

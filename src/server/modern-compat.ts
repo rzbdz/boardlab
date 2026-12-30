@@ -1,6 +1,11 @@
-/** Read-only compatibility answers used by frontends which expose optional BoardLab capabilities. */
-import type { BoardService } from './service.ts'
-import { stripAnsi } from './service.ts'
+/**
+ * HTTP answers the Modern frontend reads that are not mainline's own routes.
+ *
+ * The rule is the same as in `modern-bff.ts`: translate boardd's real data, and answer 404 for anything boardd does not
+ * have. A capability belongs to the module that installs it; when that module is not installed, the endpoint is simply
+ * absent. Nothing here invents a module, an empty "success", or an accepting write.
+ */
+import { BoardError, stripAnsi, type BoardService } from './service.ts'
 import { modernDetail, modernHistory, modernState, MODULE_PAGES } from './modern-bff.ts'
 
 type Query = URLSearchParams
@@ -9,15 +14,30 @@ export interface CompatContext {
   holder: string
   /** The Modern build is the page being served: serve its wire shapes for the shared routes. */
   modern?: boolean
+  /** Mainline's route table (`METHOD /api/path`), for the Modern API index. */
+  routes?: string[]
 }
 
-const EMPTY_LOGS = { lines: [], matched: 0, truncated: false, total: 0, base: 0, origin: null, positions: [], numbers: [], source: 'backend' }
+function apiIndex(routes: string[]) {
+  const described = routes.map(key => {
+    const [method = 'GET', path = ''] = key.split(' ')
+    return { method, path, about: '', module: 'boardd' }
+  })
+  return { endpoints: described.map(item => `${item.method} ${item.path}`), described, modules: [{ id: 'boardd', title: 'boardd' }], openapi: 'api/openapi.json' }
+}
 
-/**
- * Serve the generic read side of the Modern frontend contract.  Optional providers own their detailed state and
- * remain absent when they are not installed.  Returning the documented empty shape keeps a frontend usable while
- * avoiding provider- or site-specific data in boardd.
- */
+function openapi(routes: string[], version: string) {
+  const paths: Record<string, Record<string, { summary: string }>> = {}
+  for (const key of routes) {
+    const [method = 'GET', path = ''] = key.split(' ')
+    if (!path) continue
+    paths[path] ??= {}
+    paths[path]![method.toLowerCase()] = { summary: '' }
+  }
+  return { openapi: '3.1.0', info: { title: 'boardlab', version }, paths }
+}
+
+/** Read answers for the Modern frontend. Anything boardd does not provide is `undefined` (the caller sends 404). */
 export async function modernCompatGet(path: string, query: Query, service: BoardService, context: CompatContext = { holder: '' }): Promise<unknown | undefined> {
   if (context.modern) {
     switch (path) {
@@ -28,6 +48,7 @@ export async function modernCompatGet(path: string, query: Query, service: Board
   }
   switch (path) {
     case '/api/system/version': {
+      if (query.get('check') === '1') await service.checkUpdates(context.holder || 'user:local', { syncSources: false })
       const update = service.updatesSummary().boardlab
       const version = update.runningVersion || update.currentVersion
       const revision = update.runningCommit
@@ -39,47 +60,20 @@ export async function modernCompatGet(path: string, query: Query, service: Board
         handover: { serving: { version, revision }, handoff: null, stable: !update.updateAvailable },
       }
     }
-    case '/api/system/source': return { source: null }
-    case '/api/version': return { version: service.updatesSummary().boardlab.runningVersion }
     case '/api/models': return { models: [...new Set(service.boards().map(board => board.product).filter((item): item is string => !!item))] }
-    case '/api/alerts': return { alerts: [], channels: [], recent: [] }
-    case '/api/human/requests': return { items: [], open: 0 }
-    case '/api/console-watch': return { watchers: [] }
-    case '/api/chat/sessions': return { agents: 0, sessions: [] }
-    case '/api/chat/wait': return { session: { name: query.get('name'), messages: [], closed: true } }
-    case '/api/ca': return { cert: null, error: null, notAfter: null, subject: null }
-    case '/api/files/usage': return { files: 0, free: null, keepDays: null, max: null, pending: 0, used: 0 }
     case '/api/module-markets': return { markets: [], pages: MODULE_PAGES, problems: [] }
-    case '/api/market': return { canReload: false, markets: [], problems: [], selected: [] }
-    case '/api/markets': return []
-    case '/api/jtag/debuggers': return { debuggers: [], snapshots: [] }
-    case '/api/jtag/profiles': return { profiles: [] }
-    case '/api/jtag/snapshots': return { snapshots: [] }
-    case '/api/nexus-images/autocache/cache': return { entries: [], usage: null }
-    case '/api/boardctrl/site': return { ready: false, hosts: [], images: [], problems: [], skills: [], socs: [] }
-    case '/api/boardctrl/boards': return { boards: [] }
-    case '/api/labs/kinds': return []
-    case '/api/labs/slots': return { at: new Date().toISOString(), error: null, hosts: [], refreshing: false }
-    case '/api/openapi.json': return { openapi: '3.1.0', info: { title: 'boardlab', version: service.updatesSummary().boardlab.runningVersion }, paths: {} }
     case '/api':
-    case '/api/': return { endpoints: [], described: [], modules: [], openapi: '/api/openapi.json' }
-    case '/api/boot/methods': return { methods: [{ id: 'load', title: '内存启动', ready: true }, { id: 'download', title: '刷机', ready: true, writes: true }] }
-    case '/api/boot/options': return { breaks: ['uboot'], variants: [] }
-    case '/api/flash/tools': return { tools: [] }
-    case '/api/relay': return { supported: false, channels: [] }
-    case '/api/serial/config': {
-      const board = query.get('board')
-      return { serial: { board, die: query.get('die'), baud: 115200, supported: !!board, presets: [115200, 921600, 1500000], min: 50, max: 10000000 } }
-    }
+    case '/api/': return apiIndex(context.routes ?? [])
+    case '/api/openapi.json': return openapi(context.routes ?? [], service.updatesSummary().boardlab.runningVersion)
     case '/api/logs': {
       const board = query.get('board')
-      if (!board) return EMPTY_LOGS
+      if (!board) return { lines: [], matched: 0, truncated: false, total: 0, base: 0, origin: null, positions: [], numbers: [], source: 'backend' }
       const lines = (await service.log(board, query.get('die') ?? undefined, 5000).catch(() => [])).map(stripAnsi)
       const total = lines.length
       const meta = { source: 'backend', base: 0, total, origin: total ? `buffer:${total - 1}` : null }
       if (query.has('meta')) return meta
-      if (query.has('bounds')) return { ...EMPTY_LOGS, ...meta, hits: [] }
-      if (query.has('marks')) return { ...EMPTY_LOGS, ...meta, marks: [] }
+      if (query.has('bounds')) return { lines: [], matched: 0, truncated: false, ...meta, positions: [], numbers: [], hits: [] }
+      if (query.has('marks')) return { lines: [], matched: 0, truncated: false, ...meta, positions: [], numbers: [], marks: [] }
       const all = lines.map((line, number) => ({ line, number, position: `buffer:${number}` }))
       const at = query.get('at') ?? ''
       const before = Math.max(0, Number(query.get('before') ?? 0))
@@ -98,25 +92,16 @@ export async function modernCompatGet(path: string, query: Query, service: Board
         at, moreBefore: start > 0, moreAfter: end < total, snapped: false,
       }
     }
-    case '/api/boots': return { board: query.get('board'), boots: [] }
-    case '/api/boot-marks': return []
-    default: {
-      if (/^\/api\/markets\/[^/]+\/(list|search|targets)$/.test(path)) {
-        const market = decodeURIComponent(path.split('/')[3] ?? '')
-        if (path.endsWith('/targets')) return []
-        if (path.endsWith('/search')) return { market, text: query.get('q') ?? '', entries: [], folders: 0, by: 'folders', partial: false, readAt: new Date().toISOString() }
-        return { market, path: query.get('path') ?? '', entries: [], readAt: new Date().toISOString() }
-      }
-      if (/^\/api\/labs\/discover\/methods$/.test(path)) return []
-      return undefined
-    }
+    default: return undefined
   }
 }
 
 /**
- * Accept writes for Modern's optional capabilities that mainline boardd does not provide (alerts, feedback, the market
- * pages, client settings, …).  The page says the action was sent; nothing else happens.  Console input is the
- * exception: it goes to the board's console under the same lease check as `/api/send`.
+ * Writes the Modern frontend sends that mainline's own routes do not cover.
+ *
+ * Console input goes to the board's console under the same lease check as `/api/send`. Cancel stops the run that is
+ * actually running on the board, through mainline's run store. Every other write is answered by mainline's own route
+ * or not at all.
  */
 export async function modernCompatPost(
   path: string, body: any, caller: { holder: string, token?: string | null }, service: BoardService,
@@ -129,11 +114,16 @@ export async function modernCompatPost(
     })
     return { ok: true }
   }
-  if (path === '/api/confirm' || path === '/api/yields' || path === '/api/cancel' || path === '/api/board/cancel'
-    || path === '/api/take-over' || path === '/api/database/acknowledge' || path === '/api/frontends') {
-    return { ok: true }
+  if (path === '/api/system/update') {
+    const result = await service.upgradeBoardlab(caller.holder, {})
+    return { message: result.message }
   }
-  const accept = /^\/api\/(alerts|feedback|human\/resolve|human\/requests|market(\/|$)|clients\/|boardctrl\/|terminals|console-watch|debug|jtag\/|nexus-images\/|labs\/(add|remove|discover|rebuild|rediscover)|board\/rename|boot\/|flash\/)/.test(path)
-  if (accept) return { ok: true, message: 'ok', queued: null, leaseErrors: [] }
+  if (path === '/api/cancel') {
+    const target = typeof body?.target === 'string' ? body.target : ''
+    const run = service.runs(100).find(item => item.status === 'running' && (item.target === target || item.target === `board:${target}`))
+    if (!run) throw new BoardError('not-found', `${target} 上没有正在运行的操作`)
+    service.cancelRun(run.id, caller.holder)
+    return { message: '已取消', cancelled: true }
+  }
   return undefined
 }

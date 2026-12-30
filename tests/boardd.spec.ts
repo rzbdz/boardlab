@@ -1096,28 +1096,32 @@ describe('boardd API', () => {
     } finally { await running.close() }
   })
 
-  it('serves generic Modern compatibility endpoints from current boardd state', async () => {
+  it('serves Modern compatibility endpoints only where mainline backs them', async () => {
     const svc = service()
     const socketPath = join(dir, 'modern-compat.sock')
     const port = await freePort()
     const running = await serve(svc, { port, socketPath, uiDir: null })
     try {
-      const paths = [
-        '/api/system/version', '/api/system/source', '/api/models', '/api/alerts', '/api/human/requests',
-        '/api/console-watch', '/api/chat/sessions', '/api/module-markets', '/api/market', '/api/markets',
-        '/api/markets/example/list?path=', '/api/boardctrl/site', '/api/boardctrl/boards', '/api/labs/kinds',
-        '/api/labs/slots?id=example', '/api/openapi.json', '/api/boot/methods?board=com260',
-        '/api/boot/options?board=com260', '/api/flash/tools?board=com260', '/api/relay?board=com260',
-        '/api/serial/config?board=com260', '/api/logs?board=com260', '/api/boots?board=com260',
+      const backed = [
+        '/api/system/version', '/api/models', '/api/module-markets', '/api/openapi.json', '/api', '/api/logs?board=com260',
       ]
-      for (const path of paths) {
+      for (const path of backed) {
         const response = await fetch(`http://127.0.0.1:${port}${path}`)
         expect(response.status, path).toBe(200)
-        expect(response.headers.get('content-type')).toContain('application/json')
+        expect(response.headers.get('content-type'), path).toContain('application/json')
       }
-      const source = await (await fetch(`http://127.0.0.1:${port}/api/system/source`)).json()
-      expect(source).not.toHaveProperty('token')
-      expect(await (await fetch(`http://127.0.0.1:${port}/api/markets/example/list?path=`)).json()).toMatchObject({ entries: [], market: 'example' })
+      // Capabilities that belong to modules mainline has not installed are absent, not empty shapes.
+      const absent = [
+        '/api/system/source', '/api/alerts', '/api/human/requests', '/api/console-watch', '/api/chat/sessions',
+        '/api/market', '/api/markets', '/api/markets/example/list?path=', '/api/boardctrl/site', '/api/boardctrl/boards',
+        '/api/labs/kinds', '/api/labs/slots?id=example', '/api/boot/methods?board=com260', '/api/boot/options?board=com260',
+        '/api/flash/tools?board=com260', '/api/relay?board=com260', '/api/serial/config?board=com260', '/api/boots?board=com260',
+      ]
+      for (const path of absent) {
+        expect((await fetch(`http://127.0.0.1:${port}${path}`)).status, path).toBe(404)
+      }
+      const index = await (await fetch(`http://127.0.0.1:${port}/api`)).json()
+      expect(index.described).toEqual(expect.arrayContaining([{ method: 'GET', path: '/api/state', about: '', module: 'boardd' }]))
     } finally { await running.close() }
   })
 })

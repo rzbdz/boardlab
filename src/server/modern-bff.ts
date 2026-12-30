@@ -1,10 +1,14 @@
 /**
- * Answer the Modern frontend's HTTP contract from mainline data.
+ * Translate mainline's state into the wire shapes the Modern frontend reads.
  *
- * The Modern build (bundled at `builtin/modern/ui`) speaks the better-boardlab wire shapes: boards carry a backend and
- * slot ref, labs carry their driver metadata, modules are `{id, title}` entries, actions carry a title, and a few
- * optional capabilities are answered with empty shapes. Everything here reads mainline's service and reshapes it; no
- * provider- or site-specific data is added.
+ * This is an adapter, not a provider. It renames mainline's own data and invents nothing:
+ *
+ * - `modules` lists what boardd has loaded (`service.modules()`) and nothing else. The Modern bundle also gates the two
+ *   view parts it carries itself on `state.modules` (`modern`: this frontend's appearance settings, `system`: the
+ *   version section); those two ids are view parts of the page being served, so they are listed beside the modules.
+ * - A module boardd has not installed contributes nothing: no entry in `modules`, no state part, no page, no endpoint.
+ *   Optional capabilities mainline does not have answer 404 in `modern-compat.ts`, never an empty shape or a fake ok.
+ * - Actions carry the titles mainline's own page gives them; board fields mainline has no value for stay null.
  */
 import type { Action, Board, ModuleInfo, State } from '../shared/types.ts'
 import { randomUUID } from 'node:crypto'
@@ -28,51 +32,14 @@ export const ACTION_TITLES: Record<string, string> = {
   'boardlab-upgrade': '升级 BoardLab', gate: '串口闸门', 'console-restore': '恢复串口',
 }
 
-/** Modules whose page part ships with the Modern bundle, in the order the reference lists them. */
-export const PAGE_MODULES: Array<[string, string]> = [
-  ['modern', 'Modern'], ['system', '系统'], ['spacemit-dc-ca', '内部证书'], ['boardtoolset', '板子工具集'],
-  ['k3-firmware', 'SpacemiT K3 固件'], ['nexus-images', 'Nexus 镜像市场'], ['human', '人工请求'],
-  ['chat', '和 agent 对话'], ['feedback', '反馈'], ['alerts', '通知'], ['console-watch', '串口监控'],
-  ['nyaterm', 'nyaterm 串口'], ['market', '模块市场'], ['sftp-images', '构建服务器镜像市场'], ['terminal', '终端'],
-  ['boardlab', 'boardlab 主机'], ['clients', '客户端配置'], ['boardctrl', 'boardctrl 板卡主机'],
-  ['tunnel', '主机上的命令'], ['login-disable', '串口免密登录'], ['jtag-debugger', 'JTAG 调试'],
-]
+/** The view parts compiled into the Modern bundle; `viewsFor` shows each only while its id is in `state.modules`. */
+export const FRONTEND_VIEWS: Array<[string, string]> = [['modern', 'Modern'], ['system', '系统']]
 
-/** Page parts that ship in `builtin/modern/ui/module-ui` and are listed by `GET /api/module-markets`. */
-const UI_PAGES = [
-  'spacemit-dc-ca', 'nexus-images', 'human', 'chat', 'feedback', 'alerts', 'console-watch', 'nyaterm', 'market',
-  'terminal', 'clients', 'boardctrl', 'boardtoolset', 'jtag-debugger',
-]
-
-/** `GET /api/module-markets` pages: each part is resolved relative to the page's base URL. */
-export const MODULE_PAGES = UI_PAGES.map(id => ({ id, ui: `module-ui/${id}/ui.js` }))
-
-/** State fields of module page parts whose data mainline does not hold: empty shapes those parts can draw. */
-const MODULE_STATE: Record<string, unknown> = {
-  alerts: { recent: [] },
-  human: { open: 0, items: [] },
-  feedback: { open: 0, items: [] },
-  chat: { sessions: [], agents: 0 },
-  clients: { hub: { address: null, tunnel: 'boardlab', sshPort: null, port: 0, url: null }, release: null, machines: [] },
-  'console-watch': { watchers: [] },
-  boardtoolset: { tools: [], runs: [] },
-  'nexus-images': {
-    autocache: {
-      configPath: '', configYaml: '', raw: null, problem: null, enabled: false,
-      schedule: { time: '08:00', timezone: 'Asia/Shanghai' }, nextCheckAt: null,
-      limits: { maxBytes: 0, minFreeBytes: 0, keep: 1 }, rules: [],
-      cache: { root: '', used: 0, entries: 0, maxBytes: 0, minFreeBytes: 0, keep: 1, free: 0 },
-      running: false, lastCheckDate: null, lastCheckAt: null, lastRun: null, configWarning: null,
-    },
-  },
-}
-
-const LAB_FIELDS = {
-  url: { label: '地址', placeholder: null, required: true },
-  username: { label: '用户名', placeholder: null, required: false },
-  password: { label: '密码', placeholder: null, required: false },
-  jump: { label: '跳板机', placeholder: null, required: false },
-}
+/**
+ * `GET /api/module-markets` pages: the Modern frontend's own module page part, served from its `ui` directory beside
+ * `index.html`. Modules from boardd do not supply Modern page parts, so no module is listed here on their behalf.
+ */
+export const MODULE_PAGES = [{ id: 'modern', ui: 'views/modules.js' }]
 
 /** The process's own identity for one boardd start, so a console or event stream can be told apart after a restart. */
 export const BOOT_ID = randomUUID()
@@ -121,15 +88,14 @@ export function modernBoard(board: Board, runs: Runs = []): Record<string, unkno
 }
 
 function modernModules(service: BoardService): Array<{ id: string, title: string }> {
-  const byId = new Map<string, string>()
   let loaded: ModuleInfo[] = []
   try { loaded = service.modules() } catch { loaded = [] }
+  const byId = new Map<string, string>()
+  for (const [id, title] of FRONTEND_VIEWS) byId.set(id, title)
   for (const mod of loaded) {
     const id = mod.manifest.id
-    const fallback = PAGE_MODULES.find(([pageId]) => pageId === id)?.[1]
-    byId.set(id, mod.manifest.name || fallback || id)
+    byId.set(id, mod.manifest.ui?.title || mod.manifest.name || id)
   }
-  for (const [id, title] of PAGE_MODULES) if (!byId.has(id)) byId.set(id, title)
   return [...byId].map(([id, title]) => ({ id, title }))
 }
 
@@ -137,29 +103,18 @@ export function modernState(service: BoardService, you: string): Record<string, 
   const base: State = service.state(you)
   let runs: Runs = []
   try { runs = service.runs(100) } catch { runs = [] }
-  const modules = modernModules(service)
-  const plugins = modules.map(item => {
-    const mod = (() => { try { return service.module(item.id) } catch { return null } })()
-    return {
-      id: item.id, title: item.title, about: mod?.manifest.description ?? '', tags: [], inject: [], provide: [],
-      status: mod ? (mod.enabled ? 'active' : 'stopped') : 'active', why: mod?.error ?? null,
-    }
-  })
   return {
     boards: base.boards.map(board => modernBoard(board, runs)),
     labs: [],
     firmware: base.firmware,
     proposals: base.proposals,
-    modules,
-    plugins,
+    modules: modernModules(service),
     you: base.you,
     now: base.now,
     yields: [],
     attention: [],
     restored: null,
     markets: [],
-    loadProblems: [],
-    ...MODULE_STATE,
   }
 }
 
