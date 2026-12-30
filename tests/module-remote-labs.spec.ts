@@ -7,11 +7,28 @@ import { ExternalBoardBridge } from '../src/server/modules/external-bridge.ts'
 
 const roots: string[] = []
 const servers: Server[] = []
+const bridges: ExternalBoardBridge[] = []
 afterEach(async () => {
-  for (const server of servers.splice(0)) await new Promise<void>(resolve => server.close(() => resolve()))
+  for (const bridge of bridges.splice(0)) bridge.stop()
+  for (const server of servers.splice(0)) {
+    server.closeAllConnections()
+    await new Promise<void>(resolve => server.close(() => resolve()))
+  }
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
-
 })
+
+function track(bridge: ExternalBoardBridge): ExternalBoardBridge {
+  bridges.push(bridge)
+  return bridge
+}
+
+async function waitFor(check: () => boolean, label: string): Promise<void> {
+  const deadline = Date.now() + 5000
+  while (!check()) {
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${label}`)
+    await new Promise(resolve => setTimeout(resolve, 20))
+  }
+}
 
 describe('external remote lab module target', () => {
   it('normalizes remote board snapshots and emits generic changes', async () => {
@@ -35,7 +52,7 @@ describe('external remote lab module target', () => {
     servers.push(server)
     await new Promise<void>(resolve => server.listen(socket, resolve))
     const events: string[] = []
-    const bridge = new ExternalBoardBridge('private-bmc', socket, event => events.push(event.type))
+    const bridge = track(new ExternalBoardBridge('private-bmc', socket, event => events.push(event.type)))
     bridge.start()
     await bridge.syncBoards()
     const mounted = bridge.boards[0]!
@@ -60,17 +77,17 @@ describe('external remote lab module target', () => {
     })
     servers.push(server)
     await new Promise<void>(resolve => server.listen(socket, resolve))
-    const bridge = new ExternalBoardBridge('remote', socket, () => {})
+    const bridge = track(new ExternalBoardBridge('remote', socket, () => {}))
     bridge.start()
     await bridge.syncBoards()
     expect(bridge.boards).toHaveLength(1)
     fail = true
+    await expect(bridge.callJson('GET', '/boards')).rejects.toMatchObject({ code: 'hardware', message: 'temporary failure' })
     await bridge.syncBoards()
     expect(bridge.boards).toHaveLength(1)
     bridge.stop()
     expect(bridge.boards).toEqual([])
   })
-
 
   it('deduplicates concurrent snapshots, retries event streams, and forwards holder auth', async () => {
     const root = mkdtempSync(join(tmpdir(), 'remote-lab-retry-'))
@@ -100,14 +117,14 @@ describe('external remote lab module target', () => {
     })
     servers.push(server)
     await new Promise<void>(resolve => server.listen(socket, resolve))
-    const bridge = new ExternalBoardBridge('remote', socket, () => {})
+    const bridge = track(new ExternalBoardBridge('remote', socket, () => {}))
     bridge.start()
     await Promise.all([bridge.syncBoards(), bridge.syncBoards(), bridge.syncBoards()])
     expect(boardCalls).toBe(1)
     await bridge.callJson('GET', '/boards', undefined, { holder: 'user:troy' })
     expect(holderHeader).toBe('user:troy')
-    await new Promise(resolve => setTimeout(resolve, 1100))
-    expect(eventCalls).toBeGreaterThanOrEqual(2)
+    // The module ends the event stream at once; the bridge connects again.
+    await waitFor(() => eventCalls >= 2, 'the bridge to reconnect the event stream')
     bridge.stop()
   })
 
@@ -130,17 +147,16 @@ describe('external remote lab module target', () => {
     })
     servers.push(server)
     await new Promise<void>(resolve => server.listen(socket, resolve))
-    const bridge = new ExternalBoardBridge('remote', socket, () => {})
+    const bridge = track(new ExternalBoardBridge('remote', socket, () => {}))
     await bridge.syncBoards()
     expect(bridge.boards[0]?.lease?.holder).toBe('user:troy')
     const controller = new AbortController()
     const pending = bridge.callJson('GET', '/slow', undefined, { signal: controller.signal })
     controller.abort()
-    await expect(pending).rejects.toThrow()
+    await expect(pending).rejects.toMatchObject({ code: 'locked', message: '已停止排队' })
     bridge.stop()
     expect(bridge.boards).toEqual([])
   })
-
 
 
   it('keeps the cached snapshot when the bridge returns an invalid response', async () => {
@@ -155,7 +171,7 @@ describe('external remote lab module target', () => {
     })
     servers.push(server)
     await new Promise<void>(resolve => server.listen(socket, resolve))
-    const bridge = new ExternalBoardBridge('remote', socket, () => {})
+    const bridge = track(new ExternalBoardBridge('remote', socket, () => {}))
     bridge.start(); await bridge.syncBoards()
     expect(bridge.boards).toHaveLength(1)
     invalid = true; await bridge.syncBoards()

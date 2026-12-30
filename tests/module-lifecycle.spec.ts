@@ -396,7 +396,7 @@ describe('stopping modules', () => {
     writeModule(root, 'subscriber', ['auto-subscribe'])
     const stateDir = join(directory, 'boardd')
     mkdirSync(stateDir)
-    const boardd = await startBoardd({ stateDir, port: await freePort(), uiDir: null, modulesDir: root })
+    const boardd = await startBoardd({ stateDir, port: await freePort(), uiDir: null, modulesDir: root, updateDriver: null })
     let closed = false
     cleanups.push(async () => { if (!closed) await boardd.close() })
     const manager = boardd.service.modulesManager

@@ -1,10 +1,10 @@
 import { spawnSync } from 'node:child_process'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { request } from 'node:http'
 import { tmpdir, userInfo } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { serveBanner } from '../src/cli/main.ts'
+import { parseArgs, serveBanner, serveOptions } from '../src/cli/main.ts'
 import { openDatabase } from '../src/server/db.ts'
 import { normalizeBasePath, serve } from '../src/server/http.ts'
 import { BoardService } from '../src/server/service.ts'
@@ -22,7 +22,7 @@ afterEach(async () => {
   while (cleanups.length) await cleanups.pop()!()
 })
 
-async function start(options: { origin?: string, basePath?: string, mcpToken?: string }) {
+async function start(options: { origin?: string, basePath?: string, mcpToken?: string, uiDir?: string }) {
   const dir = mkdtempSync(join(tmpdir(), 'reverse-proxy-'))
   const db = openDatabase(join(dir, 'boards.sqlite'))
   const service = new BoardService(new Bench([]).options(db))
@@ -174,12 +174,49 @@ describe('normalizeBasePath', () => {
   }, 20_000)
 })
 
+describe('serving below a base path', () => {
+  it('serves nothing outside the base path, not even a path that only begins with it', async () => {
+    const uiDir = mkdtempSync(join(tmpdir(), 'reverse-proxy-ui-'))
+    cleanups.push(async () => rmSync(uiDir, { recursive: true, force: true }))
+    writeFileSync(join(uiDir, 'index.html'), '<main>BoardLab</main>')
+    const env = await start({ basePath: '/lab', uiDir })
+    const status = async (path: string) => (await fetch(`http://127.0.0.1:${env.port}${path}`)).status
+    expect(await status('/lab/index.html')).toBe(200)
+    expect(await status('/lab/api/state')).toBe(200)
+    for (const path of ['/labindex.html', '/lab-old/index.html', '/index.html', '/api/state']) expect(await status(path), path).toBe(404)
+  }, 20_000)
+
+  it('startBoardd serves below the base path and takes requests for the public origin it was given', async () => {
+    const { startBoardd } = await import('../src/server/main.ts')
+    const stateDir = mkdtempSync(join(tmpdir(), 'reverse-proxy-boardd-'))
+    const port = await freePort()
+    const boardd = await startBoardd({ stateDir, port, origin: ORIGIN, basePath: '/lab', uiDir: null, modulesDir: null, updateDriver: null })
+    cleanups.push(async () => {
+      await boardd.close()
+      rmSync(stateDir, { recursive: true, force: true })
+    })
+    expect((await fetch(`http://127.0.0.1:${port}/lab/api/state`)).status).toBe(200)
+    expect((await fetch(`http://127.0.0.1:${port}/api/state`)).status).toBe(404)
+    // The proxy forwards the public Host and Origin; an empty lock request gets as far as the API's own check.
+    expect((await post({ port }, '/lab/api/lock', {}, { Host: 'lab.example', Origin: ORIGIN })).status).toBe(400)
+    expect((await post({ port }, '/lab/api/lock', {}, { Host: 'evil.test', Origin: ORIGIN })).status).toBe(403)
+    expect((await post({ port }, '/lab/api/lock', {}, { Host: 'lab.example', Origin: 'https://evil.test' })).status).toBe(403)
+  }, 20_000)
+})
+
 describe('CLI addresses with a base path', () => {
   it('prints the page address below the base path when boardd starts', () => {
     expect(serveBanner(['127.0.0.1', '100.64.0.1'], 38127, '/lab', '/state/boardd.sock', true))
       .toBe('boardd 已启动：http://127.0.0.1:38127/lab/  http://100.64.0.1:38127/lab/  socket /state/boardd.sock')
     expect(serveBanner(['127.0.0.1'], 38127, '', '/state/boardd.sock', false))
       .toBe('boardd 已启动：http://127.0.0.1:38127/  socket /state/boardd.sock（网页未构建）')
+  })
+
+  it('hands the --origin, --base-path, --frontend, --port and --host of `boards serve` to boardd', () => {
+    const { flags } = parseArgs(['serve', '--origin', ORIGIN, '--base-path', '/lab', '--frontend', 'ui-plain', '--port', '4000', '--host', '10.0.0.2, 10.0.0.3'])
+    expect(serveOptions(flags, '/state', null)).toEqual({
+      stateDir: '/state', port: 4000, hosts: ['10.0.0.2', '10.0.0.3'], origin: ORIGIN, basePath: '/lab', uiDir: null, frontend: 'ui-plain',
+    })
   })
 
   const cli = (...args: string[]) => spawnSync(process.execPath, [resolve('dist/cli.js'), ...args], { encoding: 'utf8' })

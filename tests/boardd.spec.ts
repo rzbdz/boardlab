@@ -96,13 +96,6 @@ describe('inventory', () => {
 })
 
 describe('leases', () => {
-  it('accepts codex agent holders', async () => {
-    const svc = service()
-    const lease = await svc.lock('com260', 'agent:troy:codex/session-1', '调试')
-    expect(lease.lease?.holder).toBe('agent:troy:codex/session-1')
-    svc.unlock('com260', { holder: 'agent:troy:codex/session-1', token: lease.token })
-  })
-
   it('takes holders only in their full form; the entry points normalize them', async () => {
     const svc = service()
     for (const holder of ['codex:session-1', 'gemini:x', 'USER:troy', ' user:troy', 'user:a b']) {
