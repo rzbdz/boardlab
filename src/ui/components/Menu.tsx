@@ -73,7 +73,6 @@ export function Menu({
             : (current + (event.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length
         buttons[next]?.focus()
       }
-      }
     }
     const onScroll = closeMenu
     document.addEventListener('mousedown', onPointerDown)
