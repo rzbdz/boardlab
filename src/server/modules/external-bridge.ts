@@ -447,7 +447,6 @@ export class ExternalBoardBridge {
   proxyHttp(request: IncomingMessage, response: ServerResponse, targetPath: string, holder: string): void {
     const headers: Record<string, string | string[] | undefined> = {
       ...request.headers,
-      [EXTERNAL_BOARDS_PROTOCOL_HEADER]: EXTERNAL_BOARDS_PROTOCOL,
       'x-boards-holder': holder,
     }
     delete headers.host
