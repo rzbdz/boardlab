@@ -447,6 +447,22 @@ export interface LocalModulePreview {
   alreadyInstalled: boolean
 }
 
+/** A module asking a person a question through `module.request-answer@1`. */
+export type ModuleRequestStatus = 'pending' | 'answered' | 'cancelled' | 'expired'
+export interface ModuleRequest {
+  id: string
+  moduleId: string
+  prompt: string
+  choices: string[]
+  status: ModuleRequestStatus
+  answer: string | null
+  createdAt: string
+  expiresAt: string
+  answeredBy: string | null
+  cancelledBy: string | null
+  updatedAt: string
+}
+
 /** `gateToken` lets the holder send input through the console backend directly; boardd uses it for its own input. */
 export interface LockResult { lease: Lease | null, token: string | null, gateToken: string | null, queued: { position: number } | null }
 export interface SendResult { output: string, matched: boolean }

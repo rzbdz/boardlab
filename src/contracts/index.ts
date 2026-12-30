@@ -46,6 +46,20 @@ export const CONTRACTS: Record<string, ContractSpec> = {
       delete: { about: '删除本模块的一条状态', mutating: false, input: { type: 'object', properties: { key: { type: 'string', minLength: 1 } }, required: ['key'], additionalProperties: false } },
     },
   },
+  'module.request-answer@1': {
+    version: '1.0',
+    about: '模块请求人工回答',
+    methods: {
+      create: { about: '创建人工请求', mutating: false, input: { type: 'object', properties: {
+        prompt: { type: 'string', minLength: 1 },
+        choices: { type: 'array', items: { type: 'string', minLength: 1 } },
+        timeoutMs: { type: 'integer', minimum: 1000 },
+      }, required: ['prompt'], additionalProperties: false } },
+      read: { about: '读取人工请求', mutating: false, input: { type: 'object', properties: { id: { type: 'string', minLength: 1 } }, required: ['id'], additionalProperties: false } },
+      cancel: { about: '取消人工请求', mutating: false, input: { type: 'object', properties: { id: { type: 'string', minLength: 1 } }, required: ['id'], additionalProperties: false } },
+      answer: { about: '回答人工请求', mutating: false, input: { type: 'object', properties: { id: { type: 'string', minLength: 1 }, answer: { type: 'string' } }, required: ['id', 'answer'], additionalProperties: false } },
+    },
+  },
   'module.events@1': {
     version: '1.0',
     about: '核心事件订阅',

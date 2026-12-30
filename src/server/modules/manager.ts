@@ -30,6 +30,8 @@ import { ModuleStateStore, MODULE_STATE_CONTRACT } from './state-store.ts'
 import { MODULE_EVENTS_CONTRACT, moduleEventEnvelope, parseModuleEventTypes, type ModuleEventType } from './events.ts'
 import { RestartScheduler, type RestartOptions } from './restart.ts'
 import type { ModuleInfo, ModuleManifest, ModuleMcpTool, ModuleUiAction } from './types.ts'
+import type { ModuleRequest } from './request-store.ts'
+import { ModuleRequestBroker, MODULE_REQUEST_CONTRACT } from './requests.ts'
 
 /** Exclusive resource groups a module belongs to. At most one enabled module may hold each group. */
 export function moduleExclusiveGroups(manifest: Pick<ModuleManifest, 'capabilities' | 'exclusiveGroup'>): string[] {
@@ -78,6 +80,8 @@ export interface ModuleManagerOptions {
   onConsoleBackendReady?: (moduleId: string) => void
   /** Delays and clock for restarting event subscribers whose process ended. */
   restart?: RestartOptions
+  /** Callback fired after a module request is answered or cancelled, so the service can record it in history. */
+  onRequestAudit?: (event: { action: 'answer' | 'cancel', actor: string, request: ModuleRequest }) => void
 }
 
 export class ModuleManager {
@@ -97,9 +101,11 @@ export class ModuleManager {
   private socketPath: string | null
   private readonly onExternalEvent?: (event: BoardEvent) => void
   private readonly onConsoleBackendReady?: (moduleId: string) => void
+  private readonly onRequestAudit?: (event: { action: 'answer' | 'cancel', actor: string, request: ModuleRequest }) => void
   private readonly installedDir: string | null
   readonly marketplace: ModuleMarketplace | null
   readonly state: ModuleStateStore
+  readonly requests: ModuleRequestBroker
 
   constructor(
     private readonly modulesRoot: string,
@@ -112,9 +118,18 @@ export class ModuleManager {
     this.socketPath = options.socketPath ?? null
     this.onExternalEvent = options.onExternalEvent
     this.onConsoleBackendReady = options.onConsoleBackendReady
+    this.onRequestAudit = options.onRequestAudit
     this.installedDir = this.managedRoot ? join(this.managedRoot, 'installed') : null
     this.state = new ModuleStateStore(db)
     this.restarts = new RestartScheduler(id => this.restartModule(id), options.restart)
+    this.requests = new ModuleRequestBroker(db, {
+      notify: (moduleId, request) => {
+        this.modules.get(moduleId)?.provider?.notify('$/moduleRequestChanged', { request })
+        this.onExternalEvent?.({ type: 'changed', board: null })
+      },
+      changed: () => this.onExternalEvent?.({ type: 'changed', board: null }),
+      audit: event => this.onRequestAudit?.(event),
+    })
     if (this.managedRoot && this.installedDir) {
       mkdirSync(this.installedDir, { recursive: true })
       this.marketplace = new ModuleMarketplace(db, this.managedRoot, modulesRoot || null)
@@ -124,6 +139,7 @@ export class ModuleManager {
     this.initDb()
     this.migrateLegacyModules()
     this.scanAndLoad()
+    this.requests.start()
   }
 
   /** Set or update the boardd Unix socket path after startup and notify running modules. */
@@ -180,12 +196,22 @@ export class ModuleManager {
   }
 
   private handleModuleRequest(id: string, method: string, params: Record<string, unknown>): unknown {
+    const [contract, action] = method.split('/')
+    if (contract === MODULE_STATE_CONTRACT) return this.handleModuleStateRequest(id, action ?? '', params)
+    if (contract === MODULE_REQUEST_CONTRACT) {
+      const rec = this.modules.get(id)
+      const allowed = Boolean(rec) && this.enabledSet.has(id) && rec!.manifest.contracts.some(offered => compatible(MODULE_REQUEST_CONTRACT, offered))
+      return this.requests.handleModuleRequest(id, action ?? '', params, allowed)
+    }
+    throw new Error(`boardd 不支持模块请求 ${method}：模块只能请求 ${MODULE_STATE_CONTRACT}/get、put 和 delete。`)
+  }
+
+  private handleModuleStateRequest(id: string, action: string, params: Record<string, unknown>): unknown {
     const rec = this.modules.get(id)
     if (!rec || !this.enabledSet.has(id) || !rec.manifest.contracts.some(contract => compatible(MODULE_STATE_CONTRACT, contract))) {
       throw new Error(`模块 ${id} 无权使用 ${MODULE_STATE_CONTRACT}：请确认模块已启用，并在 manifest 的 contracts 中声明 ${MODULE_STATE_CONTRACT}。`)
     }
-    const [contract, action] = method.split('/')
-    if (contract !== MODULE_STATE_CONTRACT || !['get', 'put', 'delete'].includes(action ?? '')) throw new Error(`boardd 不支持模块请求 ${method}：模块只能请求 ${MODULE_STATE_CONTRACT}/get、put 和 delete。`)
+    if (!['get', 'put', 'delete'].includes(action ?? '')) throw new Error(`boardd 不支持模块请求 ${MODULE_STATE_CONTRACT}/${action}：模块只能请求 ${MODULE_STATE_CONTRACT}/get、put 和 delete。`)
     const input = params.input && typeof params.input === 'object' ? params.input as Record<string, unknown> : {}
     const errors = validate(contractFor(MODULE_STATE_CONTRACT).methods[action!]!.input!, input)
     if (errors.length) throw new Error(errors.map(error => `${error.path} ${error.message}`).join('，'))
@@ -357,6 +383,7 @@ export class ModuleManager {
       if (!moduleExclusiveGroups(rec.manifest).some(g => groups.has(g))) continue
       this.enabledSet.delete(id)
       this.db.prepare('UPDATE modules SET enabled=0 WHERE id=?').run(id)
+      this.requests.disableModule(id)
       const provider = rec.provider
       if (provider) this.registry.removeProvider(id)
       this.stopConsoleBackendAndProvider(id, provider)
@@ -748,6 +775,7 @@ export class ModuleManager {
     } else {
       this.enabledSet.delete(id)
       this.db.prepare('UPDATE modules SET enabled=0 WHERE id=?').run(id)
+      this.requests.disableModule(id)
       const provider = item.provider
       item.provider = null
       this.registry.removeProvider(id)
@@ -957,6 +985,7 @@ export class ModuleManager {
     this.modules.delete(id)
     this.enabledSet.delete(id)
     this.state.deleteModule(id)
+    this.requests.uninstallModule(id)
     const dest = join(this.installedDir!, id)
     if (existsSync(dest) || (() => { try { lstatSync(dest); return true } catch { return false } })()) {
       // rmSync on a symlink removes only the symlink, preserving the developer's source directory.
@@ -1035,6 +1064,7 @@ export class ModuleManager {
   /** Stops every module process at once; the promise resolves when all of them have exited. */
   stopAll(): Promise<void> {
     this.restarts.close()
+    this.requests.stop()
     for (const id of [...new Set([...this.bridges.keys(), ...this.consoleBridges.keys()])]) {
       this.detachBridge(id)
     }
