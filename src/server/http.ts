@@ -8,6 +8,7 @@ import type { BoardEvent } from '../shared/types.ts'
 import { BoardMcpServer } from './mcp/http-transport.ts'
 import type { BoardMcpServerOptions } from './mcp/types.ts'
 import { BoardError, stripAnsi, type BoardService } from './service.ts'
+import { modernCompatGet } from './modern-compat.ts'
 
 const STATUS: Record<BoardError['code'], number> = { 'not-found': 404, invalid: 400, locked: 423, forbidden: 403, conflict: 409, hardware: 502 }
 const MIME: Record<string, string> = {
@@ -222,6 +223,10 @@ export function createApi(service: BoardService, basePath = ''): (request: Incom
     }
     const route = routes[`${request.method} ${url.pathname}`]
     response.setHeader('Cache-Control', 'no-store')
+    if (!route && request.method === 'GET') {
+      const compatibility = await modernCompatGet(url.pathname, url.searchParams, service)
+      if (compatibility !== undefined) return void send(response, 200, compatibility)
+    }
     if (!route) return void send(response, 404, { error: '没有这个接口' })
     try {
       const maxBytes = url.pathname === '/api/modules/file/upload' ? 64 * 1024 * 1024 : 1024 * 1024

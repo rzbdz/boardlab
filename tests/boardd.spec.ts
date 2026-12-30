@@ -1558,6 +1558,31 @@ describe('boardd API', () => {
       expect(crossSite.status).toBe(403)
     } finally { await running.close() }
   })
+
+  it('serves generic Modern compatibility endpoints from current boardd state', async () => {
+    const svc = service()
+    const socketPath = join(dir, 'modern-compat.sock')
+    const port = 38000 + Math.floor(Math.random() * 1000)
+    const running = await serve(svc, { port, socketPath, uiDir: null })
+    try {
+      const paths = [
+        '/api/system/version', '/api/system/source', '/api/models', '/api/alerts', '/api/human/requests',
+        '/api/console-watch', '/api/chat/sessions', '/api/module-markets', '/api/market', '/api/markets',
+        '/api/markets/example/list?path=', '/api/boardctrl/site', '/api/boardctrl/boards', '/api/labs/kinds',
+        '/api/labs/slots?id=example', '/api/openapi.json', '/api/boot/methods?board=com260',
+        '/api/boot/options?board=com260', '/api/flash/tools?board=com260', '/api/relay?board=com260',
+        '/api/serial/config?board=com260', '/api/logs?board=com260', '/api/boots?board=com260',
+      ]
+      for (const path of paths) {
+        const response = await fetch(`http://127.0.0.1:${port}${path}`)
+        expect(response.status, path).toBe(200)
+        expect(response.headers.get('content-type')).toContain('application/json')
+      }
+      const source = await (await fetch(`http://127.0.0.1:${port}/api/system/source`)).json()
+      expect(source).not.toHaveProperty('token')
+      expect(await (await fetch(`http://127.0.0.1:${port}/api/markets/example/list?path=`)).json()).toMatchObject({ entries: [], market: 'example' })
+    } finally { await running.close() }
+  })
 })
 
 describe('history', () => {
