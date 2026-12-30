@@ -130,7 +130,7 @@ export class ProcessProvider implements Provider {
       this.process.kill('SIGTERM')
       const p = this.process
       setTimeout(() => {
-        if (p.exitCode === null && !p.killed) p.kill('SIGKILL')
+        if (p.exitCode === null && p.signalCode === null) p.kill('SIGKILL')
       }, 2000).unref()
       this.process = null
     }

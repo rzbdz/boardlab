@@ -176,6 +176,22 @@ rl.on('line', () => {
     }
   })
 
+  it('escalates a child that ignores SIGTERM to SIGKILL', async () => {
+    const modDir = join(tempDir, 'sigkill-module')
+    mkdirSync(modDir, { recursive: true })
+    writeFileSync(join(modDir, 'index.mjs'), `process.stdout.write(JSON.stringify({ jsonrpc: '2.0', method: '$/ready' }) + '\\n'); process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)`)
+    let readyResolve!: () => void
+    const ready = new Promise<void>(resolve => { readyResolve = resolve })
+    const provider = new ProcessProvider(manifestFor('sigkill', `${process.execPath} index.mjs`), modDir, {}, { onNotification: method => { if (method === '$/ready') readyResolve() } })
+    provider.start()
+    await ready
+    const pid = provider.pid
+    expect(pid).toBeTypeOf('number')
+    provider.stop()
+    await new Promise(resolve => setTimeout(resolve, 2200))
+    expect(() => process.kill(pid!, 0)).toThrow()
+  }, 5000)
+
   it('swallows closed-stdin errors while dropping best-effort notifications', async () => {
     const { provider, announced } = closedStdinProvider('closed-stdin')
     const uncaught: unknown[] = []
