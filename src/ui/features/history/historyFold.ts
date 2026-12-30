@@ -213,6 +213,7 @@ function buildBurstEntry(actions: Action[], you: string): HistoryEntry {
     avatarKind: meta.avatarKind,
     avatarName: meta.avatarName,
     board: actions.every(a => a.board && a.board === first.board) ? first.board : null,
+    relatedBoards: [...new Set(actions.flatMap(action => action.board ? [action.board] : []))],
     title,
     summary,
     errorSummary,

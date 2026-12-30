@@ -12,10 +12,13 @@ import {
   type MenuItem,
 } from '../../components/index.ts'
 import { HistoryEntryRow } from './HistoryEntryRow.tsx'
-import { buildHistoryEntries, groupHistoryByDay } from './historyModel.ts'
+import { buildHistoryEntries, groupHistoryByDay, type HistoryEntry } from './historyModel.ts'
 import { HistoryLoader, initialHistoryLoadState } from './historyRecovery.ts'
+import { filterHistory, historyBoards } from './historyFilters.ts'
 
 const PAGE_STEP = 50
+
+const KIND_LABELS: Array<[HistoryEntry['kind'], string]> = [['lease', '使用板子'], ['action', '其他操作'], ['scan', '扫描']]
 
 export function HistoryPage() {
   const { you, refreshKey } = useShell()
@@ -24,6 +27,7 @@ export function HistoryPage() {
   const [onlyFailed, setOnlyFailed] = useState(false)
   const [boardFilter, setBoardFilter] = useState('')
   const [actorFilter, setActorFilter] = useState('')
+  const [kindFilter, setKindFilter] = useState<HistoryEntry['kind'] | ''>('')
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set())
   const loaderRef = useRef<HistoryLoader | null>(null)
 
@@ -48,13 +52,7 @@ export function HistoryPage() {
 
   const entries = useMemo(() => (data ? buildHistoryEntries(data, you) : []), [data, you])
 
-  const boardOptions = useMemo(() => {
-    const names = new Set<string>()
-    for (const entry of entries) {
-      if (entry.board) names.add(entry.board)
-    }
-    return [...names].sort()
-  }, [entries])
+  const boardOptions = useMemo(() => [...new Set(entries.flatMap(historyBoards))].sort(), [entries])
 
   const actorOptions = useMemo(() => {
     const map = new Map<string, string>()
@@ -64,20 +62,12 @@ export function HistoryPage() {
     return [...map.entries()].sort((a, b) => a[1].localeCompare(b[1], 'zh-CN'))
   }, [entries])
 
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase()
-    return entries.filter(entry => {
-      if (onlyFailed && !entry.hasFailure) return false
-      if (boardFilter && entry.board !== boardFilter) return false
-      if (actorFilter && entry.actorKey !== actorFilter) return false
-      if (q && !entry.searchText.includes(q)) return false
-      return true
-    })
-  }, [entries, onlyFailed, boardFilter, actorFilter, query])
+  const filtered = useMemo(() => filterHistory(entries, { query, kind: kindFilter, board: boardFilter, actor: actorFilter, failed: onlyFailed }), [entries, query, kindFilter, boardFilter, actorFilter, onlyFailed])
 
   const dayGroups = useMemo(() => groupHistoryByDay(filtered), [filtered])
 
   const activeFilters: string[] = []
+  if (kindFilter) activeFilters.push(KIND_LABELS.find(([kind]) => kind === kindFilter)![1])
   if (onlyFailed) activeFilters.push('只看失败')
   if (boardFilter) activeFilters.push(boardFilter)
   if (actorFilter) {
@@ -92,6 +82,10 @@ export function HistoryPage() {
       : `筛选（${activeFilters.length}）`
 
   const filterItems: MenuItem[] = [
+    { kind: 'section', label: '按类型' },
+    { label: '全部类型', checked: !kindFilter, onSelect: () => setKindFilter('') },
+    ...KIND_LABELS.map(([kind, label]) => ({ label, checked: kindFilter === kind, onSelect: () => setKindFilter(kind) })),
+    { kind: 'separator' },
     { kind: 'section', label: '状态' },
     {
       label: '只看失败',
@@ -127,6 +121,7 @@ export function HistoryPage() {
       {
         label: '清除筛选',
         onSelect: () => {
+          setKindFilter('')
           setOnlyFailed(false)
           setBoardFilter('')
           setActorFilter('')
@@ -147,6 +142,7 @@ export function HistoryPage() {
   const hasAnyFilter = !!(query.trim() || activeFilters.length > 0)
   const resetAll = () => {
     setQuery('')
+    setKindFilter('')
     setOnlyFailed(false)
     setBoardFilter('')
     setActorFilter('')
