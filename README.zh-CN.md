@@ -136,6 +136,48 @@ systemctl --user enable --now boardd.service
 
 </details>
 
+#### 在同一台主机上通过反向代理运行第二个实例
+
+当一台主机需要提供多套 BoardLab 系统，或希望把页面挂在共享反向代理的某个路径前缀下时，可以另起一个独立的 `boardd`
+实例与常规实例并行运行。启动时为它指定单独的端口、状态目录、对外来源和基础路径：
+
+- `--port <端口>`：本实例监听的本地回环端口，由反向代理转发过来。
+- `--state-dir <目录>`：独立的状态目录，与主实例的槽位、租约和操作历史互不干扰。
+- `--origin <地址>`：浏览器访问使用的对外 `http://` 或 `https://` 来源（只包含协议、主机和可选端口，不带路径），
+  需要填写反向代理的地址；`Host` 或 `Origin` 不匹配的请求会被拒绝。
+- `--base-path <路径>`：反向代理挂载本实例的 URL 路径前缀，例如 `/boardlab`；实例直接挂在根路径 `/` 下时无需填写。
+
+下面是一个运行在 `https://boardlab.example.test/boardlab` 的 `~/.config/systemd/user/boardd-second.service` 示例，
+反向代理监听 80 端口并转发到 `http://127.0.0.1:38128`：
+
+```ini
+[Unit]
+Description=BoardLab Daemon (boardd, second instance)
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/path/to/boardlab
+ExecStart=/usr/bin/env node /path/to/boardlab/dist/cli.js serve --port 38128 --state-dir /var/lib/boardlab-second --origin https://boardlab.example.test --base-path /boardlab
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target
+```
+
+反向代理需要把 `/boardlab/` 原样转发到 `http://127.0.0.1:38128`，不要去掉 `/boardlab` 前缀，并保留原始 `Host`
+请求头；页面和接口在基础路径下都使用相对路径。以 nginx 为例：
+
+```nginx
+location /boardlab/ {
+    proxy_pass http://127.0.0.1:38128;
+    proxy_set_header Host $host;
+}
+```
+
+该实例的命令行客户端通过它自己的状态目录连接，例如 `boards --state-dir /var/lib/boardlab-second list`。
+
 ## 使用指南
 
 ### Web 界面

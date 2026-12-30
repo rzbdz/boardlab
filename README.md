@@ -136,6 +136,51 @@ systemctl --user enable --now boardd.service
 
 </details>
 
+#### A second instance behind a reverse proxy
+
+When one host serves more than one BoardLab system, or the page should live under a path prefix on a shared
+reverse proxy, run a second `boardd` next to the regular one. Start it with its own port, state directory,
+public origin and base path:
+
+- `--port <port>`: the loopback port this instance listens on; the proxy forwards to it.
+- `--state-dir <dir>`: a separate state directory, so slots, leases and history do not mix with the main instance.
+- `--origin <url>`: the public `http://` or `https://` origin the browser uses (scheme, host and optional port,
+  no path). Set it to the proxy address; requests with another `Host` or `Origin` are rejected.
+- `--base-path <path>`: the URL path the proxy mounts the instance under, for example `/boardlab`. Leave it out
+  when the instance is served at `/`.
+
+Example `~/.config/systemd/user/boardd-second.service` for an instance served at `https://boardlab.example.test/boardlab` with the proxy on port 80 forwarding to `http://127.0.0.1:38128`:
+
+```ini
+[Unit]
+Description=BoardLab Daemon (boardd, second instance)
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/path/to/boardlab
+ExecStart=/usr/bin/env node /path/to/boardlab/dist/cli.js serve --port 38128 --state-dir /var/lib/boardlab-second --origin https://boardlab.example.test --base-path /boardlab
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target
+```
+
+Configure the proxy to forward `/boardlab/` to `http://127.0.0.1:38128` without stripping the `/boardlab` prefix,
+and to preserve the original `Host` header; the page and its API use relative paths under the base path. For
+example, in nginx:
+
+```nginx
+location /boardlab/ {
+    proxy_pass http://127.0.0.1:38128;
+    proxy_set_header Host $host;
+}
+```
+
+The CLI of this instance connects over its state directory, for example
+`boards --state-dir /var/lib/boardlab-second list`.
+
 ## Usage
 
 ### Web Interface
