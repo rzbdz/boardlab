@@ -1,9 +1,10 @@
 /** Centered modal Dialog for prompts, confirmations and pickers. */
-import type { ReactNode } from 'react'
+import { useRef, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { IconButton } from './Button.tsx'
 import { IconX } from './icons.tsx'
 import { useEscape } from './useEscape.ts'
+import { useReturnFocus } from './useReturnFocus.ts'
 
 export function Dialog({
   title,
@@ -20,7 +21,9 @@ export function Dialog({
   actions: ReactNode
   children?: ReactNode
 }) {
+  const panelRef = useRef<HTMLDivElement>(null)
   useEscape(onClose)
+  useReturnFocus(panelRef)
 
   const sizeClass = size === 'sm' ? '' : `modal-${size}`
 
@@ -31,7 +34,7 @@ export function Dialog({
         if (event.target === event.currentTarget) onClose()
       }}
     >
-      <div className={`modal-card ${sizeClass}`.trim()} role="dialog" aria-modal="true" aria-label={title}>
+      <div ref={panelRef} tabIndex={-1} className={`modal-card ${sizeClass}`.trim()} role="dialog" aria-modal="true" aria-label={title}>
         <div className="modal-head">
           <div>
             <h2 className="modal-title">{title}</h2>

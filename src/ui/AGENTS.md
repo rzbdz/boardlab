@@ -29,7 +29,7 @@ Panel, GroupedList and Row, SlotGlyph, StatusDot (dot and words), Button (primar
 
 Anything two features use lives in `components/` and is exported from `components/index.ts`. A feature folder holds only what is specific to it.
 
-Overlays (menus, dialogs, sheets) handle Escape only through `useEscape`, which gives each key press to the overlay opened last; never add another Escape listener.
+Overlays (menus, dialogs, sheets) handle Escape only through `useEscape`, which gives each key press to the overlay opened last, and a modal one takes and gives back the focus with `useReturnFocus`; never add another Escape listener or move the focus by hand when one closes.
 
 ## Features
 
