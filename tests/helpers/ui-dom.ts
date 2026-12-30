@@ -1,6 +1,6 @@
 /**
  * Just enough of a browser for react-dom to mount the web page's components in Node: elements, text, events with
- * capture and bubbling, location, history, storage, EventSource and fetch stubs. It lets a test render a real
+ * capture and bubbling, focus, location, history, storage, EventSource and fetch stubs. It lets a test render a real
  * component, run its effects and click it, without a browser or a DOM library.
  *
  * react-dom decides when it loads whether a DOM exists, so a test file imports this module before any module that
@@ -52,6 +52,18 @@ export class FakeEvent {
   stopImmediatePropagation(): void { this.propagationStopped = true }
 }
 
+class FakeKeyboardEvent extends FakeEvent {
+  constructor(type: string, init: { bubbles?: boolean } & Record<string, unknown> = {}) {
+    super(type, Boolean(init.bubbles), init)
+  }
+}
+
+/** The window of an iframe: an event target that records what the host posts to it. */
+export class FakeFrameWindow extends FakeEventTarget {
+  readonly posted: unknown[] = []
+  postMessage(message: unknown): void { this.posted.push(message) }
+}
+
 const HTML_NS = 'http://www.w3.org/1999/xhtml'
 
 export class FakeNode extends FakeEventTarget {
@@ -60,6 +72,11 @@ export class FakeNode extends FakeEventTarget {
   constructor(readonly nodeType: number, readonly nodeName: string, readonly ownerDocument: FakeDocument | null) {
     super()
   }
+  dispatchEvent(event: FakeEvent): boolean {
+    dispatch(this, event)
+    return !event.defaultPrevented
+  }
+
   get firstChild(): FakeNode | null { return this.childNodes[0] ?? null }
   get lastChild(): FakeNode | null { return this.childNodes.at(-1) ?? null }
   get nextSibling(): FakeNode | null {
@@ -123,8 +140,19 @@ export class FakeElement extends FakeNode {
   hasAttribute(name: string): boolean { return this.attributes.has(name) }
   removeAttribute(name: string): void { this.attributes.delete(name) }
   removeAttributeNS(_ns: string | null, name: string): void { this.removeAttribute(name) }
-  focus(): void {}
-  blur(): void {}
+  private frameWindow: FakeFrameWindow | null = null
+  /** An iframe's window, the same one for every load, as a browser's WindowProxy is. */
+  get contentWindow(): FakeFrameWindow | null {
+    if (this.nodeName !== 'IFRAME') return null
+    return this.frameWindow ??= new FakeFrameWindow()
+  }
+  /** Takes the focus, unless disabled, as a browser does; there are no focus events. */
+  focus(_options?: { preventScroll?: boolean }): void {
+    if (this.ownerDocument && !this.hasAttribute('disabled')) this.ownerDocument.focused = this
+  }
+  blur(): void {
+    if (this.ownerDocument?.focused === this) this.ownerDocument.focused = null
+  }
   scrollIntoView(): void {}
   getBoundingClientRect() { return { top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0, x: 0, y: 0 } }
 }
@@ -141,7 +169,9 @@ class FakeDocument extends FakeNode {
     this.appendChild(this.documentElement)
     this.documentElement.appendChild(this.body)
   }
-  get activeElement(): FakeElement { return this.body }
+  focused: FakeElement | null = null
+  /** The focused element while it is in the page, the body otherwise. */
+  get activeElement(): FakeElement { return this.focused && this.contains(this.focused) ? this.focused : this.body }
   createElement(tag: string): FakeElement { return new FakeElement(tag, HTML_NS, this) }
   createElementNS(ns: string, tag: string): FakeElement { return new FakeElement(tag, ns, this) }
   createTextNode(text: string): FakeText { return new FakeText(text, this) }
@@ -197,6 +227,7 @@ for (const [name, value] of Object.entries({
   history: fakeWindow.history,
   localStorage: fakeWindow.localStorage,
   EventSource: FakeEventSource,
+  KeyboardEvent: FakeKeyboardEvent,
   MutationObserver: class { observe() {} disconnect() {} },
   IS_REACT_ACT_ENVIRONMENT: true,
 })) Object.defineProperty(globalThis, name, { value, configurable: true, writable: true })
@@ -250,6 +281,7 @@ export async function cleanup(): Promise<void> {
   for (const unmount of mounted) await unmount()
   mounted.clear()
   FakeEventSource.opened.length = 0
+  fakeDocument.focused = null
   fakeWindow.localStorage.clear()
   openPageAt('/')
 }
@@ -300,6 +332,28 @@ export async function press(target: FakeElement, key: string): Promise<FakeEvent
   const event = new FakeEvent('keydown', true, { key })
   await act(async () => dispatch(target, event))
   return event
+}
+
+/** Presses `key` on whatever has the focus, as a person at the keyboard does. */
+export async function pressFocused(key: string): Promise<FakeEvent> {
+  return press(fakeDocument.activeElement, key)
+}
+
+/**
+ * Presses `key` inside an iframe's page: the keydown reaches the frame's window in the bubble phase, after the
+ * handlers of the page in the frame, which a test registers on the window before the frame loads.
+ */
+export async function pressInFrame(frame: FakeElement, key: string, extra: Record<string, unknown> = {}): Promise<FakeEvent> {
+  const win = frame.contentWindow!
+  const event = new FakeEvent('keydown', true, { key, ...extra })
+  event.target = win
+  await act(async () => win.fire(event, false))
+  return event
+}
+
+/** Fires the iframe's load event, which React handles on the element itself. */
+export async function loadFrame(frame: FakeElement): Promise<void> {
+  await act(async () => dispatch(frame, new FakeEvent('load', false)))
 }
 
 export async function typeInto(input: FakeElement, value: string): Promise<void> {
