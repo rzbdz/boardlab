@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { openDatabase } from '../src/server/db.ts'
 import { Registry } from '../src/kernel/registry.ts'
 import { ModuleManager } from '../src/server/modules/manager.ts'
-import { ModuleStateStore, MODULE_STATE_LIMITS } from '../src/server/modules/state-store.ts'
+import { ModuleStateStore } from '../src/server/modules/state-store.ts'
 import type { ModuleManifest } from '../src/server/modules/types.ts'
 
 const SECRET = 'tok-7f3a91c2-secret-marker'
@@ -40,10 +40,11 @@ const call = (method, input) => new Promise((resolve, reject) => {
   send({ id, method: 'module.state@1/' + method, params: { input } })
 })
 const actions = {
+  request: params => call(params.method, params.input),
   store: () => call('put', { key: 'credential', value: { token: SECRET }, secret: true }),
   read: () => call('get', { key: 'credential' }),
   forget: () => call('delete', { key: 'credential' }),
-  oversize: () => call('put', { key: 'credential', value: { token: SECRET, padding: 'x'.repeat(${MODULE_STATE_LIMITS.maxRecordBytes}) }, secret: true }),
+  oversize: () => call('put', { key: 'credential', value: { token: SECRET, padding: 'x'.repeat(64 * 1024) }, secret: true }),
   badKey: () => call('put', { key: '../' + SECRET, value: SECRET, secret: true }),
 }
 createInterface({ input: process.stdin }).on('line', line => {
@@ -55,7 +56,7 @@ createInterface({ input: process.stdin }).on('line', line => {
     else pending.resolve(message.result)
   } else if (typeof message.method === 'string' && message.method.startsWith('action/') && message.id !== undefined) {
     Promise.resolve()
-      .then(() => actions[message.method.slice('action/'.length)]())
+      .then(() => actions[message.method.slice('action/'.length)](message.params))
       .then(result => send({ id: message.id, result }), error => send({ id: message.id, error: { code: -32000, message: error.message } }))
   }
 })
@@ -85,21 +86,37 @@ describe('module state store', () => {
     expect(store.get('alerts', 'rules/one').value).toEqual({ enabled: true })
     expect(store.get('feedback', 'rules/one').value).toEqual({ enabled: false })
     expect(store.get('alerts', 'credential')).toEqual({ value: { token: SECRET }, present: true, secret: true })
+    store.put('alerts', 'credential', 'public')
+    expect(store.get('alerts', 'credential')).toEqual({ value: 'public', present: true, secret: false })
     db.close()
   })
 
-  it('atomically replaces and deletes records while enforcing record and module quotas', () => {
+  it('allows exactly 64 records, 64 KiB per record and 512 KiB per module, and keeps the old record when a put fails', () => {
     const db = openDatabase(join(directory, 'quota.sqlite'))
     const store = new ModuleStateStore(db)
+    // A string value takes its length plus two quotes as JSON text.
+    const ofBytes = (bytes: number) => 'x'.repeat(bytes - 2)
     store.put('quota', 'same', 'first')
     store.put('quota', 'same', 'second')
     expect(store.get('quota', 'same').value).toBe('second')
-    for (let index = 1; index < MODULE_STATE_LIMITS.maxRecords; index++) store.put('quota', `key-${index}`, index)
+    for (let index = 1; index < 64; index++) store.put('quota', `key-${index}`, index)
     expect(thrown(() => store.put('quota', 'overflow', SECRET, true)).message).toBe(RECORD_COUNT_ERROR)
+    expect(store.get('quota', 'overflow').present).toBe(false)
+    store.put('quota', 'key-63', 'replaced at the limit')
     expect(store.delete('quota', 'same')).toBe(true)
     expect(store.delete('quota', 'same')).toBe(false)
-    for (let index = 0; index < 8; index++) store.put('bytes', `chunk-${index}`, 'x'.repeat(60_000))
-    expect(thrown(() => store.put('bytes', 'overflow', SECRET + 'x'.repeat(60_000), true)).message).toBe(MODULE_BYTES_ERROR)
+    store.put('quota', 'overflow', 'fits again')
+
+    store.put('record', 'largest', ofBytes(64 * 1024))
+    expect(thrown(() => store.put('record', 'largest', ofBytes(64 * 1024 + 1))).message).toBe(RECORD_BYTES_ERROR)
+    expect(store.get('record', 'largest').value).toBe(ofBytes(64 * 1024))
+
+    for (let index = 0; index < 7; index++) store.put('bytes', `chunk-${index}`, ofBytes(64 * 1024))
+    store.put('bytes', 'chunk-7', ofBytes(64 * 1024 - 1))
+    store.put('bytes', 'tiny', 1)
+    expect(thrown(() => store.put('bytes', 'tiny', 10)).message).toBe(MODULE_BYTES_ERROR)
+    expect(store.get('bytes', 'tiny').value).toBe(1)
+    expect(thrown(() => store.put('bytes', 'overflow', SECRET, true)).message).toBe(MODULE_BYTES_ERROR)
     expect(store.get('bytes', 'overflow').present).toBe(false)
     db.close()
   })
@@ -111,7 +128,7 @@ describe('module state store', () => {
       thrown(() => store.put('errors', `../${SECRET}`, SECRET, true)),
       thrown(() => store.get('errors', '')),
       thrown(() => store.delete('errors', 'x'.repeat(129))),
-      thrown(() => store.put('errors', 'large', SECRET + 'x'.repeat(MODULE_STATE_LIMITS.maxRecordBytes), true)),
+      thrown(() => store.put('errors', 'large', SECRET + 'x'.repeat(64 * 1024), true)),
       thrown(() => store.put('errors', 'bigint', { token: SECRET, size: 1n }, true)),
     ]
     expect(errors.map(error => error.message)).toEqual([KEY_ERROR, KEY_ERROR, KEY_ERROR, RECORD_BYTES_ERROR, JSON_ERROR])
@@ -160,6 +177,11 @@ describe('module state store', () => {
       await expect(manager.runAction('state-ipc', 'read')).resolves.toMatchObject({ present: true })
       await expect(manager.runAction('state-ipc', 'oversize')).rejects.toThrow(RECORD_BYTES_ERROR)
       await expect(manager.runAction('state-ipc', 'badKey')).rejects.toThrow(KEY_ERROR)
+      const request = (method: string, input: unknown) => manager.runAction('state-ipc', 'request', { method, input })
+      await expect(request('put', { key: 'loose' })).rejects.toThrow('$.value 不能为空')
+      await expect(request('put', { key: 'loose', value: 1, secret: 'yes' })).rejects.toThrow('$.secret 应该是 boolean')
+      await expect(request('get', { key: 'loose', module: 'state-other' })).rejects.toThrow('$ 不允许有额外的字段：module')
+      await expect(request('get', { key: 'loose' })).resolves.toEqual({ value: null, present: false, secret: false })
       await expect(manager.runAction('state-ipc', 'forget')).resolves.toEqual({ deleted: true })
       await expect(manager.runAction('state-ipc', 'read')).resolves.toEqual({ value: null, present: false, secret: false })
     } finally {
