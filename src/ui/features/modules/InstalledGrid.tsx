@@ -1,11 +1,12 @@
-/** Installed modules view: category filter tabs and 2-column calm soft cards with icon, name, description and Switch. */
-import { useMemo, useState, type KeyboardEvent } from 'react'
+/** Installed modules view: search, category tabs and a grid of soft cards with icon, name, description and Switch. */
+import { useMemo, type KeyboardEvent } from 'react'
 import type { MarketModule, ModuleInfo, ModuleUpdateItem } from '../../../shared/types.ts'
 import { api } from '../../api.ts'
 import { useShell } from '../../app/context.ts'
-import { Button, EmptyState, Panel, SearchField, Switch } from '../../components/index.ts'
-import { findConflictingEnabledModules, findUpdateOffer, localInstallBadge, moduleCategoryLabel, moduleIcon } from './moduleHelpers.tsx'
-import { filterInstalledModules } from './moduleDiscovery.ts'
+import { Button, EmptyState, Panel, Switch } from '../../components/index.ts'
+import { findConflictingEnabledModules, findUpdateOffer, localInstallBadge, moduleIcon } from './moduleHelpers.tsx'
+import { installedDiscovery } from './moduleDiscovery.ts'
+import { ModuleFilterBar, NoMatches, useModuleFilter } from './ModuleFilter.tsx'
 
 export function InstalledGrid({
   modules,
@@ -25,28 +26,8 @@ export function InstalledGrid({
   onReload: () => Promise<void>
 }) {
   const { busy, run } = useShell()
-  const [category, setCategory] = useState<string>('all')
-  const [query, setQuery] = useState('')
+  const filter = useModuleFilter(installedDiscovery, modules)
   const marketById = useMemo(() => new Map(market.map(item => [item.id, item])), [market])
-
-  const categories = useMemo(() => {
-    const counts = new Map<string, number>()
-    for (const mod of modules) {
-      const cat = mod.manifest.category || 'other'
-      counts.set(cat, (counts.get(cat) ?? 0) + 1)
-    }
-    return [
-      { key: 'all', label: moduleCategoryLabel('all'), count: modules.length },
-      ...[...counts.entries()].map(([key, count]) => ({
-        key,
-        label: moduleCategoryLabel(key),
-        count,
-      })),
-    ]
-  }, [modules])
-
-  const activeCategory = categories.some(c => c.key === category) ? category : 'all'
-  const filtered = useMemo(() => filterInstalledModules(modules, query, activeCategory), [modules, query, activeCategory])
 
   if (modules.length === 0) {
     return (
@@ -74,42 +55,18 @@ export function InstalledGrid({
 
   return (
     <div className="stack-16">
-      <div className="mod-toolbar">
-        <SearchField
-          value={query}
-          onChange={setQuery}
-          placeholder="搜索已安装模块名称、说明或契约…"
-          label="搜索已安装模块"
-        />
-      </div>
+      <ModuleFilterBar
+        filter={filter}
+        searchLabel="搜索已安装模块"
+        tabsLabel="按分类筛选已安装模块"
+        placeholder="搜索已安装模块名称、说明或契约…"
+      />
 
-      <div className="mod-cat-tabs" role="tablist" aria-label="按分类筛选已安装模块">
-        {categories.map(cat => (
-          <button
-            key={cat.key}
-            type="button"
-            role="tab"
-            aria-selected={activeCategory === cat.key}
-            className={`mod-cat-tab ${activeCategory === cat.key ? 'active' : ''}`.trim()}
-            onClick={() => setCategory(cat.key)}
-          >
-            <span>{cat.label}</span>
-            <span className="mod-cat-count">{cat.count}</span>
-          </button>
-        ))}
-      </div>
-
-      {filtered.length === 0 ? (
-        <Panel>
-          <EmptyState
-            title="没有匹配的已安装模块"
-            description="换个分类或关键词试试，或清空筛选条件。"
-            action={<Button onClick={() => { setQuery(''); setCategory('all') }}>清空筛选</Button>}
-          />
-        </Panel>
+      {filter.filtered.length === 0 ? (
+        <NoMatches title="没有匹配的已安装模块" onReset={filter.reset} />
       ) : (
         <div className="module-grid">
-          {filtered.map(mod => {
+          {filter.filtered.map(mod => {
             const m = mod.manifest
             const updateOffer = findUpdateOffer(mod, marketById)
             const isIgnored = Boolean(updateById.get(m.id)?.ignored)
