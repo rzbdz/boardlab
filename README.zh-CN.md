@@ -296,6 +296,8 @@ boards slot remove 10
 
 模块可在 `manifest.json` 中声明配置表单、可替换资源文件、自定义动作、侧栏导航页、板卡控制台视图以及动态 MCP 工具（`mod_*`）。声明了 `console-backend` 能力的模块之间、或具有相同 `exclusiveGroup` 的模块之间互斥，其余模块均可同时启用。
 
+模块的侧栏页面从宿主页面获得主题、当前用户和部署路径，请参阅 [模块宿主上下文](docs/modules.md)（英文）。
+
 ```sh
 boards module market --refresh
 boards module install console-serial-mux --source official

@@ -296,6 +296,8 @@ Hardware integrations and optional workbenches run as out-of-process modules sup
 
 Modules can declare configuration schemas, replaceable asset files, custom actions, sidebar navigation tabs, board console views, and dynamic MCP tools (`mod_*`). Modules claiming the `console-backend` capability or sharing the same `exclusiveGroup` are mutually exclusive; all other modules can run concurrently.
 
+A module's sidebar page learns the theme, the viewing user and the deployment base path from the host; see [Module host context](docs/modules.md).
+
 ```sh
 boards module market --refresh
 boards module install console-serial-mux --source official
