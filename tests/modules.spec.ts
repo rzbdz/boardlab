@@ -106,10 +106,12 @@ rl.on('line', (line) => {
     }
 
     const provider = new ProcessProvider(manifest, modDir)
+    let childPid = 0
     try {
       provider.start()
       expect(provider.running).toBe(true)
       expect(typeof provider.pid).toBe('number')
+      childPid = provider.pid!
 
       const res = await provider.call({
         target: 'board1',
@@ -131,6 +133,7 @@ rl.on('line', (line) => {
     }
 
     expect(provider.running).toBe(false)
+    await expect.poll(() => { try { process.kill(childPid, 0); return true } catch { return false } }).toBe(false)
   })
 
   it('isolates child crash and surfaces error to caller without killing parent', async () => {
