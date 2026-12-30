@@ -8,6 +8,7 @@ import { ProcessProvider } from '../src/server/modules/process-provider.ts'
 import { ModuleManager } from '../src/server/modules/manager.ts'
 import { KernelError } from '../src/kernel/errors.ts'
 import type { ModuleManifest } from '../src/server/modules/types.ts'
+import { CONSOLE_BACKEND_PROTOCOL, parseOnlineEvent, parseSessionEvent } from '../src/server/modules/console-protocol.ts'
 import { HUB_DIR, hubModule } from './helpers/hub.ts'
 import { freePort } from './helpers/ports.ts'
 
@@ -24,6 +25,28 @@ beforeEach(() => {
 
 afterEach(() => {
   rmSync(tempDir, { recursive: true, force: true })
+})
+
+describe('console-backend IPC protocol', () => {
+  it('normalizes online and session events while rejecting malformed payloads', () => {
+    expect(CONSOLE_BACKEND_PROTOCOL).toBe('boardlab.console-backend/1')
+    expect(parseOnlineEvent({ aliases: ['a', 'a', 'b'] })).toEqual({ aliases: ['a', 'b'] })
+    expect(parseOnlineEvent({ aliases: ['a', 3] })).toBeNull()
+    expect(parseOnlineEvent({ aliases: 'a' })).toBeNull()
+
+    expect(parseSessionEvent('hello', { alias: 'a', device: '/dev/ttyUSB0', baud: 921600, transport: 'mux' }, 'fallback', 'backend'))
+      .toEqual({ type: 'hello', value: { alias: 'a', device: '/dev/ttyUSB0', baud: 921600, transport: 'mux' } })
+    expect(parseSessionEvent('hello', { baud: 0 }, 'fallback', 'backend'))
+      .toEqual({ type: 'hello', value: { alias: 'fallback', device: null, baud: 115200, transport: 'backend' } })
+    expect(parseSessionEvent('history', ['one', 2, 'two'], 'a', 'backend'))
+      .toEqual({ type: 'history', value: ['one', 'two'] })
+    expect(parseSessionEvent('output', { dataBase64: Buffer.from('ok').toString('base64') }, 'a', 'backend'))
+      .toEqual({ type: 'output', value: Buffer.from('ok') })
+    expect(parseSessionEvent('output', { dataBase64: 3 }, 'a', 'backend')).toBeNull()
+    expect(parseSessionEvent('closed', { reason: 'lost' }, 'a', 'backend'))
+      .toEqual({ type: 'closed', value: 'closed' })
+    expect(parseSessionEvent('unknown', {}, 'a', 'backend')).toBeNull()
+  })
 })
 
 describe('ProcessProvider', () => {

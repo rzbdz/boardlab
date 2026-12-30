@@ -6,6 +6,7 @@ import { request as httpRequest, type IncomingMessage, type ServerResponse } fro
 import type { BoardEvent } from '../../shared/types.ts'
 import type { ConsoleBackend, ConsoleSession } from '../console.ts'
 import type { SerialAdapter } from '../hardware.ts'
+import { parseOnlineEvent, parseSessionEvent } from './console-protocol.ts'
 
 export class ConsoleBridgeError extends Error {
   constructor(readonly status: number, message: string, readonly code?: string) {
@@ -80,8 +81,10 @@ export class ConsoleBackendBridge implements ConsoleBackend {
         eventName = 'message'
         try {
           const payload = JSON.parse(raw)
-          if (type === 'online' && Array.isArray(payload.aliases)) {
-            this.onlineAliases = new Set(payload.aliases.map(String))
+          if (type === 'online') {
+            const online = parseOnlineEvent(payload)
+            if (!online) return
+            this.onlineAliases = new Set(online.aliases)
             this.onEvent({ type: 'changed', board: null })
           }
         } catch {}
@@ -225,25 +228,19 @@ export class ConsoleBackendBridge implements ConsoleBackend {
           eventName = 'message'
           try {
             const parsed = JSON.parse(raw)
-            if (type === 'hello' && parsed && typeof parsed === 'object') {
-              hello = {
-                alias: String(parsed.alias ?? alias),
-                device: typeof parsed.device === 'string' ? parsed.device : null,
-                baud: typeof parsed.baud === 'number' ? parsed.baud : 115200,
-                transport: String(parsed.transport ?? this.moduleId),
-              }
-            } else if (type === 'history') {
-              history = Array.isArray(parsed) ? parsed.map(String) : []
+            const event = parseSessionEvent(type, parsed, alias, this.moduleId)
+            if (!event) return
+            if (event.type === 'hello') {
+              hello = event.value
+            } else if (event.type === 'history') {
+              history = event.value
               if (!settled) { settled = true; resolve(session) }
-            } else if (type === 'output') {
-              const bytes = typeof parsed?.dataBase64 === 'string'
-                ? Buffer.from(parsed.dataBase64, 'base64')
-                : Buffer.from(String(parsed ?? ''), 'utf8')
-              for (const fn of outputs) fn(bytes)
-            } else if (type === 'closed') {
+            } else if (event.type === 'output') {
+              for (const fn of outputs) fn(event.value)
+            } else if (event.type === 'closed') {
               if (!closed) {
                 closed = true
-                for (const fn of closes) fn(typeof parsed === 'string' ? parsed : 'closed')
+                for (const fn of closes) fn(event.value)
               }
             }
           } catch {}
