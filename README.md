@@ -136,20 +136,11 @@ systemctl --user enable --now boardd.service
 
 </details>
 
-#### A second instance behind a reverse proxy
+#### A second instance on the same host
 
-When one host serves more than one BoardLab system, or the page should live under a path prefix on a shared
-reverse proxy, run a second `boardd` next to the regular one. Start it with its own port, state directory,
-public origin and base path:
+To run a separate BoardLab next to the regular one, for example for another set of boards, give the second `boardd` its own `--port` and `--state-dir`. Slots, locks, modules and history live in the state directory, so the two instances share none of them. They also do not know each other's locks: register a board, its serial ports and its control slot in one instance only.
 
-- `--port <port>`: the loopback port this instance listens on; the proxy forwards to it.
-- `--state-dir <dir>`: a separate state directory, so slots, leases and history do not mix with the main instance.
-- `--origin <url>`: the public `http://` or `https://` origin the browser uses (scheme, host and optional port,
-  no path). Set it to the proxy address; requests with another `Host` or `Origin` are rejected.
-- `--base-path <path>`: the URL path the proxy mounts the instance under, for example `/boardlab`. Leave it out
-  when the instance is served at `/`.
-
-Example `~/.config/systemd/user/boardd-second.service` for an instance served at `https://boardlab.example.test/boardlab` with the proxy on port 80 forwarding to `http://127.0.0.1:38128`:
+Example `~/.config/systemd/user/boardd-second.service`, published at `https://lab.example/second/`:
 
 ```ini
 [Unit]
@@ -159,27 +150,17 @@ After=network.target
 [Service]
 Type=simple
 WorkingDirectory=/path/to/boardlab
-ExecStart=/usr/bin/env node /path/to/boardlab/dist/cli.js serve --port 38128 --state-dir /var/lib/boardlab-second --origin https://boardlab.example.test --base-path /boardlab
-Restart=on-failure
+ExecStart=/usr/bin/env node /path/to/boardlab/dist/cli.js serve --port 38128 --state-dir %h/.local/state/boardlab-second --origin https://lab.example --base-path /second
+Restart=always
 RestartSec=3
 
 [Install]
 WantedBy=default.target
 ```
 
-Configure the proxy to forward `/boardlab/` to `http://127.0.0.1:38128` without stripping the `/boardlab` prefix,
-and to preserve the original `Host` header; the page and its API use relative paths under the base path. For
-example, in nginx:
+Leave out `--origin` and `--base-path` when no reverse proxy is involved. Otherwise set up the proxy as described in [Behind a reverse proxy](#behind-a-reverse-proxy), with this instance's port and path.
 
-```nginx
-location /boardlab/ {
-    proxy_pass http://127.0.0.1:38128;
-    proxy_set_header Host $host;
-}
-```
-
-The CLI of this instance connects over its state directory, for example
-`boards --state-dir /var/lib/boardlab-second list`.
+The CLI reaches this instance through its state directory: `boards list --state-dir ~/.local/state/boardlab-second`.
 
 ## Usage
 
