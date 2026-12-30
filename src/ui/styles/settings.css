@@ -69,6 +69,10 @@
   color: var(--danger);
 }
 
+.settings-minutes-input[aria-invalid="true"] {
+  border-color: var(--danger);
+}
+
 .settings-actions {
   display: flex;
   align-items: center;

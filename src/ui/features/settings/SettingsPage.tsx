@@ -3,6 +3,7 @@ import { useEffect, useState, type FormEvent } from 'react'
 import type { BoardlabUpdateInfo, UpdateChannel, UpgradeResult } from '../../../shared/types.ts'
 import { api } from '../../api.ts'
 import { useShell } from '../../app/context.ts'
+import { parseSyncInterval } from './settingsState.ts'
 import {
   Button,
   Field,
@@ -70,8 +71,8 @@ export function SettingsPage() {
     setMinutesText(String(syncCfg.intervalMinutes))
   }, [syncCfg.enabled, syncCfg.intervalMinutes])
 
-  const parsedMinutes = minutesText === '' ? NaN : Number(minutesText)
-  const minutesValid = Number.isInteger(parsedMinutes) && parsedMinutes >= 1 && parsedMinutes <= 43200
+  const parsedMinutes = parseSyncInterval(minutesText)
+  const minutesValid = parsedMinutes !== null
   const dirty = enabled !== syncCfg.enabled || (enabled && parsedMinutes !== syncCfg.intervalMinutes)
   const canSave = dirty && !busy && (!enabled || minutesValid)
 
@@ -131,7 +132,7 @@ export function SettingsPage() {
   const handleSubmit = (event: FormEvent) => {
     event.preventDefault()
     if (!canSave) return
-    const nextInterval = enabled ? parsedMinutes : syncCfg.intervalMinutes
+    const nextInterval = enabled && parsedMinutes !== null ? parsedMinutes : syncCfg.intervalMinutes
     const toastMsg = enabled ? `已保存：每 ${nextInterval} 分钟自动同步` : '已关闭定时同步'
     void run(toastMsg, async () => {
       await api.configureModuleSync({
@@ -272,6 +273,7 @@ export function SettingsPage() {
                 type="text"
                 inputMode="numeric"
                 pattern="[0-9]*"
+                aria-invalid={enabled && !minutesValid || undefined}
                 autoComplete="off"
                 disabled={busy || !enabled}
                 value={minutesText}
