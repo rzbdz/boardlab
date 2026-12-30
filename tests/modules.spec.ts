@@ -9,6 +9,7 @@ import { ModuleManager } from '../src/server/modules/manager.ts'
 import { KernelError } from '../src/kernel/errors.ts'
 import type { ModuleManifest } from '../src/server/modules/types.ts'
 import { CONSOLE_BACKEND_PROTOCOL, parseOnlineEvent, parseSessionEvent } from '../src/server/modules/console-protocol.ts'
+import { EXTERNAL_BOARDS_PROTOCOL, parseExternalBoards } from '../src/server/modules/external-protocol.ts'
 import { HUB_DIR, hubModule } from './helpers/hub.ts'
 import { freePort } from './helpers/ports.ts'
 
@@ -46,6 +47,15 @@ describe('console-backend IPC protocol', () => {
     expect(parseSessionEvent('closed', { reason: 'lost' }, 'a', 'backend'))
       .toEqual({ type: 'closed', value: 'closed' })
     expect(parseSessionEvent('unknown', {}, 'a', 'backend')).toBeNull()
+  })
+})
+
+describe('external-boards IPC protocol', () => {
+  it('accepts a generic board inventory envelope and rejects malformed modules', () => {
+    expect(EXTERNAL_BOARDS_PROTOCOL).toBe('boardlab.external-boards/1')
+    expect(parseExternalBoards({ boards: [{ name: 'usbtest-s1' }] })).toEqual([{ name: 'usbtest-s1' }])
+    expect(parseExternalBoards({ boards: [{ name: 'good' }, { id: 'missing-name' }] })).toEqual([{ name: 'good' }])
+    expect(parseExternalBoards({ boards: 'usbtest-s1' })).toBeNull()
   })
 })
 

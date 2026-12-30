@@ -143,4 +143,24 @@ describe('external remote lab module target', () => {
 
 
 
+  it('keeps the cached snapshot when the bridge returns an invalid response', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'remote-lab-invalid-'))
+    roots.push(root)
+    const socket = join(root, 'module.sock')
+    let invalid = false
+    const server = createServer((request, response) => {
+      if (request.url !== '/boards') { response.writeHead(404); response.end(); return }
+      response.writeHead(200, { 'Content-Type': 'application/json' })
+      response.end(invalid ? JSON.stringify({ boards: null }) : JSON.stringify({ boards: [{ name: 'keep', chips: [], remote: null }] }))
+    })
+    servers.push(server)
+    await new Promise<void>(resolve => server.listen(socket, resolve))
+    const bridge = new ExternalBoardBridge('remote', socket, () => {})
+    bridge.start(); await bridge.syncBoards()
+    expect(bridge.boards).toHaveLength(1)
+    invalid = true; await bridge.syncBoards()
+    expect(bridge.boards[0]?.name).toBe('keep')
+    bridge.stop()
+  })
+
 })

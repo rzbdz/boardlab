@@ -6,6 +6,7 @@
 import { request as httpRequest, type ClientRequest, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { Board, BoardEvent, FastbootStatus, LockResult, SendResult } from '../../shared/types.ts'
 import type { ConsoleSession } from '../console.ts'
+import { parseExternalBoards } from './external-protocol.ts'
 
 export class ExternalBridgeError extends Error {
   constructor(
@@ -73,7 +74,8 @@ export class ExternalBoardBridge {
       try {
         const res = await this.callJson<{ boards?: Board[] }>('GET', '/boards', undefined, { timeoutMs: 8000 })
         if (this.stopped) return
-        const list = Array.isArray(res?.boards) ? res.boards : []
+        const list = parseExternalBoards(res)
+        if (list === null) return
         const normalized: Board[] = list.map(board => ({
           ...board,
           source: 'remote',
