@@ -31,7 +31,7 @@ import { ModuleTabPage } from './ModuleTabPage.tsx'
 import { Sidebar, type SidebarItem } from './Sidebar.tsx'
 import { useTheme } from './theme.ts'
 import { TopBar } from './TopBar.tsx'
-import { refreshErrorMessage } from './refreshError.ts'
+import { refreshFailureNotice, type RefreshHealth } from './refreshError.ts'
 
 const FEATURES: FeatureDescriptor[] = [boardsFeature, scanFeature, modulesFeature, historyFeature, settingsFeature, debugFeature]
 
@@ -82,7 +82,9 @@ export function App() {
   const [confirmOpts, setConfirmOpts] = useState<ConfirmOptions | null>(null)
   const [identityOpen, setIdentityOpen] = useState(false)
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
+  const [retrying, setRetrying] = useState(false)
   const youRef = useRef('')
+  const healthRef = useRef<RefreshHealth>({ loaded: false, failing: false })
 
   const toast = useCallback((text: string, error = false) => {
     const id = Date.now() + Math.random()
@@ -99,18 +101,29 @@ export function App() {
         api.modules().catch(() => ({ modules: [] as ModuleInfo[] })),
       ])
       youRef.current = next.you
+      healthRef.current = { loaded: true, failing: false }
       setState(next)
       setModules(mods.modules)
       setConnected(true)
       setLoadError(null)
     } catch (error) {
       setConnected(false)
-      const message = refreshErrorMessage(error)
-      setLoadError(message)
-      toast(message, true)
+      const notice = refreshFailureNotice(error, healthRef.current)
+      healthRef.current = { ...healthRef.current, failing: true }
+      if (notice.panel) setLoadError(notice.panel)
+      if (notice.toast) toast(notice.toast, true)
     }
     setRefreshKey(key => key + 1)
-  }, [])
+  }, [toast])
+
+  const retry = useCallback(async () => {
+    setRetrying(true)
+    try {
+      await refresh()
+    } finally {
+      setRetrying(false)
+    }
+  }, [refresh])
 
   useEffect(() => {
     void refresh()
@@ -270,7 +283,7 @@ export function App() {
           onToggleMobileNav={() => setMobileNavOpen(open => !open)}
         />
 
-        {!connected && <p className="conn-banner">与 boardd 的连接中断，正在重试…</p>}
+        {!connected && state && <p className="conn-banner">与 boardd 的连接中断，正在重试…</p>}
 
         <main className={`main ${activeModuleTab?.layout === 'full' ? 'main-full' : ''}`.trim()}>
           {!state ? (
@@ -278,7 +291,9 @@ export function App() {
               <EmptyState
                 title={loadError ? '工作台暂时不可用' : undefined}
                 description={loadError ?? '加载中…'}
-                action={loadError ? <Button variant="primary" onClick={() => void refresh()}>重试</Button> : undefined}
+                action={loadError
+                  ? <Button variant="primary" disabled={retrying} onClick={() => void retry()}>{retrying ? '正在重试…' : '重试'}</Button>
+                  : undefined}
               />
             </Panel>
           ) : (

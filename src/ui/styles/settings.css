@@ -6,7 +6,7 @@
 
 .settings-page > .panel {
   box-shadow: var(--panel-shadow);
-  transition: border-color .14s ease, transform .14s ease;
+  transition: border-color .14s ease;
 }
 
 .settings-page > .panel:hover {
@@ -37,7 +37,7 @@
 
 .settings-card-title {
   margin: 0;
-  font-size: 18px;
+  font-size: var(--text-md);
   font-weight: 600;
   color: var(--fg);
   line-height: 1.35;
@@ -74,4 +74,37 @@
   align-items: center;
   gap: var(--space-2);
   flex-wrap: wrap;
+}
+
+/* ---------- Workbench Frontends ---------- */
+
+/* Rows sit straight in the panel, separated by hairlines, with no box of their own. */
+.settings-frontend-row {
+  padding: var(--space-2) 0;
+}
+
+.settings-frontend-main {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.settings-frontend-name {
+  font-size: var(--text-base);
+  font-weight: 600;
+  color: var(--fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.settings-frontend-sub {
+  font-size: var(--text-sm);
+  color: var(--fg-3);
+}
+
+.settings-frontend-link {
+  text-decoration: none;
+  flex: none;
 }

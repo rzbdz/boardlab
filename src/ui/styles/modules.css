@@ -1,4 +1,4 @@
-/* Modules Feature: 2-column installed cards, market & sources rows, sheet sections and dialogs. */
+/* Modules Feature: installed card grid, market & sources rows and sheet sections. Dialogs are in modules-dialogs.css. */
 
 .mod-head-actions {
   display: inline-flex;
@@ -71,11 +71,11 @@
   flex-wrap: wrap;
 }
 
-/* ---------- Installed 3-column Soft Cards ---------- */
+/* ---------- Installed Soft Cards: as many columns as fit, like the board grid ---------- */
 
 .module-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--card-min-w)), 1fr));
   gap: var(--space-4);
 }
 
@@ -252,7 +252,7 @@
 }
 
 .mod-row {
-  transition: background .14s ease, transform .14s ease;
+  transition: background .14s ease;
 }
 
 .mod-row:hover {
@@ -430,67 +430,9 @@
   justify-content: flex-start;
 }
 
-/* ---------- Dialogs: Source Picker & Local Install ---------- */
-
-.mod-picker-list {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-}
-
-.mod-picker-item {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-  padding: var(--space-3) var(--space-4);
-  border-radius: var(--radius-control);
-  border: 1px solid var(--hairline);
-  background: var(--surface-subtle);
-  cursor: pointer;
-  transition: border-color 0.14s ease, background 0.14s ease;
-}
-
-.mod-picker-item:hover {
-  border-color: var(--border-strong);
-}
-
-.mod-picker-item.selected {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-}
-
-.mod-picker-item input[type="radio"] {
-  accent-color: var(--accent);
-  flex: none;
-}
-
-.mod-picker-main {
-  min-width: 0;
-  flex: 1 1 auto;
-}
-
-.mod-path-row {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-}
-
-.mod-path-row .input {
-  flex: 1 1 auto;
-  min-width: 0;
-}
-
-.mod-local-preview {
-  padding-top: var(--space-1);
-}
-
 /* ---------- Mobile ---------- */
 
 @media (max-width: 820px) {
-  .module-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
   .mod-form-row-2 {
     grid-template-columns: 1fr;
   }
