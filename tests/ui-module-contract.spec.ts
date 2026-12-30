@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import { deploymentBasePath, moduleContext } from '../src/ui/app/moduleContext.ts'
+import { moduleBasePath, moduleContext } from '../src/ui/app/moduleContext.ts'
 
 describe('module-host UI context', () => {
-  it('resolves deployment base paths', () => {
-    expect(deploymentBasePath('/boardlab-mainline/')).toBe('/boardlab-mainline')
-    expect(deploymentBasePath('/')).toBe('')
+  it('normalizes the actual ModuleTabPage base path value', () => {
+    expect(moduleBasePath('/boardlab-mainline/')).toBe('/boardlab-mainline')
+    expect(moduleBasePath('/')).toBe('')
   })
 
   it('exposes generic host context without lease credentials', () => {
