@@ -176,9 +176,12 @@ rl.on('line', () => {
   it('escalates a child that ignores SIGTERM to SIGKILL', async () => {
     const modDir = join(tempDir, 'sigkill-module')
     mkdirSync(modDir, { recursive: true })
-    writeFileSync(join(modDir, 'index.mjs'), `process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)`)
-    const provider = new ProcessProvider(manifestFor('sigkill', `${process.execPath} index.mjs`), modDir)
+    writeFileSync(join(modDir, 'index.mjs'), `process.stdout.write(JSON.stringify({ jsonrpc: '2.0', method: '$/ready' }) + '\\n'); process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)`)
+    let readyResolve!: () => void
+    const ready = new Promise<void>(resolve => { readyResolve = resolve })
+    const provider = new ProcessProvider(manifestFor('sigkill', `${process.execPath} index.mjs`), modDir, {}, { onNotification: method => { if (method === '$/ready') readyResolve() } })
     provider.start()
+    await ready
     const pid = provider.pid
     expect(pid).toBeTypeOf('number')
     provider.stop()
