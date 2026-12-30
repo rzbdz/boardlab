@@ -1,4 +1,4 @@
-/** Right inset Sheet for a board: 概览 / 控制台（按控制台模块显隐） / 连接. */
+/** Right inset Sheet for a board: 概览 / 控制台（按控制台模块显隐） / 日志 / 连接. */
 import { useEffect } from 'react'
 import type { Board } from '../../../shared/types.ts'
 import { api } from '../../api.ts'

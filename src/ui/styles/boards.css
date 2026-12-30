@@ -270,6 +270,9 @@
 .board-log-workbench > .search-wrap {
   flex: none;
 }
+.board-log-workbench > .segmented {
+  align-self: flex-start;
+}
 .board-log-lines {
   flex: 1;
   min-height: 0;

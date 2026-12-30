@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
 import type { Board } from '../../../shared/types.ts'
 import { api } from '../../api.ts'
-import { SearchField } from '../../components/index.ts'
+import { SearchField, Segmented } from '../../components/index.ts'
+import { filterLogLines } from './logLines.ts'
 
 type LogResult = { lines: string[] } | { error: string }
 
@@ -21,14 +22,14 @@ export function BoardLogs({ board }: { board: Board }) {
     return () => { current = false }
   }, [boardName, die])
 
-  const text = query.trim().toLowerCase()
   const lines = result && 'lines' in result ? result.lines : []
-  const filtered = lines.map((line, index) => ({ line, number: index + 1 }))
-    .filter(({ line }) => line.toLowerCase().includes(text))
+  const filtered = filterLogLines(lines, query)
 
   return (
     <div className="board-log-workbench">
-      {board.chips.length > 1 && <div role="group" aria-label="选择串口">{board.chips.map(chip => <button key={chip.die} type="button" onClick={() => setDie(chip.die)} aria-pressed={die === chip.die}>{chip.die}</button>)}</div>}
+      {board.chips.length > 1 && die !== undefined && (
+        <Segmented label="选择串口" options={board.chips.map(chip => ({ key: chip.die, label: chip.die }))} value={die} onChange={setDie} />
+      )}
       <SearchField value={query} onChange={setQuery} placeholder="搜索日志关键词" label="搜索日志" />
       {!result ? <div className="board-log-empty" role="status">加载中…</div>
         : 'error' in result ? <div className="board-log-empty" role="alert">无法读取日志：{result.error}</div>
