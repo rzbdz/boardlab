@@ -6,7 +6,7 @@ import { request as httpRequest, type IncomingMessage, type ServerResponse } fro
 import type { BoardEvent } from '../../shared/types.ts'
 import type { ConsoleBackend, ConsoleSession } from '../console.ts'
 import type { SerialAdapter } from '../hardware.ts'
-import { CONSOLE_BACKEND_PROTOCOL, CONSOLE_BACKEND_PROTOCOL_HEADER, parseOnlineEvent, parseSessionEvent } from './console-protocol.ts'
+import { parseOnlineEvent, parseSessionEvent } from './console-protocol.ts'
 
 export class ConsoleBridgeError extends Error {
   constructor(readonly status: number, message: string, readonly code?: string) {
@@ -62,7 +62,7 @@ export class ConsoleBackendBridge implements ConsoleBackend {
       socketPath: this.socketPath,
       path: '/console/events',
       method: 'GET',
-      headers: { Accept: 'text/event-stream', [CONSOLE_BACKEND_PROTOCOL_HEADER]: CONSOLE_BACKEND_PROTOCOL },
+      headers: { Accept: 'text/event-stream' },
     }, res => {
       if ((res.statusCode ?? 500) >= 400) {
         res.resume()
@@ -116,8 +116,8 @@ export class ConsoleBackendBridge implements ConsoleBackend {
         path,
         method,
         headers: payload
-          ? { 'Content-Type': 'application/json', 'Content-Length': String(payload.length), [CONSOLE_BACKEND_PROTOCOL_HEADER]: CONSOLE_BACKEND_PROTOCOL }
-          : { [CONSOLE_BACKEND_PROTOCOL_HEADER]: CONSOLE_BACKEND_PROTOCOL },
+          ? { 'Content-Type': 'application/json', 'Content-Length': String(payload.length) }
+          : {},
       }, res => {
         const chunks: Buffer[] = []
         res.on('data', chunk => chunks.push(chunk as Buffer))
@@ -178,7 +178,7 @@ export class ConsoleBackendBridge implements ConsoleBackend {
         socketPath: this.socketPath,
         path: `/console/stream?${q.toString()}`,
         method: 'GET',
-        headers: { Accept: 'text/event-stream', [CONSOLE_BACKEND_PROTOCOL_HEADER]: CONSOLE_BACKEND_PROTOCOL },
+        headers: { Accept: 'text/event-stream' },
       }, res => {
         if ((res.statusCode ?? 500) >= 400) {
           const chunks: Buffer[] = []
