@@ -2,6 +2,14 @@
 
 /* Modules Feature: 2-column installed cards, market & sources rows, sheet sections and dialogs. */
 
+.modules-page {
+  --module-accent: #7c3aed;
+}
+
+.modules-page .page-title {
+  letter-spacing: -.045em;
+}
+
 .mod-head-actions {
   display: inline-flex;
   align-items: center;
@@ -11,6 +19,15 @@
 
 .mod-tabs-bar {
   margin-bottom: var(--space-5);
+  padding: var(--space-2);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-panel);
+  background: var(--surface-subtle);
+}
+
+.mod-tabs-bar .segmented {
+  width: fit-content;
+  max-width: 100%;
 }
 
 .mod-toolbar {
@@ -55,9 +72,9 @@
 }
 
 .mod-cat-tab.active {
-  background: var(--accent-soft);
+  background: color-mix(in srgb, var(--module-accent) 12%, var(--surface));
   border-color: transparent;
-  color: var(--accent);
+  color: var(--module-accent);
 }
 
 .mod-cat-count {
@@ -67,7 +84,7 @@
 }
 
 .mod-cat-tab.active .mod-cat-count {
-  color: var(--accent);
+  color: var(--module-accent);
   opacity: 0.85;
 }
 
@@ -98,10 +115,23 @@
   gap: var(--space-3);
   cursor: pointer;
   transition: border-color 0.14s ease, background 0.14s ease;
+  position: relative;
+  isolation: isolate;
+}
+
+.module-card::before {
+  content: '';
+  position: absolute;
+  inset: 0 0 auto;
+  height: 3px;
+  border-radius: var(--radius-panel) var(--radius-panel) 0 0;
+  background: var(--module-accent);
+  opacity: .72;
+  z-index: -1;
 }
 
 .module-card:hover {
-  border-color: var(--border-strong);
+  border-color: color-mix(in srgb, var(--module-accent) 42%, var(--hairline));
   box-shadow: var(--sheet-shadow);
   transform: translateY(-2px);
 }
@@ -130,7 +160,7 @@
   height: 36px;
   border-radius: var(--radius-control);
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--module-accent);
   display: grid;
   place-items: center;
   flex: none;
@@ -264,6 +294,18 @@
 
 .mod-row:hover {
   background: var(--surface-hover);
+}
+
+.mod-row:focus-within {
+  background: var(--surface-active);
+}
+
+.mod-row .module-icon {
+  border: 1px solid color-mix(in srgb, var(--module-accent) 20%, transparent);
+}
+
+.modules-page .panel {
+  border-radius: var(--radius-panel);
 }
 
 /* ---------- Module Sheet Sections ---------- */

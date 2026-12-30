@@ -187,7 +187,7 @@ export function SettingsPage() {
   ]
 
   return (
-    <div className="settings-page stack-20">
+    <div className="settings-page stack-20" data-modern-region="settings">
       <div className="page-header">
         <div className="page-title-group">
           <h1 className="page-title">设置</h1>
@@ -195,7 +195,7 @@ export function SettingsPage() {
         </div>
       </div>
 
-      <Panel padded>
+      <Panel padded className="settings-panel settings-frontend-panel">
         <div className="stack-16">
           <div className="settings-card-title-wrap">
             <h2 className="settings-card-title">工作台外观</h2>
@@ -214,7 +214,7 @@ export function SettingsPage() {
         </div>
       </Panel>
 
-      <Panel padded>
+      <Panel padded className="settings-panel settings-update-panel">
         <div className="stack-20">
           <div className="settings-card-head">
             <div className="settings-card-title-wrap">

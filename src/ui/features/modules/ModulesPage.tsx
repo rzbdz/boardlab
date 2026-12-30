@@ -86,7 +86,7 @@ export function ModulesPage() {
   ]
 
   return (
-    <div>
+    <div className="modules-page">
       <div className="page-header">
         <div className="page-title-group">
           <h1 className="page-title">模块</h1>
@@ -165,7 +165,7 @@ export function ModulesPage() {
         </div>
       </div>
 
-      <div className="mod-tabs-bar">
+      <div className="mod-tabs-bar" data-modern-region="module-navigation">
         <Segmented label="模块视图" options={tabOptions} value={activeTab} onChange={setTab} />
       </div>
 
