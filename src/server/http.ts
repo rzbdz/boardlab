@@ -377,7 +377,7 @@ export async function serve(service: BoardService, options: ServeOptions): Promi
   const osUser = userInfo().username
   const human = `user:${osUser}`
   const hosts = [...new Set(['127.0.0.1', ...(options.hosts ?? [])])]
-  const allowed = new Set([...hosts, 'localhost', ...originHosts(options.origin, options.port)].flatMap(host => [host, `${host}:${options.port}`]))
+  const allowed = new Set([...[...hosts, 'localhost'].map(host => `${host}:${options.port}`), ...originHosts(options.origin, options.port)])
   const isLoopbackHost = (host: string) => host === '127.0.0.1' || host === '::1' || host === 'localhost'
 
   const bundled = (() => {

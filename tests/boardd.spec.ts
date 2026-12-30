@@ -1062,6 +1062,11 @@ describe('boardd API', () => {
         method: 'POST', headers: { Origin: 'http://evil.test' }, body: '{}',
       })
       expect(crossSite.status).toBe(403)
+      // Another local server on port 80 is a different site.
+      for (const Origin of ['http://localhost', 'http://127.0.0.1']) {
+        const local = await fetch(`http://127.0.0.1:${port}/boardlab-mainline/api/lock`, { method: 'POST', headers: { Origin }, body: '{}' })
+        expect(local.status).toBe(403)
+      }
       const requestStatus = (host: string) => new Promise<number>((resolve, reject) => {
         request({ host: '127.0.0.1', port, path: '/boardlab-mainline/api/state', headers: { Host: host } }, response => {
           response.resume()
