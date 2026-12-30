@@ -305,6 +305,12 @@
   line-height: 1.5;
 }
 
+.mod-run-error {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
 .mod-action-result {
   padding: var(--space-3) var(--space-4);
   border-radius: var(--radius-control);

@@ -401,9 +401,10 @@ export async function main(argv: string[]) {
         return out(res, () => {
           if (!res.modules.length) return console.log('没有已安装模块。')
           for (const m of res.modules) {
-            const status = !m.enabled ? '已关闭' : m.running ? `运行中 (PID ${m.pid})` : '启动中'
+            const status = !m.enabled ? '已关闭' : m.running ? `运行中 (PID ${m.pid})` : m.status === 'error' ? '运行异常' : '启动中'
             const src = m.installKind === 'local-link' ? '本地链接' : m.installKind === 'local-copy' ? '本地导入' : (m.sourceName ?? '本地')
             console.log(`${m.manifest.id.padEnd(26)} v${(m.installedVersion ?? m.manifest.version).padEnd(8)} ${status.padEnd(16)} [${src}]`)
+            if (m.status === 'error' && m.error) console.log(`    ${m.error}`)
           }
         })
       }

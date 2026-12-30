@@ -357,7 +357,8 @@ export interface ModuleInfo {
   running: boolean
   pid: number | null
   status: 'active' | 'disabled' | 'error' | 'starting'
-  error?: string | null
+  /** Why the module's process ended or could not be started; set only with status `error`. */
+  error?: string
   sourceId?: string | null
   sourceName?: string | null
   installKind?: 'registry' | 'local-link' | 'local-copy' | 'legacy'

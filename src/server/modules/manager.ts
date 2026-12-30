@@ -161,7 +161,9 @@ export class ModuleManager {
         if (this.modules.get(id)?.provider !== provider) return
         this.eventSubscriptions.delete(id)
         this.restarts.exited(id)
+        this.onExternalEvent?.({ type: 'changed', board: null })
       },
+      onRecover: () => { if (this.modules.get(id)?.provider === provider) this.onExternalEvent?.({ type: 'changed', board: null }) },
     })
     return provider
   }
@@ -672,13 +674,15 @@ export class ModuleManager {
     const running = item.provider?.running ?? false
     const pid = item.provider?.pid ?? null
     const files = this.buildFileStates(id, item)
+    const failure = enabled && !running ? item.provider?.lastFailure ?? null : null
     return {
       manifest: item.manifest,
       dir: item.installPath ?? item.dir,
       enabled,
       running,
       pid,
-      status: !enabled ? 'disabled' : running ? 'active' : 'starting',
+      status: !enabled ? 'disabled' : running ? 'active' : failure ? 'error' : 'starting',
+      ...(failure ? { error: failure } : {}),
       sourceId: item.sourceId,
       sourceName: this.marketplace?.sourceName(item.sourceId) ?? item.sourceId,
       installKind: item.installKind,

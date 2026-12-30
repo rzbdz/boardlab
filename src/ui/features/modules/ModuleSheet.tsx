@@ -11,6 +11,7 @@ import {
   sourceOriginLabel,
 } from './moduleHelpers.tsx'
 import { ManualSlotsSection } from './ManualSlotsSection.tsx'
+import { ModuleRunError } from './ModuleRunError.tsx'
 
 export function ModuleSheet({
   module,
@@ -159,7 +160,7 @@ export function ModuleSheet({
     <Sheet title={m.name} subtitle={statusText} onClose={onClose}>
       <div className="stack-20">
         {m.description && <p className="field-hint">{m.description}</p>}
-        {module.error && <p className="mod-inline-error">{module.error}</p>}
+        {module.status === 'error' && module.error && <ModuleRunError error={module.error} />}
 
         {manualSlots && (
           <ManualSlotsSection moduleId={m.id} enabled={module.enabled} />
