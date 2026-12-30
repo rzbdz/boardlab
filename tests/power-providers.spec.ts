@@ -17,7 +17,7 @@ describe('out-of-process power providers', () => {
     mkdirSync(moduleDir, { recursive: true })
     writeFileSync(join(moduleDir, 'index.mjs'), readFileSync(new URL('./fakes/power-provider-module.mjs', import.meta.url)))
     writeFileSync(join(moduleDir, 'manifest.json'), JSON.stringify({
-      id: 'control-home-assistant', name: 'Fake power provider', category: 'control', version: '0.1.0', entry: 'node index.mjs', contracts: ['lab.power@1'],
+      id: 'control-home-assistant', name: 'Fake power provider', category: 'control', version: '0.1.0', entry: `${process.execPath} index.mjs`, contracts: ['lab.power@1'],
     }))
     const db = openDatabase(join(root, 'boards.sqlite'))
     const bench = new Bench([])

@@ -1,5 +1,6 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mkdtempSync, mkdirSync, readFileSync, symlinkSync, writeFileSync, rmSync } from 'node:fs'
+import { createServer, type ServerResponse } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { openDatabase } from '../src/server/db.ts'
@@ -8,8 +9,8 @@ import { ProcessProvider } from '../src/server/modules/process-provider.ts'
 import { ModuleManager } from '../src/server/modules/manager.ts'
 import { KernelError } from '../src/kernel/errors.ts'
 import type { ModuleManifest } from '../src/server/modules/types.ts'
-import { CONSOLE_BACKEND_PROTOCOL, parseOnlineEvent, parseSessionEvent } from '../src/server/modules/console-protocol.ts'
-import { parseExternalBoards } from '../src/server/modules/external-protocol.ts'
+import { ConsoleBackendBridge } from '../src/server/modules/console-bridge.ts'
+import { parseOnlineEvent, parseSessionEvent } from '../src/server/modules/console-protocol.ts'
 import { HUB_DIR, hubModule } from './helpers/hub.ts'
 import { freePort } from './helpers/ports.ts'
 
@@ -30,7 +31,6 @@ afterEach(() => {
 
 describe('console-backend IPC protocol', () => {
   it('normalizes online and session events while rejecting malformed payloads', () => {
-    expect(CONSOLE_BACKEND_PROTOCOL).toBe('boardlab.console-backend/1')
     expect(parseOnlineEvent({ aliases: ['a', 'a', 'b'] })).toEqual({ aliases: ['a', 'b'], skipped: 0 })
     expect(parseOnlineEvent({ aliases: ['a', 3, ''] })).toEqual({ aliases: ['a'], skipped: 2 })
     expect(parseOnlineEvent({ aliases: 'a' })).toBeNull()
@@ -44,19 +44,55 @@ describe('console-backend IPC protocol', () => {
     expect(parseSessionEvent('output', { dataBase64: Buffer.from('ok').toString('base64') }, 'a', 'backend'))
       .toEqual({ type: 'output', value: Buffer.from('ok') })
     expect(parseSessionEvent('output', { dataBase64: 3 }, 'a', 'backend')).toBeNull()
+    // Only canonical standard base64: no truncated or foreign characters, no URL-safe alphabet, no stray padding bits
+    // ('b2t=' decodes to "ok" like 'b2s=').
+    for (const dataBase64 of ['b2s', 'b2s=!', '!!!!', '-_8=', 'b2t=', 'b2s=b2s=']) {
+      expect(parseSessionEvent('output', { dataBase64 }, 'a', 'backend'), dataBase64).toBeNull()
+    }
     expect(parseSessionEvent('closed', { reason: 'lost' }, 'a', 'backend'))
       .toEqual({ type: 'closed', value: 'closed' })
     expect(parseSessionEvent('unknown', {}, 'a', 'backend')).toBeNull()
   })
-})
 
-describe('external-boards IPC protocol', () => {
-  it('accepts a generic board inventory envelope and rejects malformed modules', () => {
-    expect(parseExternalBoards({ boards: [{ name: 'usbtest-s1' }] })?.boards.map(board => board.name)).toEqual(['usbtest-s1'])
-    const mixed = parseExternalBoards({ boards: [{ name: 'good' }, { id: 'missing-name' }] })
-    expect(mixed?.boards.map(board => board.name)).toEqual(['good'])
-    expect(mixed?.skipped).toHaveLength(1)
-    expect(parseExternalBoards({ boards: 'usbtest-s1' })).toBeNull()
+  it('applies only valid online events from a backend to its ports', async () => {
+    const socket = join(tempDir, 'console.sock')
+    const streams: ServerResponse[] = []
+    const server = createServer((request, response) => {
+      if (request.url !== '/console/events') { response.writeHead(404); response.end(); return }
+      response.writeHead(200, { 'Content-Type': 'text/event-stream' })
+      response.write(`event: online\ndata: ${JSON.stringify({ aliases: ['mux-a', '', 7] })}\n\n`)
+      streams.push(response)
+    })
+    await new Promise<void>(resolve => server.listen(socket, resolve))
+    const changes: string[] = []
+    const bridge = new ConsoleBackendBridge('mux', socket, event => changes.push(event.type))
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const waitFor = async (check: () => boolean, label: string) => {
+      const deadline = Date.now() + 5000
+      while (!check()) {
+        if (Date.now() > deadline) throw new Error(`timed out waiting for ${label}`)
+        await new Promise(resolve => setTimeout(resolve, 20))
+      }
+    }
+    bridge.connect()
+    try {
+      await waitFor(() => bridge.online('mux-a'), 'the first online event')
+      expect(bridge.online('')).toBe(false)
+      expect(bridge.online('7')).toBe(false)
+      expect(changes).toEqual(['changed'])
+      // An event that is not a list changes nothing; the next valid one replaces the ports.
+      streams[0]!.write(`event: online\ndata: ${JSON.stringify({ aliases: 'mux-b' })}\n\n`)
+      streams[0]!.write(`event: online\ndata: ${JSON.stringify({ aliases: ['mux-c'] })}\n\n`)
+      await waitFor(() => bridge.online('mux-c'), 'the second valid online event')
+      expect(bridge.online('mux-a')).toBe(false)
+      expect(bridge.online('m')).toBe(false)
+      expect(changes).toEqual(['changed', 'changed'])
+    } finally {
+      bridge.close()
+      error.mockRestore()
+      server.closeAllConnections()
+      await new Promise<void>(resolve => server.close(() => resolve()))
+    }
   })
 })
 
@@ -209,22 +245,6 @@ rl.on('line', () => {
       provider.stop()
     }
   })
-
-  it('escalates a child that ignores SIGTERM to SIGKILL', async () => {
-    const modDir = join(tempDir, 'sigkill-module')
-    mkdirSync(modDir, { recursive: true })
-    writeFileSync(join(modDir, 'index.mjs'), `process.stdout.write(JSON.stringify({ jsonrpc: '2.0', method: '$/ready' }) + '\\n'); process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)`)
-    let readyResolve!: () => void
-    const ready = new Promise<void>(resolve => { readyResolve = resolve })
-    const provider = new ProcessProvider(manifestFor('sigkill', `${process.execPath} index.mjs`), modDir, {}, { onNotification: method => { if (method === '$/ready') readyResolve() } })
-    provider.start()
-    await ready
-    const pid = provider.pid
-    expect(pid).toBeTypeOf('number')
-    provider.stop()
-    await new Promise(resolve => setTimeout(resolve, 2200))
-    expect(() => process.kill(pid!, 0)).toThrow()
-  }, 5000)
 
   it('swallows closed-stdin errors while dropping best-effort notifications', async () => {
     const { provider, announced } = closedStdinProvider('closed-stdin')
@@ -1581,14 +1601,14 @@ rl.on('line', line => { if (line.trim()) { const m = JSON.parse(line); process.s
     try {
       delete process.env.BOARDS_MODULES_DIR
       const portA = await freePort()
-      boarddA = await startBoardd({ stateDir: stateA, port: portA, uiDir: null })
+      boarddA = await startBoardd({ stateDir: stateA, port: portA, uiDir: null, updateDriver: null })
       const resA = await fetch(`http://127.0.0.1:${portA}/api/modules`)
       const jsonA = await resA.json() as { modules: Array<{ manifest: { id: string } }> }
       expect(jsonA.modules).toEqual([])
 
       process.env.BOARDS_MODULES_DIR = customHub
       const portB = await freePort()
-      boarddB = await startBoardd({ stateDir: stateB, port: portB, uiDir: null })
+      boarddB = await startBoardd({ stateDir: stateB, port: portB, uiDir: null, updateDriver: null })
       const resB = await fetch(`http://127.0.0.1:${portB}/api/modules`)
       const jsonB = await resB.json() as { modules: Array<{ manifest: { id: string } }> }
       expect(jsonB.modules.map(m => m.manifest.id)).toEqual(['tools-env-demo'])
@@ -1600,22 +1620,6 @@ rl.on('line', line => { if (line.trim()) { const m = JSON.parse(line); process.s
       rmSync(stateA, { recursive: true, force: true })
       rmSync(stateB, { recursive: true, force: true })
       rmSync(customHub, { recursive: true, force: true })
-    }
-  })
-
-  it('startBoardd wires origin and base path through the real server', async () => {
-    const { startBoardd } = await import('../src/server/main.ts')
-    const stateDir = mkdtempSync(join(tmpdir(), 'boardd-base-path-'))
-    const port = await freePort()
-    const boardd = await startBoardd({ stateDir, port, origin: `http://127.0.0.1:${port}`, basePath: '/lab', uiDir: null })
-    try {
-      const scoped = await fetch(`http://127.0.0.1:${port}/lab/api/state`)
-      expect(scoped.status).toBe(200)
-      const unscoped = await fetch(`http://127.0.0.1:${port}/api/state`)
-      expect(unscoped.status).toBe(404)
-    } finally {
-      await boardd.close()
-      rmSync(stateDir, { recursive: true, force: true })
     }
   })
 

@@ -1,3 +1,5 @@
+// A console-backend module with one online port, `fake-console`. It answers only the console-backend routes, 404 for
+// anything else, and keeps the input gates and the text it was sent so a test can read them from `GET /state`.
 import { createServer } from 'node:http'
 import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
@@ -21,6 +23,7 @@ const sse = response => {
   return (event, value) => response.write(`event: ${event}\ndata: ${JSON.stringify(value)}\n\n`)
 }
 const server = createServer(async (request, response) => {
+  if (request.url === '/state' && request.method === 'GET') return json(response, { gates: Object.fromEntries(gates), input })
   if (request.url === '/console/events' && request.method === 'GET') {
     const write = sse(response)
     write('online', { aliases: [...aliases] })
@@ -45,7 +48,7 @@ const server = createServer(async (request, response) => {
     return json(response, { ok: true })
   }
   if (request.url === '/console/send') {
-    input.push(body.dataBase64)
+    input.push({ alias: body.alias, text: Buffer.from(body.dataBase64, 'base64').toString('utf8'), token: body.token })
     return json(response, { ok: true })
   }
   return json(response, { error: 'not found' }, 404)
