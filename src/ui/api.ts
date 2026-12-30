@@ -25,21 +25,35 @@ const USER_KEY = 'boards.user'
 /** Names boardd accepts in X-Boards-User; the same rule the server applies before it builds `user:<name>`. */
 export const NAME_PATTERN = /^[A-Za-z0-9_.@-]{1,40}$/
 
-/** A stored name is sent in an HTTP header, which fetch rejects unless it is ISO-8859-1, and boardd ignores anything outside NAME_PATTERN. */
+/** A stored name is sent in an HTTP header, and boardd ignores anything outside NAME_PATTERN, which is ASCII-only and so always fits a header. */
 export function validIdentity(name: string | null | undefined): string {
-  if (!name || !NAME_PATTERN.test(name)) return ''
-  // The pattern is ASCII-only, so a matching name is always safe to put in a header.
-  for (let i = 0; i < name.length; i++) if (name.charCodeAt(i) > 0xff) return ''
-  return name
+  return name && NAME_PATTERN.test(name) ? name : ''
+}
+
+// Every request reads the name, and localStorage throws where the browser blocks storage. A name the browser
+// refused to store is kept here instead, so it still applies until the page is closed.
+let unstored: string | null = null
+
+function storedName(): string | null {
+  try {
+    return localStorage.getItem(USER_KEY)
+  } catch {
+    return null
+  }
 }
 
 /** The name this browser acts under; empty means boardd's local user. */
 export const identity = {
-  get: () => validIdentity(localStorage.getItem(USER_KEY)),
+  get: () => validIdentity(unstored ?? storedName()),
   set: (name: string) => {
     const clean = validIdentity(name.trim())
-    if (clean) localStorage.setItem(USER_KEY, clean)
-    else localStorage.removeItem(USER_KEY)
+    try {
+      if (clean) localStorage.setItem(USER_KEY, clean)
+      else localStorage.removeItem(USER_KEY)
+      unstored = null
+    } catch {
+      unstored = clean
+    }
   },
 }
 

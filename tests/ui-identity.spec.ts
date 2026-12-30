@@ -16,6 +16,9 @@ const originalStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorag
 const originalFetch = globalThis.fetch
 
 afterEach(() => {
+  // Clears a name kept in memory by a test whose storage refused it.
+  installStorage()
+  identity.set('')
   if (originalStorage) Object.defineProperty(globalThis, 'localStorage', originalStorage)
   else Reflect.deleteProperty(globalThis, 'localStorage')
   globalThis.fetch = originalFetch
@@ -25,6 +28,16 @@ function installStorage(): MemoryStorage {
   const storage = new MemoryStorage()
   Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true })
   return storage
+}
+
+class BlockedStorage {
+  getItem(): string | null { throw new DOMException('The operation is insecure.', 'SecurityError') }
+  setItem(): void { throw new DOMException('The operation is insecure.', 'SecurityError') }
+  removeItem(): void { throw new DOMException('The operation is insecure.', 'SecurityError') }
+}
+
+function installBlockedStorage(): void {
+  Object.defineProperty(globalThis, 'localStorage', { value: new BlockedStorage(), configurable: true })
 }
 
 function installFetch(): Array<{ headers: Record<string, string> }> {
@@ -74,5 +87,38 @@ describe('browser identity', () => {
     expect(validIdentity('alice@example.com')).toBe('alice@example.com')
     installStorage()
     expect(identityHeaders()).toEqual({})
+  })
+
+  it('still sends requests when the browser blocks storage', async () => {
+    installBlockedStorage()
+    const calls = installFetch()
+
+    expect(identity.get()).toBe('')
+    await expect(api.state()).resolves.toEqual({ ok: true })
+    expect(calls[0].headers['X-Boards-User']).toBeUndefined()
+  })
+
+  it('keeps a name the browser refused to store for the rest of the page', async () => {
+    installBlockedStorage()
+    const calls = installFetch()
+
+    expect(() => identity.set('  carol  ')).not.toThrow()
+    expect(identity.get()).toBe('carol')
+    await api.state()
+    expect(calls[0].headers['X-Boards-User']).toBe('carol')
+
+    identity.set('')
+    expect(identity.get()).toBe('')
+    expect(identityHeaders()).toEqual({})
+  })
+
+  it('reads storage again once it accepts a name', () => {
+    installBlockedStorage()
+    identity.set('carol')
+    const storage = installStorage()
+    identity.set('dave')
+    expect(storage.getItem('boards.user')).toBe('dave')
+    storage.setItem('boards.user', 'erin')
+    expect(identity.get()).toBe('erin')
   })
 })
