@@ -17,7 +17,7 @@ const base: ModuleRequest = {
   createdAt: '2026-12-30T00:00:00.000Z',
   expiresAt: '2026-12-30T00:05:00.000Z',
   answeredBy: null,
-  cancelledBy: null,
+  cancelledBy: null, requester: null,
   updatedAt: '2026-12-30T00:00:00.000Z',
 }
 

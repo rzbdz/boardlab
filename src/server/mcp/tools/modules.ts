@@ -39,7 +39,7 @@ export async function callModuleTool(
   if (!adapter) return null
   const boardArg = typeof args.board === 'string' && args.board.trim() ? args.board.trim() : null
   const token = boardArg ? tokenFor(ctx.session, boardArg) : null
-  const promise = adapter.callTool(name, args, { holder: ctx.session.holder, token })
+  const promise = adapter.callTool(name, args, { holder: ctx.session.holder, token }, ctx.signal)
   if (promise === null) return null
   const res = await promise
   return toolOk(res)

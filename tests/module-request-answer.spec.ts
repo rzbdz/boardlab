@@ -423,6 +423,7 @@ describe('module request CLI list', () => {
       printRequests([{
         id: 'r1', moduleId: 'human', prompt: 'Unplug the power.\nWait 5 s.\r\nPlug it back in.', choices: ['done', 'cannot'], status: 'pending', answer: null,
         createdAt: '2026-12-30T00:00:00.000Z', expiresAt: '2026-12-30T00:05:00.000Z', answeredBy: null, cancelledBy: null, updatedAt: '2026-12-30T00:00:00.000Z',
+        requester: null,
       }])
     } finally {
       log.mockRestore()
@@ -433,6 +434,27 @@ describe('module request CLI list', () => {
       '  Wait 5 s.',
       '  Plug it back in.',
       '  可选：1. done；2. cannot',
+    ])
+  })
+
+  it('says who asked, relative to the person reading', () => {
+    const lines: string[] = []
+    const log = vi.spyOn(console, 'log').mockImplementation((text: unknown) => { lines.push(String(text)) })
+    const request = {
+      id: 'r2', moduleId: 'human-requests', prompt: 'Press reset', choices: [], status: 'pending' as const, answer: null,
+      createdAt: '2026-12-30T00:00:00.000Z', expiresAt: '2026-12-30T00:05:00.000Z', answeredBy: null, cancelledBy: null,
+      updatedAt: '2026-12-30T00:00:00.000Z', requester: 'agent:alice:claude/s1',
+    }
+    try {
+      printRequests([request, { ...request, id: 'r3', requester: 'agent:bob:codex/s2' }], 'user:alice')
+      printRequests([request], 'user:carol')
+    } finally {
+      log.mockRestore()
+    }
+    expect(lines.map(text => text.split('\n')[0])).toEqual([
+      'r2  human-requests  你的 claude 提问  到期 2026-12-30T00:05:00.000Z',
+      'r3  human-requests  bob 的 codex 提问  到期 2026-12-30T00:05:00.000Z',
+      'r2  human-requests  alice 的 claude 提问  到期 2026-12-30T00:05:00.000Z',
     ])
   })
 })
@@ -474,7 +496,7 @@ describe('module request person surfaces', () => {
       expect(list.stdout).toContain('1. done')
       const listJson = await cli(['requests', 'list', '--json', '--as', 'user:alice'], stateDir)
       expect(listJson.status).toBe(0)
-      expect(JSON.parse(listJson.stdout)).toEqual({ requests: [expect.objectContaining({ id: request.id })] })
+      expect(JSON.parse(listJson.stdout)).toEqual({ requests: [expect.objectContaining({ id: request.id, requester: null })] })
 
       // An agent cannot answer or cancel through the CLI.
       const agentCli = await cli(['requests', 'answer', request.id, 'done', '--as', 'agent:alice:codex/s1'], stateDir)
@@ -506,6 +528,14 @@ describe('module request person surfaces', () => {
       expect(cancelled.status, cancelled.stderr).toBe(0)
       expect(cancelled.stdout).toContain('已取消 request-fixture')
       expect(svc.modulesManager.requests.store.read('request-fixture', second.id)).toMatchObject({ status: 'cancelled', cancelledBy: 'user:alice' })
+
+      // A request an agent asked through the module names it, in words and in JSON.
+      const asked = svc.modulesManager.requests.store.create('request-fixture', { prompt: 'From an agent', requester: 'agent:alice:codex/s1' })
+      const named = await cli(['requests', '--as', 'user:alice'], stateDir)
+      expect(named.status, named.stderr).toBe(0)
+      expect(named.stdout).toContain(`${asked.id}  request-fixture  你的 codex 提问  到期`)
+      const namedJson = await cli(['requests', '--json', '--as', 'user:alice'], stateDir)
+      expect(JSON.parse(namedJson.stdout).requests).toEqual([expect.objectContaining({ id: asked.id, requester: 'agent:alice:codex/s1' })])
     } finally {
       await server.close()
       svc.modulesManager.stopAll()
@@ -548,3 +578,182 @@ describe('module request person surfaces', () => {
 })
 
 function client(socketPath: string, holder: string) { return new BoardsClient(socketPath, holder) }
+
+const ALICE = 'agent:alice:claude/s1'
+const BOB = 'agent:bob:codex/s2'
+
+/** A module that asks boardd on behalf of whoever it names: the caller of a tool call, or any holder it likes. */
+const ASKER_SOURCE = `
+import { createInterface } from 'node:readline'
+const input = createInterface({ input: process.stdin })
+let next = 1000
+const waiting = new Map()
+const cancelled = []
+const ask = (method, payload) => new Promise(done => {
+  const id = next++
+  waiting.set(id, done)
+  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, method: 'module.request-answer@1/' + method, params: { input: payload } }) + '\\n')
+})
+const reply = (id, result) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, result }) + '\\n')
+input.on('line', async line => {
+  const message = JSON.parse(line)
+  if (message.method === '$/cancelRequest') { cancelled.push(message.params.id); return }
+  if (message.method === undefined && waiting.has(message.id)) {
+    const done = waiting.get(message.id)
+    waiting.delete(message.id)
+    done(message.error ? { error: message.error.message } : { request: message.result })
+    return
+  }
+  const params = message.params ?? {}
+  const args = params.arguments ?? {}
+  if (message.method === 'mcp/call' && params.name === 'ask') {
+    const requester = 'as' in args ? args.as : params.caller.holder
+    reply(message.id, await ask('create', { prompt: args.prompt ?? 'Press reset', ...(requester === null ? {} : { requester }) }))
+  } else if (message.method === 'mcp/call' && params.name === 'hang') {
+    // Never answers, as a tool still waiting for a person does.
+  } else if (message.method === 'mcp/call' && params.name === 'withdraw') {
+    reply(message.id, await ask('cancel', { id: args.id }))
+  } else if (message.method === 'action/ask-as') {
+    reply(message.id, await ask('create', { prompt: 'Outside a call', requester: params.as }))
+  } else if (message.method === 'action/state') {
+    reply(message.id, { cancelled })
+  }
+})
+`
+
+function installAsker(): string {
+  const modules = join(directory, 'asker-modules')
+  const moduleDir = join(modules, 'misc', 'asker')
+  mkdirSync(moduleDir, { recursive: true })
+  writeFileSync(join(moduleDir, 'index.mjs'), ASKER_SOURCE)
+  const manifest: ModuleManifest = {
+    id: 'asker', name: 'Asker', category: 'misc', version: '1.0.0', entry: 'node index.mjs', contracts: ['module.request-answer@1'],
+    mcp: { tools: [{ name: 'ask', description: 'Ask' }, { name: 'hang', description: 'Hang' }, { name: 'withdraw', description: 'Withdraw' }] },
+    ui: { title: 'Asker', actions: [{ id: 'ask-as', label: 'Ask as' }, { id: 'state', label: 'State' }] },
+  }
+  writeFileSync(join(moduleDir, 'manifest.json'), JSON.stringify(manifest))
+  return modules
+}
+
+type Asked = { request?: { id: string, requester: string | null }, error?: string }
+
+describe('module request requester', () => {
+  it('accepts as requester only a holder whose call to the module is in progress', async () => {
+    const db = openDatabase(join(directory, 'requester.sqlite'))
+    const manager = new ModuleManager(installAsker(), db, new Registry())
+    const tool = (name: string, args: Record<string, unknown>, holder: string) =>
+      manager.invokeMcpTool('asker', name, { arguments: args, caller: { holder }, config: {}, lease: null }) as Promise<Asked>
+    try {
+      const own = await tool('ask', { prompt: 'Alice asks' }, ALICE)
+      expect(own.error).toBeUndefined()
+      expect(own.request).toMatchObject({ requester: ALICE })
+      expect(manager.requests.pending('user:viewer')).toEqual([expect.objectContaining({ prompt: 'Alice asks', requester: ALICE })])
+
+      // A module cannot name somebody else, even while somebody is calling it.
+      const impersonated = await tool('ask', { prompt: 'As Bob', as: BOB }, ALICE)
+      expect(impersonated.error).toBe(`模块 asker 不能以 ${BOB} 的名义提问：requester 只能是正在调用该模块的持有人（本次调用的 caller.holder），否则请省略 requester。`)
+      // Nor somebody whose call has ended, nor a person or anybody outside any call, nor something that is no holder.
+      expect((await manager.runAction('asker', 'ask-as', { as: ALICE }) as Asked).error).toMatch(/不能以 agent:alice:claude\/s1 的名义提问/)
+      expect((await manager.runAction('asker', 'ask-as', { as: 'user:viewer' }) as Asked).error).toMatch(/不能以 user:viewer 的名义提问/)
+      expect((await tool('ask', { as: 'boardd' }, 'boardd')).error).toMatch(/不能以 boardd 的名义提问/)
+      expect((await tool('ask', { as: '' }, ALICE)).error).toMatch(/requester/)
+
+      // Bob is named while his own call is waiting, even when Alice's call runs at the same time.
+      const hanging = tool('hang', {}, BOB)
+      hanging.catch(() => {})
+      const bob = await tool('ask', { prompt: 'Bob asks', as: BOB }, ALICE)
+      expect(bob.request).toMatchObject({ requester: BOB })
+
+      // Without requester the module asks on its own, as before.
+      expect((await tool('ask', { as: null }, ALICE)).request).toMatchObject({ requester: null })
+      expect(manager.requests.pending('user:viewer').filter(request => request.requester === null)).toHaveLength(1)
+    } finally {
+      manager.stopAll()
+      db.close()
+    }
+  }, 15_000)
+
+  it('tells the module when the agent stops waiting, and then refuses that agent as requester', async () => {
+    const db = openDatabase(join(directory, 'abort.sqlite'))
+    const svc = new BoardService({ db, modulesDir: installAsker(), hardware: { usb: () => [], serialAdapters: () => [], fastboot: { run: async () => '' } } })
+    try {
+      const adapter = svc.mcpToolAdapter()
+      const abort = new AbortController()
+      const hanging = adapter.callTool('mod_asker_hang', {}, { holder: ALICE }, abort.signal)!
+      const outcome = hanging.then(() => 'answered', (error: Error) => error.message)
+      await waitFor(async () => svc.modulesManager.getProvider('asker')!.hasCallFrom(ALICE), Boolean)
+      abort.abort()
+      expect(await outcome).toBe('调用已取消')
+      expect(svc.modulesManager.getProvider('asker')!.hasCallFrom(ALICE)).toBe(false)
+      const state = await waitFor(() => svc.modulesManager.runAction('asker', 'state') as Promise<{ cancelled: number[] }>, value => value.cancelled.length === 1)
+      expect(state.cancelled).toEqual([expect.any(Number)])
+      expect((await svc.modulesManager.runAction('asker', 'ask-as', { as: ALICE }) as Asked).error).toMatch(/不能以/)
+    } finally {
+      svc.modulesManager.stopAll()
+      db.close()
+    }
+  }, 15_000)
+
+  it('reads a database from before requester, adding the column and leaving old requests without one', () => {
+    const file = join(directory, 'old.sqlite')
+    let db = openDatabase(file)
+    db.exec('DROP TABLE IF EXISTS module_requests')
+    db.exec(`CREATE TABLE module_requests (
+      id TEXT PRIMARY KEY, module_id TEXT NOT NULL, prompt TEXT NOT NULL, choices TEXT NOT NULL DEFAULT '[]', status TEXT NOT NULL,
+      answer TEXT, created_at TEXT NOT NULL, expires_at TEXT NOT NULL, answered_by TEXT, cancelled_by TEXT, updated_at TEXT NOT NULL)`)
+    db.prepare(`INSERT INTO module_requests VALUES ('old-1','human','Old question','[]','pending',NULL,?,?,NULL,NULL,?)`)
+      .run(new Date(100_000).toISOString(), new Date(Date.now() + 60_000).toISOString(), new Date(100_000).toISOString())
+    db.close()
+
+    db = openDatabase(file)
+    try {
+      const store = new ModuleRequestStore(db)
+      expect(store.read('human', 'old-1')).toMatchObject({ prompt: 'Old question', requester: null })
+      const asked = store.create('human', { prompt: 'New question', requester: ALICE })
+      expect(store.read('human', asked.id)).toMatchObject({ requester: ALICE })
+      expect(store.pending().map(request => [request.id, request.requester])).toEqual([['old-1', null], [asked.id, ALICE]])
+      // Opening it again finds the column already there.
+      expect(new ModuleRequestStore(db).read('human', asked.id)?.requester).toBe(ALICE)
+    } finally {
+      db.close()
+    }
+  })
+
+  it('names the requester in the history, and records a withdrawal by its requester as withdrawn', async () => {
+    const db = openDatabase(join(directory, 'requester-history.sqlite'))
+    const svc = new BoardService({ db, modulesDir: installAsker(), hardware: { usb: () => [], serialAdapters: () => [], fastboot: { run: async () => '' } } })
+    const adapter = svc.mcpToolAdapter()
+    const call = async (name: string, args: Record<string, unknown>, holder: string) => await adapter.callTool(name, args, { holder })! as Asked
+    try {
+      const answered = (await call('mod_asker_ask', { prompt: 'Answer me' }, ALICE)).request!
+      svc.answerModuleRequest('user:carol', answered.id, 'done')
+      expect(svc.history(10).actions.find(action => action.kind === 'module-request-answer')).toMatchObject({
+        actor: 'user:carol', detail: `asker:${answered.id}`, message: `已回答：done（请求方：${ALICE}）`,
+      })
+
+      const cancelled = (await call('mod_asker_ask', { prompt: 'Cancel me' }, ALICE)).request!
+      svc.cancelModuleRequest('user:carol', cancelled.id)
+      expect(svc.history(10).actions.find(action => action.kind === 'module-request-cancel')).toMatchObject({
+        actor: 'user:carol', detail: `asker:${cancelled.id}`, message: `已取消模块请求（请求方：${ALICE}）`,
+      })
+
+      // The agent withdraws its own request through the module: the history names the agent and says it was withdrawn.
+      const withdrawn = (await call('mod_asker_ask', { prompt: 'Withdraw me' }, ALICE)).request!
+      expect((await call('mod_asker_withdraw', { id: withdrawn.id }, ALICE)).request).toMatchObject({ status: 'cancelled', cancelledBy: 'asker', requester: ALICE })
+      expect(svc.pendingModuleRequests('user:carol').map(request => request.id)).not.toContain(withdrawn.id)
+      expect(svc.history(10).actions.find(action => action.kind === 'module-request-cancel')).toMatchObject({
+        actor: ALICE, detail: `asker:${withdrawn.id}`, ok: true, message: '已撤回模块请求',
+      })
+
+      // A request the module asked on its own is withdrawn in the module's name, as before.
+      const own = (await call('mod_asker_ask', { prompt: 'Mine', as: null }, ALICE)).request!
+      await call('mod_asker_withdraw', { id: own.id }, BOB)
+      expect(svc.history(10).actions.find(action => action.kind === 'module-request-cancel')).toMatchObject({
+        actor: 'asker', detail: `asker:${own.id}`, message: '已撤回模块请求',
+      })
+    } finally {
+      svc.modulesManager.stopAll()
+      db.close()
+    }
+  }, 15_000)
+})

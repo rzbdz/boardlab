@@ -50,13 +50,14 @@ export const CONTRACTS: Record<string, ContractSpec> = {
     version: '1.0',
     about: '模块请求人工回答',
     methods: {
-      create: { about: '创建人工请求', mutating: false, input: { type: 'object', properties: {
+      create: { about: '创建人工请求，requester 为正在调用本模块的持有人', mutating: false, input: { type: 'object', properties: {
         prompt: { type: 'string', minLength: 1 },
         choices: { type: 'array', items: { type: 'string', minLength: 1 } },
         timeoutMs: { type: 'integer', minimum: 1000 },
+        requester: { type: 'string', minLength: 1 },
       }, required: ['prompt'], additionalProperties: false } },
       read: { about: '读取人工请求', mutating: false, input: { type: 'object', properties: { id: { type: 'string', minLength: 1 } }, required: ['id'], additionalProperties: false } },
-      cancel: { about: '取消人工请求', mutating: false, input: { type: 'object', properties: { id: { type: 'string', minLength: 1 } }, required: ['id'], additionalProperties: false } },
+      cancel: { about: '撤回本模块的人工请求', mutating: false, input: { type: 'object', properties: { id: { type: 'string', minLength: 1 } }, required: ['id'], additionalProperties: false } },
       answer: { about: '回答人工请求', mutating: false, input: { type: 'object', properties: { id: { type: 'string', minLength: 1 }, answer: { type: 'string' } }, required: ['id', 'answer'], additionalProperties: false } },
     },
   },
