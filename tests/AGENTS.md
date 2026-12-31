@@ -20,6 +20,8 @@ Vitest suites (`*.spec.ts`), run with `pnpm test`. They run against fake hardwar
 | `ui-*.spec.ts`, `frontend-module.spec.ts` | The web page: pure functions, and the real components mounted in Node, clicked and read as a person sees them; frontends that modules offer. |
 | `ui-overridable*.spec.ts`, `ui-frontend-loader.spec.ts`, `ui-overrides-app.spec.ts` | Version 2 frontends: the override mechanism, that every component is overridable and exported, loading and its failures, and overrides inside the mounted page. |
 | `fakes/frontend-example/` | A complete version 2 frontend module without a build step; `pnpm run preview` installs it as 示例外观. |
+| `external-lease-tokens.spec.ts` | Lease tokens boardd keeps for a `lease-tokens` module: people only, the same lease only, across restarts, never shown; local and external boards allow the same callers. |
+| `fakes/external-board-module.mjs`, `helpers/external-lab.ts` | A strict external-boards module with a persistent lab, queue promotion, direct lab use (`POST /lab`) and `--wrap` for a lab with holders of its own; `startLab` installs it into a test boardd, optionally with `lease-tokens` or on an existing state directory. |
 | `fakes/bench.ts` | `Bench`: fake `lab.power@1` providers, `ConsoleBackend`, serial ports, USB devices and fastboot wired per slot, with `press` and `emit` to drive them. |
 | `fakes/mux-framing.ts` | Length-prefixed JSON framing helper for fake serial daemon sockets in console module tests. |
 | `helpers/mcp-env.ts` | A full fake environment and `/mcp` request helpers. |

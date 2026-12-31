@@ -24,6 +24,7 @@ import type {
 import type { ConsoleBackend } from '../console.ts'
 import { ConsoleBackendBridge } from './console-bridge.ts'
 import { ExternalBoardBridge } from './external-bridge.ts'
+import { LEASE_TOKENS_CAPABILITY, LeaseTokenStore } from './lease-tokens.ts'
 import { ModuleMarketplace, validateManifest } from './marketplace.ts'
 import { ProcessProvider } from './process-provider.ts'
 import { ModuleStateStore, MODULE_STATE_CONTRACT } from './state-store.ts'
@@ -104,6 +105,7 @@ export class ModuleManager {
   private readonly installedDir: string | null
   readonly marketplace: ModuleMarketplace | null
   readonly state: ModuleStateStore
+  private readonly leaseTokens: LeaseTokenStore
   readonly requests: ModuleRequestBroker
 
   constructor(
@@ -120,6 +122,7 @@ export class ModuleManager {
     this.onRequestAudit = options.onRequestAudit
     this.installedDir = this.managedRoot ? join(this.managedRoot, 'installed') : null
     this.state = new ModuleStateStore(db)
+    this.leaseTokens = new LeaseTokenStore(db)
     this.restarts = new RestartScheduler(id => this.restartModule(id), options.restart)
     this.requests = new ModuleRequestBroker(db, {
       notify: (moduleId, request) => {
@@ -293,7 +296,8 @@ export class ModuleManager {
       const existing = this.bridges.get(id)
       if (!existing || existing.socketPath !== ipcSocket) {
         existing?.stop()
-        const bridge = new ExternalBoardBridge(id, ipcSocket, event => this.onExternalEvent?.(event))
+        const tokens = caps.includes(LEASE_TOKENS_CAPABILITY) ? this.leaseTokens.forModule(id) : null
+        const bridge = new ExternalBoardBridge(id, ipcSocket, event => this.onExternalEvent?.(event), tokens)
         this.bridges.set(id, bridge)
         bridge.start()
       }
@@ -984,6 +988,7 @@ export class ModuleManager {
     this.modules.delete(id)
     this.enabledSet.delete(id)
     this.state.deleteModule(id)
+    this.leaseTokens.deleteModule(id)
     this.requests.uninstallModule(id)
     const dest = join(this.installedDir!, id)
     if (existsSync(dest) || (() => { try { lstatSync(dest); return true } catch { return false } })()) {

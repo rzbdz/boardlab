@@ -158,6 +158,16 @@ describe('parseExternalBoard: repairs', () => {
     ])
   })
 
+  it('drops a lease token a module sends inside the lease or a waiter', () => {
+    const board = parseExternalBoard({
+      name: 'b', lease: { holder: 'user:troy', token: 'lease-secret', gateToken: 'gate-secret' }, waiters: [{ holder: 'user:ann', token: 'waiter-secret' }],
+    })!
+    expect(board.lease).not.toHaveProperty('token')
+    expect(board.lease).not.toHaveProperty('gateToken')
+    expect(board.waiters[0]).not.toHaveProperty('token')
+    expect(JSON.stringify(board)).not.toContain('secret')
+  })
+
   it('completes a lease that sends only its holder', () => {
     expect(parseExternalBoard({ name: 'b', lease: { holder: 'user:troy' } })!.lease).toEqual({
       id: '', board: 'b', holder: 'user:troy', purpose: '', startedAt: '', status: 'held', endedAt: null, endReason: null,
@@ -233,6 +243,24 @@ describe('parseExternalBoards', () => {
     expect(result.skipped.join('\n')).toMatch(/"dup".*repeated/)
     expect(result.skipped.join('\n')).toMatch(/without a name/)
     for (const board of result.boards) expectComplete({ ...board, remote: { ...board.remote!, moduleId: 'm' } })
+  })
+})
+
+describe('parseExternalBoards: holders', () => {
+  it('keeps a board whose holders are not BoardLab holders as it came, and says so', () => {
+    const result = parseExternalBoards({
+      boards: [{
+        name: 'b',
+        lease: { holder: 'boardlab:user:a' },
+        waiters: [{ holder: 'boardlab:agent:a:codex/s1' }, { holder: 'user:c@lab-b~n_1' }, { holder: 'user:a_corp.com~5e9dce465b4c@lab-b' }, { holder: 'agent:a:codex/s1' }],
+      }],
+    })!
+    expect(result.boards[0]!.lease!.holder).toBe('boardlab:user:a')
+    expect(result.boards[0]!.waiters).toHaveLength(4)
+    expect(result.skipped).toEqual([
+      'board "b": holder "boardlab:user:a" is not a BoardLab holder, shown as it is',
+      'board "b": holder "boardlab:agent:a:codex/s1" is not a BoardLab holder, shown as it is',
+    ])
   })
 })
 
