@@ -12,9 +12,8 @@ const UI = 'src/ui'
  * Components a frontend cannot override, by file and name ('*' for the whole file):
  * - App is the host: state, events, routing and theme; Shell is its overridable frame.
  * - OverrideBoundary is the mechanism itself.
- * - ModuleRequestBanner.tsx is being changed elsewhere at the same time; it is wrapped once that has landed.
  */
-const EXCEPTIONS = new Set(['app/App.tsx:App', 'frontend/overridable.tsx:OverrideBoundary', 'app/ModuleRequestBanner.tsx:*'])
+const EXCEPTIONS = new Set(['app/App.tsx:App', 'frontend/overridable.tsx:OverrideBoundary'])
 
 function tsxFiles(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap(entry => {

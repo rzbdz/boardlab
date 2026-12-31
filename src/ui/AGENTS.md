@@ -8,7 +8,8 @@ The web page boardd serves: React 18, bundled by `scripts/build.mjs` into `dist/
 main.tsx            loads the selected frontend (frontend/loadFrontend.ts), then mounts <App/>; nothing else
 app/                the shell: App (state, live events, routing, theme, identity, toasts, confirm), navigation.tsx
                     (sections and module tabs), Shell (the overridable frame: sidebar, top bar, connection banner,
-                    main area), and the frame for module-contributed sidebar tabs (ModuleTabPage)
+                    main area), the frame for module-contributed sidebar tabs (ModuleTabPage, useModuleTabFrame) and
+                    the module request banner (useModuleRequests)
 components/         shared, feature-agnostic building blocks
 features/<name>/    one folder per section: boards, history, scan, modules, settings, debug (preview only)
 frontend/           overrides: overridable.tsx (the mechanism), components.ts (every overridable component),
@@ -37,7 +38,7 @@ Every component is created with `overridable` under its export name, which is un
 export const Panel = overridable('Panel', function Panel({ padded = false, children }: PanelProps) { … })
 ```
 
-- A new component is wrapped and exported in the same change; `tests/ui-overridable-coverage.spec.ts` fails otherwise. The test keeps the list of exceptions: `App` (the host), the boundary inside `overridable.tsx` and, until it is wrapped, `app/ModuleRequestBanner.tsx`.
+- A new component is wrapped and exported in the same change; `tests/ui-overridable-coverage.spec.ts` fails otherwise. The test keeps the list of exceptions: `App` (the host) and the boundary inside `overridable.tsx`.
 - Its props are part of version 2 of the contract: add optional fields only. Add a `<Name>Props` alias to `frontend/props.ts` for a component without a props type of its own.
 - Split a large component into smaller overridable ones rather than giving it switches: an override of the small part survives later changes of the rest. Keep the logic a module would otherwise copy in pure functions next to the feature and export them from `sdk.ts`.
 - `Shell` gets everything through props (`ShellProps`) and renders the frame; it sits outside `ShellContext`, so it never calls `useShell`. Pages are looked up in `app/navigation.tsx` through their overridable components.
@@ -54,6 +55,7 @@ Overlays (menus, dialogs, sheets) handle Escape only through `useEscape`, which 
 ## Features
 
 - `boards`: tabs for local slots, peer-shared remote nodes, and empty slots (only when there are any); board cards grouped by host, whose button opens the console when it can be opened or a console module can say why not, and otherwise releases your lock (`boardConsoleAction`); the board sheet with 概览 (holder, purpose, queue, actions), the console (one tab per enabled module with a `consoleView`, or the built-in one), 日志 (the recent serial log of each readable chip, with search and 刷新; only offered when a chip can be read), and 连接 (ports per die); prompts for 拿锁, 排队, 抢锁 and flashing.
+  Logic lives in hooks beside the parts: `useBoardsPage` (tabs, groups, `card(board)` giving `BoardCardProps`, sheet and prompt), `useBoardSheet`, `useBoardLogs`, `useBoardPrompt`, `useBoardFlash`; pure derivations in `boardsView.ts`, `boardActions.ts`, `boardSheetModel.ts`. The page, sheet and log tab only lay out parts (`BoardsHeader`, `BoardsTabs`, `BoardHostGroup`, `BoardCard`, `BoardCardActions`, `BoardOverview`, `BoardConsolePane`, …).
 - `history`: one entry per use of a board (a lease from take to release, with the actions under it), plus entries for configuration, scans and modules; grouped by day, newest first; two lines until expanded; one search field and a 筛选 menu.
 - `scan`: slot selection, 开始扫描 / 取消扫描 with the reason it is blocked, live steps and result, proposals with 忽略 / 登记, raw evidence behind a disclosure.
 - `modules`: 已安装 / 模块市场 / 来源; module sheet with the settings form generated from the manifest (redacting `password` fields via `secretsSet`), files (replace, restore), actions, manual slot editor for `lab.power@1` modules without `discover`, details and uninstall; local install dialog.

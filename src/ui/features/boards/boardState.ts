@@ -15,8 +15,11 @@ export function holderOn(board: Board, holder: string, you: string): HolderDispl
   return displayHolder(holder, you, together, { remote: Boolean(board.remote) })
 }
 
+/** The tone of a registered board: never `empty`, so it fits both `SlotGlyph` and `StatusDot`. */
+export type BoardTone = Exclude<SlotTone, 'empty'>
+
 export interface BoardRowMeta {
-  tone: SlotTone
+  tone: BoardTone
   stateLabel: string
   stateTooltip?: string
   secondaryLine: string
@@ -61,7 +64,7 @@ export function getBoardRowMeta(board: Board, slots: Slot[], you: string): Board
   const canBoot = hasDownloadPort && (!remote || (remote.connected && remote.permissions.ramBoot))
   const problem = boardProblem(board)
 
-  let tone: SlotTone
+  let tone: BoardTone
   let stateLabel: string
   let stateTooltip: string | undefined
 

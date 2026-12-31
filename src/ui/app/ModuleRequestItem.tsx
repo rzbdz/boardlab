@@ -2,9 +2,18 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import type { ModuleRequest } from '../../shared/types.ts'
 import { Button, Panel, beforeChinese, displayHolder, formatFriendlyDateTime } from '../components/index.ts'
+import { overridable } from '../frontend/overridable.tsx'
 import { overflows } from './moduleRequestOrder.ts'
 
-function Asker({ request, moduleName, you }: { request: ModuleRequest, moduleName: string, you: string }) {
+export interface RequestAskerProps {
+  request: ModuleRequest
+  /** The asking module's name. */
+  moduleName: string
+  you: string
+}
+
+/** Who asks: the agent or person behind the request and the module it asks through, or only the module. */
+export const RequestAsker = overridable('RequestAsker', function RequestAsker({ request, moduleName, you }: RequestAskerProps) {
   if (!request.requester) return <div className="request-banner-meta" title={request.moduleId}>{moduleName}</div>
   const asker = displayHolder(request.requester, you)
   return (
@@ -13,10 +22,15 @@ function Asker({ request, moduleName, you }: { request: ModuleRequest, moduleNam
       {beforeChinese(asker.label).slice(asker.label.length)}通过「<span title={request.moduleId}>{moduleName}</span>」提问
     </div>
   )
+})
+
+export interface RequestPromptProps {
+  /** The question. */
+  text: string
 }
 
 /** The prompt, limited to a few lines with 展开 / 收起 when it does not fit. */
-function Prompt({ text }: { text: string }) {
+export const RequestPrompt = overridable('RequestPrompt', function RequestPrompt({ text }: RequestPromptProps) {
   const id = useId()
   const ref = useRef<HTMLDivElement>(null)
   const [open, setOpen] = useState(false)
@@ -47,9 +61,26 @@ function Prompt({ text }: { text: string }) {
       )}
     </>
   )
+})
+
+export interface ModuleRequestItemProps {
+  request: ModuleRequest
+  /** The asking module's name. */
+  moduleName: string
+  you: string
+  /** Whether another action runs, which blocks answering. */
+  busy: boolean
+  /** The answer typed so far, kept by the banner. */
+  draft: string
+  onDraft: (text: string) => void
+  /** Whether the focus is inside the item, which keeps it on screen. */
+  onFocusChange: (focused: boolean) => void
+  onAnswer: (answer: string) => void
+  onCancel: () => void
 }
 
-export function ModuleRequestItem({
+/** One request: who asks, the question, when it expires, and the choices or a text answer. */
+export const ModuleRequestItem = overridable('ModuleRequestItem', function ModuleRequestItem({
   request,
   moduleName,
   you,
@@ -59,22 +90,12 @@ export function ModuleRequestItem({
   onFocusChange,
   onAnswer,
   onCancel,
-}: {
-  request: ModuleRequest
-  moduleName: string
-  you: string
-  busy: boolean
-  draft: string
-  onDraft: (text: string) => void
-  onFocusChange: (focused: boolean) => void
-  onAnswer: (answer: string) => void
-  onCancel: () => void
-}) {
+}: ModuleRequestItemProps) {
   return (
     <Panel padded className="request-banner" onFocus={() => onFocusChange(true)} onBlur={() => onFocusChange(false)}>
       <div className="request-banner-main">
-        <Asker request={request} moduleName={moduleName} you={you} />
-        <Prompt text={request.prompt} />
+        <RequestAsker request={request} moduleName={moduleName} you={you} />
+        <RequestPrompt text={request.prompt} />
         <div className="request-banner-meta">到期：{formatFriendlyDateTime(request.expiresAt)}</div>
       </div>
       <div className="request-banner-actions">
@@ -103,4 +124,4 @@ export function ModuleRequestItem({
       </div>
     </Panel>
   )
-}
+})

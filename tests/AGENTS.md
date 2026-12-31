@@ -24,6 +24,7 @@ Vitest suites (`*.spec.ts`), run with `pnpm test`. They run against fake hardwar
 | `helpers/mcp-env.ts` | A full fake environment and `/mcp` request helpers. |
 | `helpers/ui-dom.ts` | Just enough of a browser for react-dom to mount components in Node, with `render`, `click`, `press`, `pressFocused`, `typeInto`, `stubFetch`, a fake `EventSource`, focus (`document.activeElement`, no focus events) and iframes whose `contentWindow` takes listeners (`loadFrame`, `pressInFrame`), `sessionStorage`, and `location.replace`, which only records the address in `fakeLocation.replaced`; `openPageAt` takes a query too. Import it before any component. It has no layout and no default actions (Tab does not move the focus): check sizes, focus order and themes in `pnpm run preview`. |
 | `helpers/ui-shell.ts`, `helpers/ui-boards.ts` | A test `State` with the shell context around a component, and boards and modules for it. |
+| `helpers/ui-boards-page.ts`, `ui-overrides-boards.types.tsx` | The boards page and the frame on a test boardd, for the boards override tests; a frontend against `boardlab/ui` that overrides every part, checked by the type check only (vitest maps `boardlab/ui` to `src/ui/frontend/sdk.ts`). |
 | `helpers/ports.ts` | `freePort()`: a port the system hands out, for a test boardd's HTTP listener. |
 | `helpers/hub.ts` | `HUB_DIR` (`BOARDS_TEST_HUB` or the sibling `boardlab-hub` checkout) and `hubModule()`, for tests that need the real module sources. |
 

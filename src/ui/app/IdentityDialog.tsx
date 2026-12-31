@@ -1,8 +1,7 @@
 /** Identity dialog ("换个名字") stored in localStorage 'boards.user'. */
-import { useState } from 'react'
-import { identity, NAME_PATTERN } from '../api.ts'
 import { Button, Dialog, Field } from '../components/index.ts'
 import { overridable } from '../frontend/overridable.tsx'
+import { useIdentityForm } from './useIdentityForm.ts'
 
 export const IdentityDialog = overridable('IdentityDialog', function IdentityDialog({
   onClose,
@@ -11,16 +10,7 @@ export const IdentityDialog = overridable('IdentityDialog', function IdentityDia
   onClose: () => void
   onSaved: (name: string) => void
 }) {
-  const [text, setText] = useState(() => identity.get())
-  const value = text.trim()
-  const valid = value === '' || NAME_PATTERN.test(value)
-
-  const submit = () => {
-    if (!valid) return
-    identity.set(value)
-    onClose()
-    onSaved(value)
-  }
+  const { text, setText, valid, submit } = useIdentityForm(onClose, onSaved)
 
   return (
     <Dialog
