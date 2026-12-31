@@ -10,7 +10,7 @@ import { BoardMcpServer } from './mcp/http-transport.ts'
 import type { BoardMcpServerOptions } from './mcp/types.ts'
 import { BoardError, stripAnsi, type BoardService } from './service.ts'
 import { BOOT_ID } from './modern-bff.ts'
-import { modernCompatGet, modernCompatPost } from './modern-compat.ts'
+import { modernCompatGet, modernCompatPost, modernLogLines, modernLogMeta } from './modern-compat.ts'
 
 const STATUS: Record<BoardError['code'], number> = { 'not-found': 404, invalid: 400, locked: 423, forbidden: 403, conflict: 409, hardware: 502 }
 const MIME: Record<string, string> = {
@@ -352,13 +352,27 @@ async function streamModernConsole(service: BoardService, query: URLSearchParams
   response.on('close', () => session.close())
 }
 
-/** Log tail stream: the page asks for a board's buffered log; mainline has no incremental log buffer, so one hello. */
+/** Log tail stream: the page asks for a board's log from `fromLine` on; mainline keeps the console's latest lines, so
+ * one `hello` with the log's size and one `lines` event with what lies after `fromLine` (no live tail: the log page
+ * reads new lines from `/api/logs`). */
 async function streamModernLogsTail(service: BoardService, query: URLSearchParams, response: ServerResponse) {
   const board = query.get('board') ?? ''
-  const lines = board ? await service.log(board, query.get('die') ?? undefined, 5000).catch(() => []) : []
+  const lines = board ? await modernLogLines(service, board, query.get('die')) : []
+  const meta = modernLogMeta(lines)
   const write = sse(response)
-  write('hello', { source: 'backend', base: 0, total: lines.length, origin: lines.length ? `buffer:${lines.length - 1}` : null, stamp: null })
-  write('history', lines.map(stripAnsi))
+  write('hello', meta)
+  const fromLine = Math.max(0, Math.floor(Number(query.get('fromLine') ?? 0)) || 0)
+  if (fromLine < lines.length) {
+    const kept = lines.slice(fromLine)
+    write('lines', {
+      lines: kept,
+      matched: kept.length,
+      truncated: false,
+      ...meta,
+      positions: kept.map((_, index) => `line:${fromLine + index}`),
+      numbers: kept.map((_, index) => fromLine + index),
+    })
+  }
 }
 
 function serveStatic(uiDir: string, pathname: string, response: ServerResponse) {

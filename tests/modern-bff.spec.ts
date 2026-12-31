@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { openDatabase } from '../src/server/db.ts'
 import { serve } from '../src/server/http.ts'
 import { BoardService } from '../src/server/service.ts'
+import { modernLogsFrom, modernLogMeta } from '../src/server/modern-compat.ts'
 import { Bench } from './fakes/bench.ts'
 
 let dir: string
@@ -63,8 +64,8 @@ describe('Modern BFF', () => {
       expect(state.boards[0]).toMatchObject({
         name: 'com260', slot: 1, slotRef: 'slot:1', slotLabel: '1', backend: 'local', lab: null, busy: null, stepping: null,
       })
-      expect(state).toMatchObject({ yields: [], attention: [], restored: null, markets: [] })
-      expect(state.labs).toEqual([])
+      // Fields better-boardlab's own boardd sends but mainline has no data for are not invented.
+      for (const key of ['yields', 'attention', 'restored', 'markets', 'labs', 'firmware']) expect(state).not.toHaveProperty(key)
       // Only boardd's modules and the frontend's own view parts are listed; no uninstalled module has a state part.
       const expected = [...new Set(['modern', 'system', ...svc.modules().map(mod => mod.manifest.id)])].sort()
       expect(state.modules.map((mod: { id: string }) => mod.id).sort()).toEqual(expected)
@@ -134,6 +135,38 @@ describe('Modern BFF', () => {
       expect(cancel.status).toBe(404)
       expect((await fetch(`${base}/api/board?name=missing`)).status).toBe(404)
     } finally { await running.close() }
+  })
+
+  it('reads log windows the way the Modern log page asks, with hits and stamped ranges over the lines boardd has', () => {
+    const lines = Array.from({ length: 5000 }, (_, i) => `line ${i}`)
+    // The page reads a 5000-line chunk with `at=line:<start>&before=0&after=4999`: the centre is counted in `after`.
+    const chunk = modernLogsFrom(lines, new URLSearchParams('at=line:0&before=0&after=4999')) as { lines: string[], numbers: number[], moreAfter: boolean, snapped: boolean, at: string }
+    expect(chunk.lines).toHaveLength(5000)
+    expect(chunk.lines[4999]).toBe('line 4999')
+    expect(chunk.numbers[0]).toBe(0)
+    expect(chunk.numbers[4999]).toBe(4999)
+    expect(chunk).toMatchObject({ moreAfter: false, snapped: false, at: 'line:0' })
+
+    const window = modernLogsFrom(lines, new URLSearchParams('at=line:10&before=2&after=3')) as { lines: string[], numbers: number[], moreBefore: boolean, moreAfter: boolean }
+    expect(window.lines).toEqual(['line 8', 'line 9', 'line 10', 'line 11', 'line 12', 'line 13'])
+    expect(window.numbers).toEqual([8, 9, 10, 11, 12, 13])
+    expect(window).toMatchObject({ moreBefore: true, moreAfter: true })
+
+    expect((modernLogsFrom(lines, new URLSearchParams('at=line:9999&before=0&after=1')) as { snapped: boolean, lines: string[] })).toMatchObject({ snapped: true, lines: ['line 4999'] })
+    expect((modernLogsFrom(lines, new URLSearchParams('at=start&before=0&after=3')) as { lines: string[] }).lines).toEqual(['line 0', 'line 1', 'line 2'])
+    expect((modernLogsFrom(lines, new URLSearchParams('at=end')) as { lines: string[] }).lines).toHaveLength(60)
+    expect(modernLogsFrom(lines, new URLSearchParams('meta=1'))).toEqual({ source: 'backend', base: 0, total: 5000, origin: 'buffer:0', stamp: null })
+    expect(modernLogMeta([])).toEqual({ source: 'backend', base: 0, total: 0, origin: null, stamp: null })
+
+    const hits = modernLogsFrom(lines, new URLSearchParams('hits=1&grep=line 499')) as { hits: number[], matched: number, hitsTruncated: boolean }
+    expect(hits.hits).toEqual([499, ...Array.from({ length: 10 }, (_, i) => 4990 + i)])
+    expect(hits).toMatchObject({ matched: 11, hitsTruncated: false })
+    expect(modernLogsFrom(lines, new URLSearchParams('hits=1&grep=line 49&regex=1&maxHits=2'))).toMatchObject({ hits: [49, 490], matched: 111, hitsTruncated: true })
+    expect(() => modernLogsFrom(lines, new URLSearchParams('hits=1&grep=(&regex=1'))).toThrowError(/不是合法的正则/)
+
+    const stamped = ['[2026-01-01 10:00:00] a', '[2026-01-01 10:00:01] b', '[2026-01-01 10:00:02] c', '[2026-01-01 10:00:03] d']
+    expect(modernLogsFrom(stamped, new URLSearchParams('bounds=1&since=2026-01-01 10:00:01&until=2026-01-01 10:00:02'))).toMatchObject({ base: 1, total: 2 })
+    expect(modernLogsFrom(stamped, new URLSearchParams('hits=1&grep=a|d&regex=1&since=2026-01-01 10:00:01'))).toMatchObject({ base: 1, total: 3, hits: [3], matched: 1 })
   })
 
   it('keeps mainline shapes when the simple page is served', async () => {

@@ -10,7 +10,7 @@
  *   Optional capabilities mainline does not have answer 404 in `modern-compat.ts`, never an empty shape or a fake ok.
  * - Actions carry the titles mainline's own page gives them; board fields mainline has no value for stay null.
  */
-import type { Action, Board, ModuleInfo, State } from '../shared/types.ts'
+import type { Action, Board, ModuleInfo, Slot, State } from '../shared/types.ts'
 import { randomUUID } from 'node:crypto'
 import type { BoardService } from './service.ts'
 
@@ -50,8 +50,17 @@ export function modernAction(action: Action): Action & { title: string, data: nu
 
 type Runs = ReturnType<BoardService['runs']>
 
-export function modernBoard(board: Board, runs: Runs = []): Record<string, unknown> {
+export function modernBoard(board: Board, runs: Runs = [], slots: Slot[] = []): Record<string, unknown> {
   const remote = board.remote ?? null
+  const slot = !remote && board.slot !== null ? slots.find(item => item.slot === board.slot) : undefined
+  // The same permissions mainline's own board page derives (src/ui/features/boards/boardState.ts getBoardRowMeta):
+  // the Modern page shows an action only where mainline's page shows it.
+  const canControl = !remote || (remote.connected && remote.permissions.control)
+  const canReset = remote ? (remote.connected && remote.permissions.control && remote.canReset) : Boolean(slot?.canReset)
+  const canFastboot = remote ? (remote.connected && remote.permissions.control && remote.canFastboot) : Boolean(slot?.canFastboot)
+  const canSteal = !remote || (remote.connected && remote.permissions.control && remote.permissions.steal)
+  const canConsole = board.chips.some(chip => chip.online) && (!remote || remote.connected)
+  const canReadConsole = remote ? (canConsole && remote.permissions.consoleRead) : canConsole
   const backend = remote ? remote.moduleId : 'local'
   const slotRef = remote
     ? (remote.remoteSlot !== null ? `${remote.peerLabel}/s${remote.remoteSlot}` : `${remote.peerLabel}/${remote.remoteBoard}`)
@@ -78,6 +87,7 @@ export function modernBoard(board: Board, runs: Runs = []): Record<string, unkno
     : null
   return {
     name: board.name, slot: board.slot, slotRef, slotLabel, serial: board.serial, product: board.product,
+    canControl, canReset, canFastboot, canSteal, canConsole: canReadConsole,
     baseMac: board.baseMac, soc: board.soc, notes: board.notes,
     source: board.source === 'remote' ? 'manual' : board.source,
     mode: board.mode === 'fastboot' ? 'download' : board.mode,
@@ -104,17 +114,11 @@ export function modernState(service: BoardService, you: string): Record<string, 
   let runs: Runs = []
   try { runs = service.runs(100) } catch { runs = [] }
   return {
-    boards: base.boards.map(board => modernBoard(board, runs)),
-    labs: [],
-    firmware: base.firmware,
+    boards: base.boards.map(board => modernBoard(board, runs, base.slots)),
     proposals: base.proposals,
     modules: modernModules(service),
     you: base.you,
     now: base.now,
-    yields: [],
-    attention: [],
-    restored: null,
-    markets: [],
   }
 }
 
@@ -123,7 +127,7 @@ export function modernDetail(service: BoardService, name: string): Record<string
   let runs: Runs = []
   try { runs = service.runs(100) } catch { runs = [] }
   return {
-    board: modernBoard(detail.board, runs),
+    board: modernBoard(detail.board, runs, service.slots()),
     actions: detail.actions.map(modernAction),
     leases: detail.leases,
   }

@@ -913,8 +913,8 @@ createInterface({ input: process.stdin }).on('line', (l) => {
         expect(customSlotsEntry.latestVersion).toBe('0.1.1')
         expect(scanEntry.latestVersion).toBe('0.1.0')
         expect(fwEntry.latestVersion).toBe('0.1.0')
-        expect(haEntry.sources.map(s => s.sourceId)).toEqual(['official', 'github-mirror'])
-        expect(customSlotsEntry.sources.map(s => s.sourceId)).toEqual(['official', 'github-mirror'])
+        expect(market.filter(m => m.id === 'control-home-assistant').map(m => m.sourceId)).toEqual(['official', 'github-mirror'])
+        expect(market.filter(m => m.id === 'control-custom-slots').map(m => m.sourceId)).toEqual(['official', 'github-mirror'])
 
         // 4. Install control-custom-slots from the real official source (downloads .tgz + verifies sha256)
         const installedSlots = await client.installModule({ id: 'control-custom-slots', sourceId: 'official' })

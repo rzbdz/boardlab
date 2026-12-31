@@ -415,14 +415,11 @@ export interface RegistryDocument {
   modules: RegistryModuleEntry[]
 }
 
-export interface MarketModuleSourceOffer {
-  sourceId: string
-  sourceName: string
-  builtin: boolean
-  latestVersion: string
-  versions: RegistryModuleVersion[]
-}
-
+/**
+ * One offer of a module from one source (`sourceId` + `id` identify it): the module market lists every
+ * `(sourceId, id)` pair on its own, so the same module offered by two sources is two entries, never one entry with two
+ * install buttons. `latestVersion` is this source's newest version.
+ */
 export interface MarketModule {
   id: string
   name: string
@@ -431,7 +428,10 @@ export interface MarketModule {
   author?: string
   contracts: string[]
   latestVersion: string
-  sources: MarketModuleSourceOffer[]
+  sourceId: string
+  sourceName: string
+  builtin: boolean
+  versions: RegistryModuleVersion[]
   installed: {
     version: string
     sourceId: string | null

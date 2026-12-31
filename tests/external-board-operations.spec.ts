@@ -29,7 +29,7 @@ async function waitFor(check: () => boolean, label: string): Promise<void> {
   }
 }
 
-async function start() {
+async function start(options: { steal?: boolean } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'external-ops-'))
   cleanups.push(() => rmSync(root, { recursive: true, force: true }))
   const moduleDir = join(root, 'fake-lab')
@@ -37,7 +37,7 @@ async function start() {
   copyFileSync(new URL('./fakes/external-board-module.mjs', import.meta.url), join(moduleDir, 'index.mjs'))
   writeFileSync(join(moduleDir, 'manifest.json'), JSON.stringify({
     id: 'fake-lab', name: 'Fake Lab', category: 'lab', version: '0.1.0',
-    entry: `${process.execPath} index.mjs`, contracts: [], capabilities: ['external-boards'],
+    entry: `${process.execPath} index.mjs${options.steal === false ? ' --no-steal' : ''}`, contracts: [], capabilities: ['external-boards'],
   }))
   const db = openDatabase(join(root, 'boards.sqlite'))
   const service = new BoardService({
@@ -115,6 +115,24 @@ describe('operations on an external board', () => {
     await waitFor(() => service.board(BOARD).lease === null, 'the lease to end')
 
     expect(recorded()).toEqual(['lock user:troy true', 'queue user:bob true', 'unqueue user:bob true', 'steal user:carol true', 'unlock user:carol true'])
+  }, 20_000)
+
+  it('lets the lease holder act without a token and refuses stealing when the module forbids it', async () => {
+    const { service, take } = await start({ steal: false })
+    const troy = await service.lock(BOARD, 'user:troy', '调内核')
+    await take()
+    // The page acts as the holder and never handles tokens: the module gets the lease token boardd remembered.
+    await service.reset(BOARD, { holder: 'user:troy' })
+    expect(await take()).toEqual([post('/boards/reset', 'user:troy', { holder: 'user:troy', token: troy.token })])
+    await expect(service.reset(BOARD, { holder: 'user:bob' })).rejects.toMatchObject({ code: 'locked', message: '锁令牌不对' })
+    await take()
+    await expect(service.stealTarget(BOARD, 'user:carol', '紧急修复')).rejects.toMatchObject({ code: 'forbidden', message: '这块板不支持抢锁' })
+    expect(await take()).toEqual([])
+    await service.unlockTarget(BOARD, { holder: 'user:troy' })
+    expect(await take()).toEqual([post('/boards/unlock', 'user:troy', { holder: 'user:troy', token: troy.token })])
+    await waitFor(() => service.board(BOARD).lease === null, 'the lease to end')
+    // The unlock forgets the remembered token, so nothing uses it after the lease is gone.
+    await expect(service.reset(BOARD, { holder: 'user:troy' })).rejects.toMatchObject({ code: 'locked', message: '锁令牌不对' })
   }, 20_000)
 
   it('resets, enters download mode and sends text with the lease token and fails with the module\'s error', async () => {

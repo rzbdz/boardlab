@@ -109,6 +109,9 @@ export class BoardService {
   private moduleAutoSyncTimer: ReturnType<typeof setInterval> | null = null
   private moduleAutoSyncInFlight = false
   private boardlabUpgrading = false
+  /** Lease tokens external modules handed boardd for locks boardd granted, by `board\0holder`. The page acts as the
+   * local user and never holds a token; these let it act under its own lock, and go when the lock ends. */
+  private readonly externalTokens = new Map<string, string>()
 
   constructor(private readonly options: ServiceOptions) {
     this.db = options.db
@@ -246,6 +249,36 @@ export class BoardService {
   private externalOf(name: string) {
     if (this.db.prepare('SELECT 1 FROM boards WHERE name=?').get(name)) return null
     return this.modulesManager.findExternalBoard(name)
+  }
+
+  /** Keep the token an external module returned for a lock boardd granted, so the holder's page can act without it. */
+  private rememberExternalToken(board: string, holder: string, token: string | null | undefined): void {
+    if (!token) return
+    this.forgetExternalTokens(board)
+    this.externalTokens.set(`${board}\0${holder}`, token)
+  }
+
+  private forgetExternalTokens(board: string): void {
+    const prefix = `${board}\0`
+    for (const key of [...this.externalTokens.keys()]) if (key.startsWith(prefix)) this.externalTokens.delete(key)
+  }
+
+  /**
+   * The caller with the token boardd keeps for this external lease, when the caller only names its holder (the page).
+   * A caller with its own token keeps it; a holder that is not the current lease holder gets nothing.
+   */
+  private externalCaller<T extends { holder: string, token?: string | null }>(board: string, caller: T): T {
+    if (caller.token) return caller
+    const held = this.externalOf(board)?.board.lease
+    if (!held || held.holder !== caller.holder) return caller
+    const token = this.externalTokens.get(`${board}\0${caller.holder}`)
+    return token ? { ...caller, token } : caller
+  }
+
+  /** Whether the caller of an external board may take its lock by force: the board's own permissions say so. */
+  private externalCanSteal(board: Board): boolean {
+    const remote = board.remote
+    return !remote || (remote.connected && remote.permissions.control && remote.permissions.steal)
   }
 
   private async runExternal<T>(fn: () => Promise<T>): Promise<T> {
@@ -392,6 +425,7 @@ export class BoardService {
     const ext = this.externalOf(target)
     if (ext) {
       const res = await this.runExternal(() => ext.bridge.lock(target, holder, purpose, mode, options.signal))
+      if (res.lease) this.rememberExternalToken(target, res.lease.holder, res.token)
       this.record(holder, target, res.queued ? 'queue' : 'lock', purpose, true, res.queued ? `第 ${res.queued.position} 位` : null)
       this.changed(target)
       return res
@@ -492,7 +526,9 @@ export class BoardService {
   async unlockTarget(target: string, caller: { holder: string, token?: string | null }, reason?: string): Promise<void> {
     const ext = this.externalOf(target)
     if (ext) {
-      await this.runExternal(() => ext.bridge.unlock(target, caller))
+      const who = this.externalCaller(target, caller)
+      await this.runExternal(() => ext.bridge.unlock(target, who))
+      this.forgetExternalTokens(target)
       this.record(caller.holder, target, 'unlock', reason ?? null, true)
       this.changed(target)
       return
@@ -524,7 +560,10 @@ export class BoardService {
     if (!reason.trim()) throw new BoardError('invalid', '抢锁必须写明原因')
     const ext = this.externalOf(target)
     if (ext) {
+      if (!this.externalCanSteal(ext.board)) throw new BoardError('forbidden', '这块板不支持抢锁')
+      if (ext.board.lease?.holder === holder) throw new BoardError('conflict', '你已经持有这把锁')
       const res = await this.runExternal(() => ext.bridge.steal(target, holder, reason, purpose))
+      if (res.lease) this.rememberExternalToken(target, res.lease.holder, res.token)
       this.record(holder, target, 'steal', reason, true)
       this.changed(target)
       return res
@@ -786,7 +825,7 @@ export class BoardService {
   async reset(target: string, caller: { holder: string, token?: string | null }) {
     const ext = this.externalOf(target)
     if (ext) {
-      await this.runExternal(() => ext.bridge.reset(target, caller))
+      await this.runExternal(() => ext.bridge.reset(target, this.externalCaller(target, caller)))
       this.record(caller.holder, target, 'reset', `远端 ${ext.board.remote?.peerLabel ?? ext.bridge.moduleId}`, true)
       this.changed(target)
       return
@@ -797,7 +836,7 @@ export class BoardService {
   async fastboot(target: string, caller: { holder: string, token?: string | null }) {
     const ext = this.externalOf(target)
     if (ext) {
-      await this.runExternal(() => ext.bridge.fastboot(target, caller))
+      await this.runExternal(() => ext.bridge.fastboot(target, this.externalCaller(target, caller)))
       this.record(caller.holder, target, 'fastboot', `远端 ${ext.board.remote?.peerLabel ?? ext.bridge.moduleId}`, true)
       this.changed(target)
       return
@@ -831,7 +870,7 @@ export class BoardService {
     const ext = this.externalOf(board)
     if (ext) {
       try {
-        const output = await this.runExternal(() => ext.bridge.fastbootCommand(board, caller, input))
+        const output = await this.runExternal(() => ext.bridge.fastbootCommand(board, this.externalCaller(board, caller), input))
         this.record(caller.holder, board, 'fastboot-cmd', `${input.action}${input.arg ? ` ${input.arg}` : ''}`, true)
         return output
       } catch (error) {
@@ -889,7 +928,7 @@ export class BoardService {
     const ext = this.externalOf(board)
     if (ext) {
       try {
-        const output = await this.runExternal(() => ext.bridge.flash(board, caller, {
+        const output = await this.runExternal(() => ext.bridge.flash(board, this.externalCaller(board, caller), {
           die: input.die,
           partition,
           file: resolved,
@@ -958,7 +997,7 @@ export class BoardService {
   async send(board: string, caller: { holder: string, token?: string | null }, input: { die?: string, text: string, newline?: boolean, wait?: string, timeoutMs?: number, interactive?: boolean }): Promise<SendResult> {
     const ext = this.externalOf(board)
     if (ext) {
-      const res = await this.runExternal(() => ext.bridge.send(board, caller, input))
+      const res = await this.runExternal(() => ext.bridge.send(board, this.externalCaller(board, caller), input))
       if (!input.interactive) {
         this.record(caller.holder, board, 'send', `${input.die ?? 'die0'}: ${input.text.slice(0, 120)}`, true, input.wait ? (res.matched ? '匹配' : '超时') : null)
       }
@@ -1003,7 +1042,7 @@ export class BoardService {
         // Remote host may provide its own named firmware.
       }
       try {
-        const output = await this.runExternal(() => ext.bridge.stage(board, caller, { die: input.die, firmware: input.firmware, file }))
+        const output = await this.runExternal(() => ext.bridge.stage(board, this.externalCaller(board, caller), { die: input.die, firmware: input.firmware, file }))
         this.record(caller.holder, board, 'stage', `${input.die ?? 'die0'}: ${input.firmware}`, true)
         this.changed(board)
         return output
@@ -1066,7 +1105,7 @@ export class BoardService {
     const ext = this.externalOf(board)
     if (ext) {
       try {
-        const output = await this.runExternal(() => ext.bridge.boot(board, caller, { die: input.die, files }))
+        const output = await this.runExternal(() => ext.bridge.boot(board, this.externalCaller(board, caller), { die: input.die, files }))
         this.record(caller.holder, board, 'boot', `${input.die ?? 'die0'}: ${files.map(f => f.name).join(' → ')}`, true)
         this.changed(board)
         return output
@@ -1478,17 +1517,18 @@ export class BoardService {
   private computeModuleUpdates(): ModuleUpdateItem[] {
     const installed = this.modulesManager.list()
     const market = this.modulesManager.listCachedMarket()
-    const marketById = new Map(market.map(m => [m.id, m]))
+    const offersById = new Map<string, typeof market>()
+    for (const offer of market) offersById.set(offer.id, [...(offersById.get(offer.id) ?? []), offer])
     const ignored = this.ignoredModuleMap()
     const items: ModuleUpdateItem[] = []
 
     for (const mod of installed) {
-      const entry = marketById.get(mod.manifest.id)
-      if (!entry) continue
+      const offers = offersById.get(mod.manifest.id) ?? []
+      if (!offers.length) continue
       const currentVersion = mod.installedVersion ?? mod.manifest.version
       const bound = mod.sourceId
-        ? entry.sources.find(s => s.sourceId === mod.sourceId)
-        : entry.sources[0]
+        ? offers.find(s => s.sourceId === mod.sourceId)
+        : offers.reduce<MarketModule | undefined>((best, offer) => (!best || compareSemver(offer.latestVersion, best.latestVersion) > 0 ? offer : best), undefined)
       if (!bound) continue
       if (compareSemver(bound.latestVersion, currentVersion) <= 0) continue
       const ignoredVer = ignored[mod.manifest.id]

@@ -10,7 +10,6 @@ import { MarketList } from './MarketList.tsx'
 import { findUpdateOffer } from './moduleHelpers.tsx'
 import { ModuleSheet } from './ModuleSheet.tsx'
 import { SourceFormDialog } from './SourceFormDialog.tsx'
-import { SourcePickerDialog } from './SourcePickerDialog.tsx'
 import { SourcesList } from './SourcesList.tsx'
 
 type ModulesTab = 'installed' | 'market' | 'sources'
@@ -30,7 +29,6 @@ export function ModulesPage() {
   const [selectedModuleId, setSelectedModuleId] = useState<string | null>(null)
   const [localDialogOpen, setLocalDialogOpen] = useState(false)
   const [editingSource, setEditingSource] = useState<ModuleSource | 'new' | null>(null)
-  const [pickerModule, setPickerModule] = useState<MarketModule | null>(null)
 
   const setTab = (next: ModulesTab) => {
     navigate('modules', next === 'installed' ? '' : next)
@@ -64,7 +62,6 @@ export function ModulesPage() {
     await Promise.all([refresh(), loadMarketAndSources(refreshRemote)])
   }, [refresh, loadMarketAndSources])
 
-  const marketById = useMemo(() => new Map(market.map(item => [item.id, item])), [market])
   const updateById = useMemo(
     () => new Map(state.updates.modules.map(item => [item.id, item])),
     [state.updates.modules],
@@ -185,7 +182,6 @@ export function ModulesPage() {
         <MarketList
           market={market}
           loading={marketLoading}
-          onPickSource={setPickerModule}
           onOpenSources={() => setTab('sources')}
           onReload={() => reloadAll(false)}
         />
@@ -203,7 +199,7 @@ export function ModulesPage() {
       {selectedModule && (
         <ModuleSheet
           module={selectedModule}
-          updateOffer={findUpdateOffer(selectedModule, marketById)}
+          updateOffer={findUpdateOffer(selectedModule, market)}
           updateIgnored={Boolean(updateById.get(selectedModule.manifest.id)?.ignored)}
           onClose={() => setSelectedModuleId(null)}
           onReload={() => reloadAll(false)}
@@ -228,22 +224,6 @@ export function ModulesPage() {
           onSaved={async () => {
             setEditingSource(null)
             await reloadAll(false)
-          }}
-        />
-      )}
-
-      {pickerModule && (
-        <SourcePickerDialog
-          module={pickerModule}
-          onClose={() => setPickerModule(null)}
-          onInstall={async (sourceId, version) => {
-            const target = pickerModule
-            setPickerModule(null)
-            const verb = target.installed ? '更新' : '安装'
-            await run(`已${verb} ${target.name}`, async () => {
-              await api.installModule({ id: target.id, sourceId, version })
-              await reloadAll(false)
-            })
           }}
         />
       )}

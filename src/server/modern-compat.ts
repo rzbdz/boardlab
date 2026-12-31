@@ -82,30 +82,8 @@ export async function modernCompatGet(path: string, query: Query, service: Board
     case '/api/openapi.json': return openapi(listedRoutes(context.routes ?? []), service.updatesSummary().boardlab.runningVersion)
     case '/api/logs': {
       const board = query.get('board')
-      if (!board) return { lines: [], matched: 0, truncated: false, total: 0, base: 0, origin: null, positions: [], numbers: [], source: 'backend' }
-      const lines = (await service.log(board, query.get('die') ?? undefined, 5000).catch(() => [])).map(stripAnsi)
-      const total = lines.length
-      const meta = { source: 'backend', base: 0, total, origin: total ? `buffer:${total - 1}` : null }
-      if (query.has('meta')) return meta
-      if (query.has('bounds')) return { lines: [], matched: 0, truncated: false, ...meta, positions: [], numbers: [], hits: [] }
-      if (query.has('marks')) return { lines: [], matched: 0, truncated: false, ...meta, positions: [], numbers: [], marks: [] }
-      const all = lines.map((line, number) => ({ line, number, position: `buffer:${number}` }))
-      const at = query.get('at') ?? ''
-      const before = Math.max(0, Number(query.get('before') ?? 0))
-      const after = Math.max(0, Number(query.get('after') ?? 0))
-      let start = 0
-      let end = total
-      if (/^line:(\d+)$/.test(at)) { start = Math.max(0, Number(at.slice(5)) - before); end = Math.min(total, Number(at.slice(5)) + after) }
-      else if (at === 'start') { start = 0; end = Math.min(total, before + after) }
-      else { const count = before || 60; end = total; start = Math.max(0, total - count) }
-      if (query.has('hits')) return { ...meta, hits: [], numbers: [], positions: [], matched: 0 }
-      const slice = all.slice(start, end)
-      if (query.has('download')) return slice.map(item => item.line).join('\n') + '\n'
-      return {
-        lines: slice.map(item => item.line), matched: slice.length, truncated: false, ...meta,
-        positions: slice.map(item => item.position), numbers: slice.map(item => item.number),
-        at, moreBefore: start > 0, moreAfter: end < total, snapped: false,
-      }
+      if (!board) return emptyLogs(query)
+      return modernLogsFrom(await modernLogLines(service, board, query.get('die')), query)
     }
     default: return undefined
   }
@@ -141,4 +119,136 @@ export async function modernCompatPost(
     return { message: '已取消', cancelled: true }
   }
   return undefined
+}
+
+/** A line stamped by the console backend starts with `[YYYY-MM-DD HH:MM:SS]`; other lines carry no time. */
+const LOG_STAMP = /^\[(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\]/
+
+/** The lines boardd has for a board's log: the console's latest lines, the only log mainline keeps for a board. */
+export async function modernLogLines(service: BoardService, board: string, die?: string | null): Promise<string[]> {
+  return (await service.log(board, die ?? undefined, 5000).catch(() => [])).map(stripAnsi)
+}
+
+/** What a board's log is, in the Modern wire shape (`LogMeta`): the lines boardd has number from 0. */
+export function modernLogMeta(lines: string[]): { source: 'backend', base: number, total: number, origin: string | null, stamp: string | null } {
+  return { source: 'backend', base: 0, total: lines.length, origin: lines.length ? 'buffer:0' : null, stamp: null }
+}
+
+/** The line numbers a time range covers when lines carry stamps; the whole log when they do not, or when no range is asked. */
+function logRange(lines: string[], since: string | undefined, until: string | undefined): { base: number, total: number } {
+  if (!since && !until) return { base: 0, total: lines.length }
+  const stamps = lines.map(line => LOG_STAMP.exec(line)?.[1] ?? null)
+  if (!stamps.some(stamp => stamp !== null)) return { base: 0, total: lines.length }
+  let base = 0
+  let end = lines.length
+  if (since) {
+    const at = stamps.findIndex(stamp => stamp !== null && stamp >= since)
+    base = at < 0 ? lines.length : at
+  }
+  if (until) {
+    let last = -1
+    for (let index = lines.length - 1; index >= 0; index--) {
+      const stamp = stamps[index]
+      if (stamp !== null && stamp !== undefined && stamp <= until) { last = index; break }
+    }
+    end = last + 1
+  }
+  if (end < base) end = base
+  return { base, total: end - base }
+}
+
+function emptyLogs(query: Query | null = null): Record<string, unknown> {
+  const meta = modernLogMeta([])
+  if (query?.has('bounds') || query?.has('hits') || query?.has('marks') || query?.has('meta')) return meta
+  return { lines: [], matched: 0, truncated: false, ...meta, positions: [], numbers: [] }
+}
+
+/**
+ * `GET /api/logs` over the lines mainline has: `meta=1` the log's size, `bounds=1` the lines a time range covers,
+ * `hits=1` the lines matching a search, `marks=1` no boot marks (mainline keeps none), otherwise a window around `at`
+ * (`line:<n>` or `buffer:<n>`, `start`, `end`). `before` lines lie before the centre, the centre itself is read, and
+ * `after` lines follow it (the reader better-boardlab's log page talks to counts the centre in `after`). Line numbers
+ * are the log's own; the window says whether more lines lie on either side.
+ */
+export function modernLogsFrom(lines: string[], query: Query): unknown {
+  const meta = modernLogMeta(lines)
+  const total = lines.length
+  if (query.has('meta')) return meta
+  if (query.has('bounds')) {
+    const range = logRange(lines, query.get('since') ?? undefined, query.get('until') ?? undefined)
+    return { ...meta, base: range.base, total: range.total, lines: [], matched: 0, truncated: false, positions: [], numbers: [], hits: [] }
+  }
+  if (query.has('marks')) return { ...meta, lines: [], matched: 0, truncated: false, positions: [], numbers: [], marks: [] }
+  if (query.has('hits')) {
+    const range = logRange(lines, query.get('since') ?? undefined, query.get('until') ?? undefined)
+    const grep = query.get('grep') ?? ''
+    let matches: (line: string) => boolean
+    if (query.get('regex') === '1') {
+      let pattern: RegExp
+      try { pattern = new RegExp(grep) } catch (error) { throw new BoardError('invalid', `不是合法的正则：${(error as Error).message}`) }
+      matches = line => pattern.test(line)
+    } else {
+      const needle = grep.toLowerCase()
+      matches = line => line.toLowerCase().includes(needle)
+    }
+    const rawMax = query.get('maxHits')
+    const maxHits = rawMax !== null && rawMax !== '' && Number.isFinite(Number(rawMax)) ? Math.max(0, Math.floor(Number(rawMax))) : 100_000
+    const hits: number[] = []
+    let matched = 0
+    let hitsTruncated = false
+    for (let number = range.base; number < range.base + range.total; number++) {
+      if (!matches(lines[number] ?? '')) continue
+      matched++
+      if (hits.length < maxHits) hits.push(number)
+      else hitsTruncated = true
+    }
+    return { ...meta, base: range.base, total: range.total, hits, matched, hitsTruncated, lines: [], truncated: false, positions: [], numbers: [] }
+  }
+
+  const before = Math.max(0, Math.floor(Number(query.get('before') ?? 0)) || 0)
+  const after = Math.max(0, Math.floor(Number(query.get('after') ?? 0)) || 0)
+  const at = query.get('at') ?? ''
+  let from: number
+  let to: number
+  let center: number | null = null
+  let snapped = false
+  let atPosition: string | null = null
+  const named = lineOf(at)
+  if (at === 'start') {
+    from = 0
+    to = Math.min(total, after)
+  } else if (at === 'end' || at === '') {
+    from = Math.max(0, total - (before || 60))
+    to = total
+  } else if (named !== null) {
+    snapped = total === 0 || named < 0 || named >= total
+    center = total > 0 ? Math.max(0, Math.min(total - 1, named)) : null
+    if (center === null) { from = 0; to = 0 } else {
+      from = Math.max(0, center - before)
+      to = Math.min(total, center + after + 1)
+      atPosition = `line:${center}`
+    }
+  } else {
+    from = Math.max(0, total - (before || 60))
+    to = total
+  }
+  const kept = lines.slice(from, to)
+  if (query.has('download')) return kept.join('\n') + (kept.length ? '\n' : '')
+  return {
+    lines: kept,
+    matched: kept.length,
+    truncated: false,
+    ...meta,
+    positions: kept.map((_, index) => `line:${from + index}`),
+    numbers: kept.map((_, index) => from + index),
+    at: atPosition,
+    moreBefore: from > 0,
+    moreAfter: to < total,
+    snapped,
+  }
+}
+
+function lineOf(at: string): number | null {
+  const match = /^(?:line|buffer):(\d+)$/.exec(at)
+  return match ? Number(match[1]) : null
 }

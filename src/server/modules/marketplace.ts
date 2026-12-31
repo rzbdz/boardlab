@@ -1,6 +1,6 @@
 /**
  * Module Marketplace: manages official & custom registry sources, caches registry indexes,
- * aggregates multi-source packages by module ID, and handles archive/local verification.
+ * lists one offer per (source, module) and handles archive/local verification.
  */
 import { execFileSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
@@ -13,7 +13,6 @@ import { fileURLToPath } from 'node:url'
 import type {
   LocalModulePreview,
   MarketModule,
-  MarketModuleSourceOffer,
   ModuleInfo,
   ModuleManifest,
   ModuleSource,
@@ -411,14 +410,14 @@ export class ModuleMarketplace {
     return this.listCachedMarket(installed)
   }
 
-  /** Synchronously aggregate cached registry indexes without performing any network calls. */
+  /**
+   * List cached registry indexes without performing any network calls: one entry per `(sourceId, module id)` offer.
+   * Offers of the same module from different sources stay apart, each carrying its own source and latest version.
+   */
   listCachedMarket(installed: ModuleInfo[]): MarketModule[] {
     const sources = this.listSources().filter(s => s.enabled)
     const installedById = new Map(installed.map(m => [m.manifest.id, m]))
-    const aggregated = new Map<string, {
-      entry: RegistryModuleEntry
-      offers: MarketModuleSourceOffer[]
-    }>()
+    const list: MarketModule[] = []
 
     for (const s of sources) {
       const doc = this.readCache(s.id)
@@ -426,49 +425,36 @@ export class ModuleMarketplace {
       for (const entry of doc.modules) {
         const sorted = sortVersionsDesc(entry.versions)
         if (!sorted.length) continue
-        const offer: MarketModuleSourceOffer = {
+        const inst = installedById.get(entry.id)
+        list.push({
+          id: entry.id,
+          name: entry.name,
+          category: entry.category,
+          description: entry.description,
+          author: entry.author,
+          contracts: entry.contracts,
+          latestVersion: sorted[0]!.version,
           sourceId: s.id,
           sourceName: s.name,
           builtin: s.builtin,
-          latestVersion: sorted[0]!.version,
           versions: sorted,
-        }
-        const existing = aggregated.get(entry.id)
-        if (!existing) {
-          aggregated.set(entry.id, { entry, offers: [offer] })
-        } else {
-          existing.offers.push(offer)
-          // Prefer builtin source metadata if available
-          if (s.builtin) existing.entry = entry
-        }
+          installed: inst ? {
+            version: inst.installedVersion ?? inst.manifest.version,
+            sourceId: inst.sourceId ?? null,
+            sourceName: inst.sourceName ?? this.sourceName(inst.sourceId),
+            installKind: inst.installKind ?? 'legacy',
+            enabled: inst.enabled,
+          } : null,
+        })
       }
     }
 
-    const list: MarketModule[] = []
-    for (const { entry, offers } of aggregated.values()) {
-      offers.sort((a, b) => Number(b.builtin) - Number(a.builtin) || a.sourceName.localeCompare(b.sourceName))
-      const latestVersion = offers.reduce((best, o) => compareSemver(o.latestVersion, best) > 0 ? o.latestVersion : best, offers[0]!.latestVersion)
-      const inst = installedById.get(entry.id)
-      list.push({
-        id: entry.id,
-        name: entry.name,
-        category: entry.category,
-        description: entry.description,
-        author: entry.author,
-        contracts: entry.contracts,
-        latestVersion,
-        sources: offers,
-        installed: inst ? {
-          version: inst.installedVersion ?? inst.manifest.version,
-          sourceId: inst.sourceId ?? null,
-          sourceName: inst.sourceName ?? this.sourceName(inst.sourceId),
-          installKind: inst.installKind ?? 'legacy',
-          enabled: inst.enabled,
-        } : null,
-      })
-    }
-
-    return list.sort((a, b) => a.category.localeCompare(b.category) || a.name.localeCompare(b.name))
+    return list.sort((a, b) =>
+      a.category.localeCompare(b.category)
+      || a.name.localeCompare(b.name)
+      || Number(b.builtin) - Number(a.builtin)
+      || a.sourceName.localeCompare(b.sourceName)
+      || a.id.localeCompare(b.id))
   }
 
   /** Download, verify sha256, and extract a package from a specific source into a staging directory. */

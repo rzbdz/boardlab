@@ -1,5 +1,5 @@
 /** Installed modules view: search, category tabs and a grid of soft cards with icon, name, description and Switch. */
-import { useMemo, useState, type KeyboardEvent } from 'react'
+import { useState, type KeyboardEvent } from 'react'
 import type { MarketModule, ModuleInfo, ModuleUpdateItem } from '../../../shared/types.ts'
 import { api } from '../../api.ts'
 import { useShell } from '../../app/context.ts'
@@ -27,7 +27,6 @@ export function InstalledGrid({
 }) {
   const { busy, run, modulesError, refresh } = useShell()
   const filter = useModuleFilter(installedDiscovery, modules)
-  const marketById = useMemo(() => new Map(market.map(item => [item.id, item])), [market])
   const [retrying, setRetrying] = useState(false)
 
   if (modulesError !== null) {
@@ -91,7 +90,7 @@ export function InstalledGrid({
         <div className="module-grid" data-modern-module-view="installed">
           {filter.filtered.map(mod => {
             const m = mod.manifest
-            const updateOffer = findUpdateOffer(mod, marketById)
+            const updateOffer = findUpdateOffer(mod, market)
             const isIgnored = Boolean(updateById.get(m.id)?.ignored)
             const showUpdateBadge = Boolean(updateOffer && !isIgnored)
             const localBadge = localInstallBadge(mod)
