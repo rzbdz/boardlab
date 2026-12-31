@@ -1,6 +1,6 @@
 /** Right inset Sheet for a module: settings, actions, files, custom slots, updates, details and uninstall. */
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
-import type { MarketModuleSourceOffer, ModuleInfo } from '../../../shared/types.ts'
+import type { MarketModule, ModuleInfo } from '../../../shared/types.ts'
 import { api } from '../../api.ts'
 import { useShell } from '../../app/context.ts'
 import { Button, Disclosure, Field, KvList, Sheet, Switch, type KvItem } from '../../components/index.ts'
@@ -21,7 +21,7 @@ export function ModuleSheet({
   onReload,
 }: {
   module: ModuleInfo
-  updateOffer: MarketModuleSourceOffer | null
+  updateOffer: MarketModule | null
   updateIgnored?: boolean
   onClose: () => void
   onReload: () => Promise<void>

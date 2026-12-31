@@ -217,6 +217,17 @@
   flex: none;
 }
 
+.mod-row-source {
+  font-size: var(--text-xs);
+  color: var(--fg-3);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 0 6px;
+  line-height: 1.5;
+  white-space: nowrap;
+  flex: none;
+}
+
 .mod-row-desc {
   font-size: var(--text-sm);
   color: var(--fg-3);

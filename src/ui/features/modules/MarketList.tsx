@@ -1,5 +1,6 @@
-/** Marketplace view: search, category tabs and grouped list of modules across all enabled sources. */
+/** Marketplace view: search, category tabs and one row per (source, module) offer across all enabled sources. */
 import type { MarketModule } from '../../../shared/types.ts'
+import { compareSemver } from '../../../shared/semver.ts'
 import { api } from '../../api.ts'
 import { useShell } from '../../app/context.ts'
 import { Button, EmptyState, GroupedList, Panel, Row } from '../../components/index.ts'
@@ -10,13 +11,11 @@ import { ModuleFilterBar, NoMatches, useModuleFilter } from './ModuleFilter.tsx'
 export function MarketList({
   market,
   loading,
-  onPickSource,
   onOpenSources,
   onReload,
 }: {
   market: MarketModule[]
   loading: boolean
-  onPickSource: (item: MarketModule) => void
   onOpenSources: () => void
   onReload: () => Promise<void>
 }) {
@@ -29,7 +28,7 @@ export function MarketList({
         filter={filter}
         searchLabel="搜索模块市场"
         tabsLabel="按分类筛选模块市场"
-        placeholder="搜索模块名称、说明或契约…"
+        placeholder="搜索模块名称、说明、来源或契约…"
         showTabs={market.length > 0}
       />
 
@@ -51,43 +50,49 @@ export function MarketList({
         <Panel>
           <GroupedList>
             {filter.filtered.map(item => {
-              const multiSource = item.sources.length > 1
-              const primarySource = item.sources[0]!
-              const boundSource = item.installed?.sourceId
-                ? item.sources.find(s => s.sourceId === item.installed?.sourceId) ?? primarySource
-                : primarySource
-              const hasUpdate = Boolean(item.installed && boundSource.latestVersion !== item.installed.version)
+              const installedHere = Boolean(item.installed && item.installed.sourceId === item.sourceId)
+              const hasUpdate = installedHere && item.installed !== null && compareSemver(item.latestVersion, item.installed.version) > 0
+              const installedElsewhere = item.installed && !installedHere ? item.installed : null
+              const verb = hasUpdate ? '更新' : '安装'
 
               const handleAction = () => {
-                if (multiSource) {
-                  onPickSource(item)
-                  return
-                }
-                const verb = hasUpdate ? '更新' : '安装'
                 void run(`已${verb} ${item.name}`, async () => {
                   await api.installModule({
                     id: item.id,
-                    sourceId: boundSource.sourceId,
-                    version: boundSource.latestVersion,
+                    sourceId: item.sourceId,
+                    version: item.latestVersion,
                   })
                   await onReload()
                 })
               }
 
+              const description = [
+                item.description || '暂无说明。',
+                installedElsewhere
+                  ? `已从 ${installedElsewhere.sourceName ?? '本地'} 安装 v${installedElsewhere.version}，安装这个来源会更换安装来源`
+                  : '',
+              ].filter(Boolean).join(' ')
+
               return (
-                <Row key={item.id} className="mod-row" data-market-id={item.id}>
+                <Row
+                  key={`${item.sourceId}:${item.id}`}
+                  className="mod-row"
+                  data-market-id={item.id}
+                  data-market-source-id={item.sourceId}
+                >
                   <span className="module-icon">{moduleIcon(item.category, item)}</span>
                   <div className="mod-row-main">
                     <div className="mod-row-title-line">
                       <span className="mod-row-name">{item.name}</span>
                       <span className="mod-row-ver mono">v{item.latestVersion}</span>
+                      <span className="mod-row-source" title={`来源：${item.sourceName}`}>{item.sourceName}</span>
                     </div>
-                    <div className="mod-row-desc">{item.description || '暂无说明。'}</div>
+                    <div className="mod-row-desc">{description}</div>
                   </div>
                   <div className="mod-row-actions">
-                    {!item.installed ? (
+                    {!installedHere ? (
                       <Button variant="primary" disabled={busy} onClick={handleAction}>
-                        安装
+                        {verb}
                       </Button>
                     ) : hasUpdate ? (
                       <Button variant="primary" disabled={busy} onClick={handleAction}>

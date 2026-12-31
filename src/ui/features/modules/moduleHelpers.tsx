@@ -1,7 +1,7 @@
 /** Helpers for the Modules feature: category icons, source labels, update checks and formatting. */
 import type { ReactNode } from 'react'
 import { compareSemver } from '../../../shared/semver.ts'
-import type { MarketModule, MarketModuleSourceOffer, ModuleInfo, ModuleManifest } from '../../../shared/types.ts'
+import type { MarketModule, ModuleInfo, ModuleManifest } from '../../../shared/types.ts'
 import {
   IconCpu,
   IconGlobe,
@@ -87,16 +87,16 @@ export function localInstallBadge(mod: ModuleInfo): { label: string, title: stri
   return null
 }
 
-export function findUpdateOffer(
-  mod: ModuleInfo,
-  marketById: Map<string, MarketModule>,
-): MarketModuleSourceOffer | null {
-  const entry = marketById.get(mod.manifest.id)
-  if (!entry) return null
+/**
+ * The market offer an installed module can update from: the same module from the source it was installed from, or the
+ * newest offer of that module for a module installed outside any source. Nothing when no offer is newer.
+ */
+export function findUpdateOffer(mod: ModuleInfo, market: MarketModule[]): MarketModule | null {
   const current = mod.installedVersion ?? mod.manifest.version
+  const offers = market.filter(item => item.id === mod.manifest.id)
   const bound = mod.sourceId
-    ? entry.sources.find(s => s.sourceId === mod.sourceId)
-    : entry.sources[0]
+    ? offers.find(item => item.sourceId === mod.sourceId)
+    : offers.reduce<MarketModule | null>((best, item) => (!best || compareSemver(item.latestVersion, best.latestVersion) > 0 ? item : best), null)
   if (!bound || compareSemver(bound.latestVersion, current) <= 0) return null
   return bound
 }

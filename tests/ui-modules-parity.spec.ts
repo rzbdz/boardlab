@@ -17,7 +17,7 @@ function installed(id: string, category: string, description: string, extra: { c
 
 function market(id: string, category: string, description: string, author: string, contracts: string[] = []): MarketModule {
   return { id, name: id, category, description, author, contracts, latestVersion: '1.0.0', installed: null,
-    sources: [{ sourceId: 'official', sourceName: '官方', builtin: true, latestVersion: '1.0.0', versions: [] }] }
+    sourceId: 'official', sourceName: '官方', builtin: true, versions: [] }
 }
 
 const INSTALLED = [
@@ -54,7 +54,7 @@ async function renderInstalled() {
 
 async function renderMarket() {
   stubFetch(() => ({}))
-  await render(inShell(h(MarketList, { market: MARKET, loading: false, onPickSource: () => {}, onOpenSources: () => {}, onReload: async () => {} })))
+  await render(inShell(h(MarketList, { market: MARKET, loading: false, onOpenSources: () => {}, onReload: async () => {} })))
 }
 
 const TOOLS = moduleCategoryLabel('tools')
