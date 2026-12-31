@@ -29,7 +29,7 @@ async function waitFor(check: () => boolean, label: string): Promise<void> {
   }
 }
 
-async function start() {
+async function start(options: { steal?: boolean, connected?: boolean } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'external-ops-'))
   cleanups.push(() => rmSync(root, { recursive: true, force: true }))
   const moduleDir = join(root, 'fake-lab')
@@ -37,7 +37,7 @@ async function start() {
   copyFileSync(new URL('./fakes/external-board-module.mjs', import.meta.url), join(moduleDir, 'index.mjs'))
   writeFileSync(join(moduleDir, 'manifest.json'), JSON.stringify({
     id: 'fake-lab', name: 'Fake Lab', category: 'lab', version: '0.1.0',
-    entry: `${process.execPath} index.mjs`, contracts: [], capabilities: ['external-boards'],
+    entry: `${process.execPath} index.mjs${options.steal === false ? ' --no-steal' : ''}${options.connected === false ? ' --disconnected' : ''}`, contracts: [], capabilities: ['external-boards'],
   }))
   const db = openDatabase(join(root, 'boards.sqlite'))
   const service = new BoardService({
@@ -115,6 +115,18 @@ describe('operations on an external board', () => {
     await waitFor(() => service.board(BOARD).lease === null, 'the lease to end')
 
     expect(recorded()).toEqual(['lock user:troy true', 'queue user:bob true', 'unqueue user:bob true', 'steal user:carol true', 'unlock user:carol true'])
+  }, 20_000)
+
+  it('refuses stealing without calling the module when the remote permissions lack steal or the lab is offline', async () => {
+    const denied = await start({ steal: false })
+    await expect(denied.service.stealTarget(BOARD, 'user:carol', '紧急修复')).rejects.toMatchObject({ code: 'forbidden', message: '这块板不支持抢锁' })
+    expect(await denied.take()).toEqual([])
+    expect(denied.recorded()).toEqual([])
+
+    const offline = await start({ connected: false })
+    await expect(offline.service.stealTarget(BOARD, 'user:carol', '紧急修复')).rejects.toMatchObject({ code: 'forbidden', message: '远端节点未连接，不能抢锁' })
+    expect(await offline.take()).toEqual([])
+    expect(offline.recorded()).toEqual([])
   }, 20_000)
 
   it('resets, enters download mode and sends text with the lease token and fails with the module\'s error', async () => {
