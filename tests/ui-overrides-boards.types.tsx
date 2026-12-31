@@ -81,7 +81,7 @@ function BoardCard({ board, meta, onOpen }: BoardCardProps) {
     <article className="my-card" onClick={() => onOpen()}>
       <h3>{board.name}</h3>
       <StatusDot tone={meta.tone} label={meta.stateLabel} />
-      <Button onClick={() => onOpen('console')}>打开</Button>
+      <Button onClick={event => { event.stopPropagation(); onOpen('console') }}>打开</Button>
     </article>
   )
 }

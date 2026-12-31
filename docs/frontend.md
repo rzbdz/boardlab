@@ -39,7 +39,7 @@ function BoardCard({ board, meta, onOpen }: BoardCardProps) {
     <article className="my-card" onClick={() => onOpen()}>
       <h3>{board.name}</h3>
       <StatusDot tone={meta.tone} label={meta.stateLabel} />
-      <Button onClick={() => onOpen('console')}>打开</Button>
+      <Button onClick={event => { event.stopPropagation(); onOpen('console') }}>打开</Button>
     </article>
   )
 }
@@ -65,12 +65,41 @@ everywhere the page uses the component, and gets the same props.
 - `Button` imported from `boardlab/ui` is the component in use, which may be an override. `builtin(Button)` is
   BoardLab's own, for an override that only wraps it.
 - `boardlab/ui` also exports what the pages are built from: `useShell()` (live state, modules, the current user, `run`,
-  `toast`, `confirm`, `navigate`), `api`, and the functions that derive what is shown (`getBoardRowMeta`,
-  `buildHistoryEntries`, `buildBoardMenu`, …). Use them instead of writing them again.
+  `toast`, `confirm`, `navigate`), `api`, a hook with the data and operations of each page, sheet and dialog, and the
+  functions that derive what is shown (`getBoardRowMeta`, `buildHistoryEntries`, `buildBoardMenu`, …). Use them instead of
+  writing them again.
 - `Shell` frames the page before boardd's state is known, so it gets everything through its props and must not call
   `useShell()`. Components inside a page can.
 - Override the smallest part that does the job. An override of a whole page has to follow every later change of that
   page itself.
+
+### A whole page with another layout
+
+Each page of BoardLab is only layout: a hook gives it the data and the operations, and it places the parts. An override
+of a page does the same:
+
+```tsx
+import { BoardCard, BoardPromptDialog, BoardSheet, matchesBoardFilter, useBoardsPage } from 'boardlab/ui'
+
+function BoardsPage() {
+  const page = useBoardsPage()
+  const free = page.boards.map(page.card).filter(card => matchesBoardFilter(card.meta, 'free'))
+  return (
+    <section className="my-boards">
+      <h1>{page.summary}</h1>
+      {free.map(card => <BoardCard key={card.board.name} {...card} />)}
+      {page.sheet && (
+        <BoardSheet {...page.sheet} onTabChange={page.setSheetTab} onClose={page.closeSheet} onPrompt={page.openPrompt} />
+      )}
+      {page.prompt && <BoardPromptDialog prompt={page.prompt} onClose={page.closePrompt} />}
+    </section>
+  )
+}
+```
+
+The hooks are `useBoardsPage`, `useBoardSheet`, `useBoardLogs`, `useScanPage`, `useProposals`, `useModulesPage`,
+`useModuleSheet`, `useHistoryPage`, `useBoardlabUpdate`, `useModuleSync`, `useFrontends` and more; `sdk.ts` lists them, and
+each documents what it returns. Every page of BoardLab is a working example of its hook.
 
 ### Styles
 
