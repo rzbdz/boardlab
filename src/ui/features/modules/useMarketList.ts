@@ -1,10 +1,10 @@
 /** State and operations of the market list: the filter, what each row offers, and installing. */
 import type { MarketModule, MarketModuleSourceOffer } from '../../../shared/types.ts'
+import { boundOffer, newestOffer } from '../../../shared/market.ts'
 import { compareSemver } from '../../../shared/semver.ts'
 import { api } from '../../api.ts'
 import { useShell } from '../../app/context.ts'
 import { marketDiscovery } from './moduleDiscovery.ts'
-import { newestOffer } from './moduleHelpers.tsx'
 import { useModuleFilter, type ModuleFilter } from './ModuleFilter.tsx'
 
 /** What a market row offers: 安装, 更新, or nothing for a module installed at the latest version. */
@@ -19,10 +19,7 @@ export interface MarketModuleView {
 
 /** The row's view of `item`. */
 export function marketModuleView(item: MarketModule): MarketModuleView {
-  const installedSource = item.installed?.sourceId
-    ? item.sources.find(s => s.sourceId === item.installed?.sourceId)
-    : undefined
-  const offer = installedSource ?? newestOffer(item.sources)
+  const offer = boundOffer(item.sources, item.installed?.sourceId) ?? newestOffer(item.sources)
   const action: MarketRowAction = !item.installed
     ? 'install'
     : compareSemver(offer.latestVersion, item.installed.version) > 0 ? 'update' : 'installed'

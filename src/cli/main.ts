@@ -465,7 +465,7 @@ export async function main(argv: string[]) {
           console.log('模块：全部已是最新版本')
         } else {
           for (const m of summary.modules) {
-            console.log(`模块 ${m.id} (${m.name}): v${m.currentVersion} -> v${m.latestVersion}${m.ignored ? ' [已忽略]' : ''}`)
+            console.log(`模块 ${m.id} (${m.name}): v${m.currentVersion} -> v${m.latestVersion}（${m.sourceName}）${m.ignored ? ' [已忽略]' : ''}`)
           }
         }
       })

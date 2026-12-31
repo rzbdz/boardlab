@@ -1,8 +1,8 @@
-/** One module of the market as a row: icon, name, latest version, description and 安装 / 更新 / 已安装. */
+/** One module of the market as a row: icon, name, latest version and its source, description and 安装 / 更新 / 已安装. */
 import type { MarketModule, MarketModuleSourceOffer } from '../../../shared/types.ts'
 import { Button, Row } from '../../components/index.ts'
 import { overridable } from '../../frontend/overridable.tsx'
-import { moduleIcon } from './moduleHelpers.tsx'
+import { moduleIcon, newestOffer } from './moduleHelpers.tsx'
 import type { MarketRowAction } from './useMarketList.ts'
 
 export interface MarketRowProps {
@@ -15,7 +15,7 @@ export interface MarketRowProps {
   onInstall: () => void
 }
 
-export const MarketRow = overridable('MarketRow', function MarketRow({ item, offer, action, busy, onInstall }: MarketRowProps) {
+export const MarketRow = overridable('MarketRow', function MarketRow({ item, action, busy, onInstall }: MarketRowProps) {
   return (
     <Row className="mod-row" data-market-id={item.id}>
       <span className="module-icon">{moduleIcon(item.category, item)}</span>
@@ -23,9 +23,9 @@ export const MarketRow = overridable('MarketRow', function MarketRow({ item, off
         <div className="mod-row-title-line">
           <span className="mod-row-name">{item.name}</span>
           <span className="mod-row-ver mono">v{item.latestVersion}</span>
+          <span className="mod-row-source">来源：{newestOffer(item.sources).sourceName}</span>
         </div>
         <div className="mod-row-desc">{item.description || '暂无说明。'}</div>
-        <div className="mod-row-source">来源：{offer.sourceName}</div>
       </div>
       <div className="mod-row-actions">
         {action === 'install' ? (
