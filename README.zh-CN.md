@@ -200,7 +200,7 @@ WantedBy=default.target
 | `boards requests answer <id> [回答] [--choice <序号\|选项>]` / `boards requests cancel <id>` | 回答或取消待处理的模块请求 *（仅限人类用户）* |
 | `boards updates [--check]` / `boards upgrade` | 检查 BoardLab 与模块可用更新；在全部无锁时升级 `boardd` |
 | `boards mcp` / `boards mcp config` | 启动 MCP `stdio` 桥接服务；打印客户端接入配置 |
-| `boards remove <板子>` / `boards export` | 移除已登记板卡；将当前板卡清单导出为 TOML |
+| `boards remove <板子>` / `boards export` | 移除已登记板卡，或模块提供且允许移除的板卡；将当前板卡清单导出为 TOML |
 | `boards serve` | 启动 `boardd` 守护进程 |
 
 运行 `boards help` 查看完整参数说明；任意命令均可追加 `--json` 获取机器可读的 JSON 输出。

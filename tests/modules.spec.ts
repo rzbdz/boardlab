@@ -1880,7 +1880,7 @@ createInterface({ input: process.stdin }).on('line', line => {
       await expect(svc.removeBoard('user:troy', 'nyaterm-COM9')).rejects.toThrow(/不支持移除板子/)
       expect(svc.boards().some(b => b.name === 'nyaterm-COM9')).toBe(true)
     } finally {
-      svc.modulesManager.stopAll()
+      await svc.modulesManager.stopAll()
       db.close()
       rmSync(root, { recursive: true, force: true })
     }
