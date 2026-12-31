@@ -4,15 +4,17 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { main } from '../src/cli/main.ts'
 import { openDatabase } from '../src/server/db.ts'
 import { serve } from '../src/server/http.ts'
 import { BoardService } from '../src/server/service.ts'
 import { createGitUpdateDriver, parseRemoteSemverTags, type CurrentBuildInfo, type ExecFn, type UpdateCheckResult, type UpdateDriver } from '../src/server/updates.ts'
 import { formatUpdateNotice } from '../src/server/mcp/args.ts'
 import { BoardsClient } from '../src/shared/client.ts'
+import { boundOffer, moduleUpdateOffer, newestOffer } from '../src/shared/market.ts'
 import { compareSemver } from '../src/shared/semver.ts'
-import type { ModuleManifest, RegistryDocument, UpdateChannel, UpgradeResult } from '../src/shared/types.ts'
+import type { MarketModuleSourceOffer, ModuleManifest, RegistryDocument, UpdateChannel, UpgradeResult } from '../src/shared/types.ts'
 import { Bench } from './fakes/bench.ts'
 import { freePort } from './helpers/ports.ts'
 
@@ -161,6 +163,133 @@ describe('semver and git tag helpers', () => {
     expect(parsed.map(t => t.tag)).toEqual(['v0.2.0', 'v0.2.0-rc.1', 'v0.1.10', 'v0.1.0'])
     expect(parsed.find(t => t.tag === 'v0.1.0')?.commit).toBe('2222222222222222222222222222222222222222')
   })
+})
+
+describe('the market offer a module follows', () => {
+  const offer = (sourceId: string, latestVersion: string, builtin = false): MarketModuleSourceOffer => ({
+    sourceId, sourceName: sourceId, builtin, latestVersion, versions: [],
+  })
+
+  it('takes the newest version by semver, and the first source on a tie', () => {
+    expect(newestOffer([offer('official', '1.2.0', true), offer('team', '1.10.0'), offer('nightly', '1.9.0')]).sourceId).toBe('team')
+    expect(newestOffer([offer('official', '1.0.0-rc.1', true), offer('team', '1.0.0')]).sourceId).toBe('team')
+    expect(newestOffer([offer('official', '1.10.0', true), offer('team', 'v1.10.0')]).sourceId).toBe('official')
+  })
+
+  it('binds a module to its own source, a module installed without a source to the newest offer', () => {
+    const sources = [offer('official', '1.0.0', true), offer('team', '2.0.0')]
+    expect(boundOffer(sources, 'official')?.sourceId).toBe('official')
+    expect(boundOffer(sources, 'gone')).toBeUndefined()
+    expect(boundOffer(sources, null)?.sourceId).toBe('team')
+    expect(boundOffer([], null)).toBeUndefined()
+  })
+
+  it('offers an update only when the bound offer is newer than the installed version', () => {
+    const sources = [offer('official', '1.0.0', true), offer('team', '2.0.0')]
+    expect(moduleUpdateOffer(sources, null, '1.5.0')?.sourceId).toBe('team')
+    expect(moduleUpdateOffer(sources, 'official', '0.9.0')?.sourceId).toBe('official')
+    expect(moduleUpdateOffer(sources, 'official', '1.0.0')).toBeNull()
+    expect(moduleUpdateOffer(sources, null, '2.0.0')).toBeNull()
+    expect(moduleUpdateOffer(sources, null, '3.0.0')).toBeNull()
+    expect(moduleUpdateOffer(sources, 'gone', '0.1.0')).toBeNull()
+  })
+})
+
+describe('module updates for a module several sources offer', () => {
+  async function start() {
+    const root = makeTempDir()
+    const db = openDatabase(join(root, 'boards.sqlite'))
+    const manifest = (version: string): ModuleManifest => ({
+      id: 'tools-demo', name: 'Demo 工具', category: 'tools', version, entry: 'node index.mjs', contracts: [],
+    })
+    const writeSource = (file: string, name: string, version: string) => {
+      const pkg = packTar(root, manifest(version))
+      const path = join(root, file)
+      writeFileSync(path, JSON.stringify({
+        schemaVersion: 1, name, updatedAt: new Date().toISOString(),
+        modules: [{ id: 'tools-demo', name: 'Demo 工具', category: 'tools', contracts: [], versions: [{ version, ...pkg }] }],
+      } satisfies RegistryDocument))
+      return pathToFileURL(path).href
+    }
+    const localCopy = (version: string) => {
+      const dir = join(root, `local-${version}`)
+      mkdirSync(dir, { recursive: true })
+      writeFileSync(join(dir, 'manifest.json'), JSON.stringify(manifest(version)))
+      writeFileSync(join(dir, 'index.mjs'), '')
+      return dir
+    }
+    const service = new BoardService({ ...new Bench([]).options(db), modulesDir: null, managedModulesDir: join(root, 'modules') })
+    db.prepare(`UPDATE module_sources SET enabled=0, url=? WHERE id='official'`).run(writeSource('official.json', 'Official', '0.1.0'))
+    // Sources sort by name: A 源 (1.2.0) comes first, B 源 offers the newer 1.10.0.
+    service.saveModuleSource('user:troy', { id: 'first', name: 'A 源', url: writeSource('first.json', 'A', '1.2.0'), enabled: true })
+    service.saveModuleSource('user:troy', { id: 'second', name: 'B 源', url: writeSource('second.json', 'B', '1.10.0'), enabled: true })
+    await service.syncModuleSources('user:troy')
+    const socketPath = join(root, 'boardd.sock')
+    const server = await serve(service, { port: await freePort(), socketPath, uiDir: null })
+    cleanups.push(async () => {
+      await server.close()
+      service.modulesManager.stopAll()
+      db.close()
+    })
+    return { service, client: new BoardsClient(socketPath, 'user:troy'), localCopy, root }
+  }
+
+  /** What `boards updates` prints for the boardd in `stateDir`. */
+  async function cliUpdates(stateDir: string): Promise<string> {
+    const lines: string[] = []
+    const log = vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => { lines.push(args.join(' ')) })
+    try {
+      await main(['updates', '--state-dir', stateDir, '--as', 'user:troy'])
+    } finally {
+      log.mockRestore()
+    }
+    return lines.join('\n')
+  }
+
+  const cleanups: Array<() => Promise<void>> = []
+  afterEach(async () => {
+    while (cleanups.length) await cleanups.pop()!()
+  })
+
+  it('offers the newest source for a module installed locally, and 更新全部 installs from it', async () => {
+    const { service, client, localCopy, root } = await start()
+    expect((await service.moduleMarket()).find(m => m.id === 'tools-demo')?.sources.map(s => s.sourceId)).toEqual(['first', 'second'])
+    await service.installModule('user:troy', { localPath: localCopy('1.0.0'), mode: 'copy' })
+
+    const summary = await client.updates()
+    expect(summary.modules).toEqual([expect.objectContaining({
+      id: 'tools-demo', currentVersion: '1.0.0', latestVersion: '1.10.0', sourceId: 'second', sourceName: 'B 源', ignored: false,
+    })])
+    expect(await cliUpdates(root)).toContain('模块 tools-demo (Demo 工具): v1.0.0 -> v1.10.0（B 源）')
+
+    const ignored = await client.ignoreUpdates({ scope: 'module', id: 'tools-demo' })
+    expect(ignored.modules[0]).toMatchObject({ latestVersion: '1.10.0', ignored: true })
+    await client.ignoreUpdates({ scope: 'clear' })
+
+    // 更新全部 installs each pending update from the source and version of the list.
+    for (const item of (await client.updates()).modules.filter(m => !m.ignored)) {
+      await client.installModule({ id: item.id, sourceId: item.sourceId, version: item.latestVersion })
+    }
+    const mod = service.modules().find(m => m.manifest.id === 'tools-demo')!
+    expect([mod.installedVersion, mod.sourceId, mod.installKind]).toEqual(['1.10.0', 'second', 'registry'])
+    expect((await client.updates()).modules).toEqual([])
+  }, 20_000)
+
+  it('offers nothing for a module installed at a version newer than every source', async () => {
+    const { service, client, localCopy, root } = await start()
+    await service.installModule('user:troy', { localPath: localCopy('2.0.0'), mode: 'copy' })
+    expect((await client.updates()).modules).toEqual([])
+    expect(await cliUpdates(root)).toContain('模块：全部已是最新版本')
+
+    await service.installModule('user:troy', { localPath: localCopy('1.10.0'), mode: 'copy' })
+    expect((await client.updates()).modules).toEqual([])
+  }, 20_000)
+
+  it('keeps a module installed from a source on that source', async () => {
+    const { service, client } = await start()
+    await service.installModule('user:troy', { id: 'tools-demo', sourceId: 'first', version: '1.2.0' })
+    expect((await client.updates()).modules).toEqual([])
+  }, 20_000)
 })
 
 describe('BoardLab updates, ignores, channels, and lock-gated upgrade', () => {

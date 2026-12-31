@@ -15,7 +15,7 @@ Vitest suites (`*.spec.ts`), run with `pnpm test`. They run against fake hardwar
 | `reverse-proxy.spec.ts` | `--origin` and `--base-path`: paths, Host and Origin checks, `/mcp`, and the options of `boards serve`. |
 | `remote-peer.spec.ts` | Two boardd instances sharing boards through the peer module. The people-and-agents test needs remote-peer 0.2.0 and says so when it skips. |
 | `mcp.spec.ts`, `mcp-safety.spec.ts` | The MCP server; see [`src/server/mcp/AGENTS.md`](../src/server/mcp/AGENTS.md). |
-| `updates.spec.ts` | Self-update on temporary git repositories. |
+| `updates.spec.ts` | Self-update on temporary git repositories; module updates and the offer a module follows when several sources offer it. |
 | `ui-*.spec.ts`, `frontend-module.spec.ts` | The web page: pure functions, and the real components mounted in Node, clicked and read as a person sees them; frontends that modules offer. |
 | `ui-overridable*.spec.ts`, `ui-frontend-loader.spec.ts`, `ui-overrides-app.spec.ts` | Version 2 frontends: the override mechanism, that every component is overridable and exported, loading and its failures, and overrides inside the mounted page. |
 | `fakes/frontend-example/` | A complete version 2 frontend module without a build step; `pnpm run preview` installs it as 示例外观. |

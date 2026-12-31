@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs'
 import { basename, isAbsolute } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { compareSemver } from '../shared/semver.ts'
+import { moduleUpdateOffer } from '../shared/market.ts'
 import { HolderError, isHolder, isPerson } from '../shared/holder.ts'
 import type {
   Action, Board, BoardDetail, BoardEvent, BoardMode, BoardlabUpdateInfo, Chip, FastbootStatus, Firmware, Lease,
@@ -1504,11 +1505,8 @@ export class BoardService {
       const entry = marketById.get(mod.manifest.id)
       if (!entry) continue
       const currentVersion = mod.installedVersion ?? mod.manifest.version
-      const bound = mod.sourceId
-        ? entry.sources.find(s => s.sourceId === mod.sourceId)
-        : entry.sources[0]
+      const bound = moduleUpdateOffer(entry.sources, mod.sourceId, currentVersion)
       if (!bound) continue
-      if (compareSemver(bound.latestVersion, currentVersion) <= 0) continue
       const ignoredVer = ignored[mod.manifest.id]
       const isIgnored = Boolean(ignoredVer && compareSemver(ignoredVer, bound.latestVersion) >= 0)
       items.push({

@@ -1,5 +1,7 @@
 /** State and operations of the market list: the filter, what each row offers, and installing. */
 import type { MarketModule, MarketModuleSourceOffer } from '../../../shared/types.ts'
+import { boundOffer, newestOffer } from '../../../shared/market.ts'
+import { compareSemver } from '../../../shared/semver.ts'
 import { api } from '../../api.ts'
 import { useShell } from '../../app/context.ts'
 import { marketDiscovery } from './moduleDiscovery.ts'
@@ -10,20 +12,17 @@ export type MarketRowAction = 'install' | 'update' | 'installed'
 
 export interface MarketModuleView {
   item: MarketModule
-  /** The source a single install or update uses: the installed module's own source, else the first. */
+  /** The source a single install or update uses: the installed module's own source, else the newest offer. */
   offer: MarketModuleSourceOffer
   action: MarketRowAction
 }
 
 /** The row's view of `item`. */
 export function marketModuleView(item: MarketModule): MarketModuleView {
-  const primary = item.sources[0]!
-  const offer = item.installed?.sourceId
-    ? item.sources.find(s => s.sourceId === item.installed?.sourceId) ?? primary
-    : primary
+  const offer = boundOffer(item.sources, item.installed?.sourceId) ?? newestOffer(item.sources)
   const action: MarketRowAction = !item.installed
     ? 'install'
-    : offer.latestVersion !== item.installed.version ? 'update' : 'installed'
+    : compareSemver(offer.latestVersion, item.installed.version) > 0 ? 'update' : 'installed'
   return { item, offer, action }
 }
 

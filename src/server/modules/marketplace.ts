@@ -106,6 +106,7 @@ export function validateManifest(manifest: unknown, where: string): ModuleManife
 }
 
 import { compareSemver } from '../../shared/semver.ts'
+import { newestOffer } from '../../shared/market.ts'
 export { compareSemver }
 
 function sortVersionsDesc(versions: RegistryModuleVersion[]): RegistryModuleVersion[] {
@@ -461,7 +462,7 @@ export class ModuleMarketplace {
     const list: MarketModule[] = []
     for (const { entry, offers } of aggregated.values()) {
       offers.sort((a, b) => Number(b.builtin) - Number(a.builtin) || a.sourceName.localeCompare(b.sourceName))
-      const latestVersion = offers.reduce((best, o) => compareSemver(o.latestVersion, best) > 0 ? o.latestVersion : best, offers[0]!.latestVersion)
+      const latestVersion = newestOffer(offers).latestVersion
       const inst = installedById.get(entry.id)
       list.push({
         id: entry.id,
