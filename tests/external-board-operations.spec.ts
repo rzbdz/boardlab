@@ -5,88 +5,21 @@
  * the protocol does not have, so a call on the wrong path fails here without the hub's remote-peer module.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { request } from 'node:http'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { openDatabase } from '../src/server/db.ts'
 import { main } from '../src/cli/main.ts'
 import { serve } from '../src/server/http.ts'
-import { BoardService } from '../src/server/service.ts'
+import type { BoardService } from '../src/server/service.ts'
+import type { BoardEvent } from '../src/shared/types.ts'
 import { BoardsClient, socketPathFor } from '../src/shared/client.ts'
 import { getBoardRowMeta } from '../src/ui/features/boards/boardState.ts'
+import { BOARD, post, startLab, waitFor, type LabOptions } from './helpers/external-lab.ts'
 import { freePort } from './helpers/ports.ts'
-
-const BOARD = 'ext-s1'
-
-interface Call { method: string, path: string, holder: string | null, token: string | null, body: Record<string, unknown> | null }
 
 const cleanups: Array<() => void | Promise<void>> = []
 afterEach(async () => {
   while (cleanups.length) await cleanups.pop()!()
 })
 
-async function waitFor(check: () => boolean, label: string): Promise<void> {
-  const deadline = Date.now() + 5000
-  while (!check()) {
-    if (Date.now() > deadline) throw new Error(`timed out waiting for ${label}`)
-    await new Promise(resolve => setTimeout(resolve, 20))
-  }
-}
-
-async function start(options: { steal?: boolean, permissions?: boolean, connected?: boolean } = {}) {
-  const root = mkdtempSync(join(tmpdir(), 'external-ops-'))
-  cleanups.push(() => rmSync(root, { recursive: true, force: true }))
-  const moduleDir = join(root, 'fake-lab')
-  mkdirSync(moduleDir, { recursive: true })
-  copyFileSync(new URL('./fakes/external-board-module.mjs', import.meta.url), join(moduleDir, 'index.mjs'))
-  writeFileSync(join(moduleDir, 'manifest.json'), JSON.stringify({
-    id: 'fake-lab', name: 'Fake Lab', category: 'lab', version: '0.1.0',
-    entry: [
-      process.execPath, 'index.mjs',
-      ...options.steal === false ? ['--no-steal'] : [],
-      ...options.permissions === false ? ['--no-permissions'] : [],
-      ...options.connected === false ? ['--disconnected'] : [],
-    ].join(' '),
-    contracts: [], capabilities: ['external-boards'],
-  }))
-  const db = openDatabase(join(root, 'boards.sqlite'))
-  const service = new BoardService({
-    db,
-    modulesDir: null,
-    managedModulesDir: join(root, 'modules'),
-    stateDir: root,
-    hardware: { usb: () => [], serialAdapters: () => [], fastboot: { run: async () => '' } },
-  })
-  cleanups.push(async () => {
-    await service.modulesManager.stopAll()
-    db.close()
-  })
-  const installed = await service.installModule('user:troy', { localPath: moduleDir, mode: 'link' })
-  expect(installed.enabled).toBe(true)
-  await waitFor(() => service.boards().some(board => board.name === BOARD), 'the module to publish its board')
-  const socketPath = service.modulesManager.findExternalBoard(BOARD)!.bridge.socketPath
-
-  /** Every call the module received since the last `take()`, leaving out board snapshots and the event stream. */
-  let seen = 0
-  const take = async (): Promise<Call[]> => {
-    const all = await new Promise<Call[]>((resolve, reject) => {
-      request({ socketPath, path: '/calls' }, response => {
-        let text = ''
-        response.setEncoding('utf8')
-        response.on('data', chunk => { text += chunk })
-        response.on('end', () => resolve(JSON.parse(text)))
-      }).on('error', reject).end()
-    })
-    const fresh = all.slice(seen)
-    seen = all.length
-    return fresh.filter(call => call.path !== '/boards' && call.path !== '/events')
-  }
-  /** The board's actions in boardd's history, oldest first, as `kind actor ok`. */
-  const recorded = () => service.detail(BOARD).actions.slice().reverse().map(action => `${action.kind} ${action.actor} ${action.ok}`)
-  await take()
-  return { service, take, recorded, root }
-}
+const start = (options: LabOptions = {}) => startLab(cleanups, options)
 
 /** Serves `service` on `root`'s socket, as `boards serve` does, for the HTTP API and the CLI. */
 async function serveOn(service: BoardService, root: string): Promise<void> {
@@ -107,10 +40,6 @@ async function cli(root: string, holder: string, args: string[]): Promise<string
     log.mockRestore()
   }
 }
-
-const post = (path: string, holder: string, body: Record<string, unknown>): Call => ({
-  method: 'POST', path, holder, token: (body.token as string | null | undefined) ?? null, body: { board: BOARD, ...body },
-})
 
 describe('operations on an external board', () => {
   it('locks, queues, unqueues, steals and unlocks through the module as the caller', async () => {
@@ -208,25 +137,36 @@ describe('operations on an external board', () => {
     expect(recorded()).toHaveLength(4)
   }, 20_000)
 
-  it('lets the lease holder act through boardd without a token once boardd holds the module lease', async () => {
-    const { service, take } = await start()
-    const { token } = await service.lock(BOARD, 'user:troy', '调内核')
-    expect(token).toBe('token-1')
-    await take()
+  it('works with a lab that knows only its own wrapped holders when the module wraps and unwraps them', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const { service, take, recorded, labState } = await start({ wrap: 'boardlab:' })
+    const seen: BoardEvent[] = []
+    service.events.on('event', (event: BoardEvent) => seen.push(event))
 
-    // The page names only its holder; boardd sends the token the module gave it for that lease.
-    await service.reset(BOARD, { holder: 'user:troy' })
-    expect(await take()).toEqual([post('/boards/reset', 'user:troy', { holder: 'user:troy', token: 'token-1' })])
-    // A holder that is not the lease holder gets no token, so the module refuses it.
-    await expect(service.reset(BOARD, { holder: 'user:bob' })).rejects.toMatchObject({ code: 'locked', message: '锁令牌不对' })
-    expect(await take()).toEqual([post('/boards/reset', 'user:bob', { holder: 'user:bob', token: null })])
+    const troy = await service.lock(BOARD, 'user:troy', '调内核')
+    expect(troy.lease).toMatchObject({ holder: 'user:troy' })
+    await service.lock(BOARD, 'user:bob', '排队', { queue: 'join' })
+    expect(labState()).toMatchObject({ lease: { holder: 'boardlab:user:troy' }, waiters: [{ holder: 'boardlab:user:bob' }] })
+    expect(service.board(BOARD).lease?.holder).toBe('user:troy')
+    expect(getBoardRowMeta(service.board(BOARD), [], 'user:troy')).toMatchObject({ mine: true, stateLabel: '你在用，1 人排队' })
+    expect(getBoardRowMeta(service.board(BOARD), [], 'user:bob')).toMatchObject({ mine: false, queuePosition: 0 })
 
-    await service.unlockTarget(BOARD, { holder: 'user:troy' })
-    expect(await take()).toEqual([post('/boards/unlock', 'user:troy', { holder: 'user:troy', token: 'token-1' })])
-    await waitFor(() => service.board(BOARD).lease === null, 'the lease to end')
-    // The remembered token goes with the lease.
-    await expect(service.reset(BOARD, { holder: 'user:troy' })).rejects.toMatchObject({ code: 'locked', message: '锁令牌不对' })
-    expect(await take()).toEqual([post('/boards/reset', 'user:troy', { holder: 'user:troy', token: null })])
+    await service.unlockTarget(BOARD, { holder: 'user:troy', token: troy.token })
+    await waitFor(() => seen.some(event => event.type === 'lease-granted'), 'bob to be promoted')
+    expect(seen.find(event => event.type === 'lease-granted')).toEqual({ type: 'lease-granted', board: BOARD, holder: 'user:bob' })
+    expect(getBoardRowMeta(service.board(BOARD), [], 'user:bob')).toMatchObject({ mine: true })
+
+    const carol = await service.stealTarget(BOARD, 'user:carol', '紧急修复')
+    expect(carol.lease).toMatchObject({ holder: 'user:carol' })
+    await waitFor(() => seen.some(event => event.type === 'lease-stolen'), 'the steal to be reported')
+    expect(seen.find(event => event.type === 'lease-stolen')).toEqual({ type: 'lease-stolen', board: BOARD, from: 'user:bob', by: 'user:carol', reason: '紧急修复' })
+    await service.unlockTarget(BOARD, { holder: 'user:carol', token: carol.token })
+    expect(service.board(BOARD).lease).toBeNull()
+
+    expect(recorded()).toEqual(['lock user:troy true', 'queue user:bob true', 'unlock user:troy true', 'steal user:carol true', 'unlock user:carol true'])
+    // boardd sent the plain holders; only the module knows the lab's form.
+    expect(JSON.stringify(await take())).not.toContain('boardlab:')
+    expect(errors).not.toHaveBeenCalled()
   }, 20_000)
 
   it('reads the download port, the log and the console from the module and fails with its error', async () => {

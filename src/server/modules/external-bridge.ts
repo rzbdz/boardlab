@@ -2,11 +2,17 @@
  * Generic bridge between boardd and an out-of-process module exposing a local Unix HTTP IPC socket.
  * Lets any module register external boards, push SSE events, handle lock/control/console/download calls,
  * and serve module-specific HTTP proxy endpoints without coupling boardd core to module business logic.
+ *
+ * Events on `GET /events`: `changed`, `lease-granted` (`{ board, holder, token? }`, a holder promoted from the queue)
+ * and `lease-stolen` (`{ board, from, by, reason }`). Each request carries the caller's plain holder and, for
+ * operations under a lease, its `token`; for a module with `lease-tokens` boardd adds the token it keeps for a person
+ * (`lease-tokens.ts`), and keeps the `token` of `lease-granted` to itself.
  */
 import { request as httpRequest, type ClientRequest, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { Board, BoardEvent, FastbootStatus, LockResult, SendResult } from '../../shared/types.ts'
 import type { ConsoleSession } from '../console.ts'
 import { parseExternalBoards } from './external-protocol.ts'
+import type { ModuleLeaseTokens } from './lease-tokens.ts'
 
 export class ExternalBridgeError extends Error {
   constructor(
@@ -36,11 +42,15 @@ export class ExternalBoardBridge {
   private reconnectTimer: NodeJS.Timeout | null = null
   private syncInFlight: Promise<void> | null = null
   private lastSkipped = ''
+  /** Syncs begun so far; numbers the board lists for the lease tokens. */
+  private syncs = 0
 
   constructor(
     readonly moduleId: string,
     readonly socketPath: string,
     private readonly onEvent: (event: BoardEvent) => void,
+    /** The lease tokens boardd keeps for this module, when it declares the `lease-tokens` capability. */
+    private readonly tokens: ModuleLeaseTokens | null = null,
   ) {}
 
   get boards(): Board[] {
@@ -72,6 +82,7 @@ export class ExternalBoardBridge {
   async syncBoards(): Promise<void> {
     if (this.stopped) return
     if (this.syncInFlight) return this.syncInFlight
+    const sync = ++this.syncs
     this.syncInFlight = (async () => {
       try {
         const res = await this.callJson<unknown>('GET', '/boards', undefined, { timeoutMs: 8000 })
@@ -83,6 +94,7 @@ export class ExternalBoardBridge {
           ...board,
           remote: { ...board.remote!, moduleId: this.moduleId, peerLabel: board.remote!.peerLabel || this.moduleId },
         }))
+        this.tokens?.observe(normalized, sync)
         const before = JSON.stringify(this.cachedBoards)
         const after = JSON.stringify(normalized)
         this.cachedBoards = normalized
@@ -96,12 +108,27 @@ export class ExternalBoardBridge {
     return this.syncInFlight
   }
 
-  /** Logs the entries the module sent but boardd cannot use, once each time that list changes. */
+  /** Reads the list after a change the caller made: a sync already running may have begun before it. */
+  private async refresh(): Promise<void> {
+    if (this.syncInFlight) await this.syncInFlight
+    return this.syncBoards()
+  }
+
+  private leaseOf(board: string) {
+    return this.cachedBoards.find(item => item.name === board)?.lease ?? null
+  }
+
+  /** The caller as the module gets it: a person without a token gets the token boardd keeps for its lease, if any. */
+  private as<T extends { holder: string, token?: string | null }>(board: string, caller: T): T {
+    return this.tokens ? this.tokens.caller(board, caller, this.leaseOf(board)) : caller
+  }
+
+  /** Logs the entries the module sent but boardd cannot use or show properly, once each time that list changes. */
   private reportSkipped(skipped: string[]): void {
     const key = skipped.join('\n')
     if (key === this.lastSkipped) return
     this.lastSkipped = key
-    if (skipped.length) console.error(`[modules] ${this.moduleId}: skipped malformed external board entries:\n  ${skipped.join('\n  ')}`)
+    if (skipped.length) console.error(`[modules] ${this.moduleId}: external board entries skipped or shown as they are:\n  ${skipped.join('\n  ')}`)
   }
 
   private connectEvents(): void {
@@ -137,8 +164,12 @@ export class ExternalBoardBridge {
             if (eventName === 'changed') {
               void this.syncBoards()
             } else if (eventName === 'lease-granted' && payload?.board && payload?.holder) {
-              void this.syncBoards().then(() => {
-                this.onEvent({ type: 'lease-granted', board: String(payload.board), holder: String(payload.holder) })
+              const board = String(payload.board)
+              const holder = String(payload.holder)
+              void this.refresh().then(() => {
+                this.tokens?.promoted(board, holder, payload.token, this.leaseOf(board), this.syncs)
+                // The token stays here: listeners of boardd's events get only the board and the holder.
+                this.onEvent({ type: 'lease-granted', board, holder })
               })
             } else if (eventName === 'lease-stolen' && payload?.board) {
               void this.syncBoards().then(() => {
@@ -230,32 +261,38 @@ export class ExternalBoardBridge {
       signal,
       timeoutMs: queue === 'wait' ? undefined : 30_000,
     })
-    await this.syncBoards()
+    this.tokens?.granted(board, holder, res.lease, res.token, this.syncs)
+    await this.refresh()
     return res
   }
 
   async unqueue(board: string, holder: string): Promise<void> {
     await this.callJson('POST', '/boards/unqueue', { board, holder }, { holder, timeoutMs: 15_000 })
-    await this.syncBoards()
+    await this.refresh()
   }
 
-  async unlock(board: string, caller: { holder: string, token?: string | null }): Promise<void> {
+  async unlock(board: string, given: { holder: string, token?: string | null }): Promise<void> {
+    const caller = this.as(board, given)
     await this.callJson('POST', '/boards/unlock', { board, holder: caller.holder, token: caller.token ?? null }, { holder: caller.holder, timeoutMs: 15_000 })
-    await this.syncBoards()
+    this.tokens?.released(board)
+    await this.refresh()
   }
 
   async steal(board: string, holder: string, reason: string, purpose: string): Promise<LockResult> {
     const res = await this.callJson<LockResult>('POST', '/boards/steal', { board, holder, reason, purpose }, { holder, timeoutMs: 15_000 })
-    await this.syncBoards()
+    this.tokens?.granted(board, holder, res.lease, res.token, this.syncs)
+    await this.refresh()
     return res
   }
 
-  async reset(board: string, caller: { holder: string, token?: string | null }): Promise<void> {
+  async reset(board: string, given: { holder: string, token?: string | null }): Promise<void> {
+    const caller = this.as(board, given)
     await this.callJson('POST', '/boards/reset', { board, holder: caller.holder, token: caller.token ?? null }, { holder: caller.holder, timeoutMs: 60_000 })
     await this.syncBoards()
   }
 
-  async fastboot(board: string, caller: { holder: string, token?: string | null }): Promise<void> {
+  async fastboot(board: string, given: { holder: string, token?: string | null }): Promise<void> {
+    const caller = this.as(board, given)
     await this.callJson('POST', '/boards/fastboot', { board, holder: caller.holder, token: caller.token ?? null }, { holder: caller.holder, timeoutMs: 60_000 })
     await this.syncBoards()
   }
@@ -267,9 +304,10 @@ export class ExternalBoardBridge {
 
   async fastbootCommand(
     board: string,
-    caller: { holder: string, token?: string | null },
+    given: { holder: string, token?: string | null },
     input: { die?: string, action: 'erase' | 'reboot' | 'getvar', arg?: string },
   ): Promise<string> {
+    const caller = this.as(board, given)
     const res = await this.callJson<{ output: string }>('POST', '/boards/fastboot/command', {
       board,
       holder: caller.holder,
@@ -287,9 +325,10 @@ export class ExternalBoardBridge {
 
   send(
     board: string,
-    caller: { holder: string, token?: string | null },
+    given: { holder: string, token?: string | null },
     input: { die?: string, text: string, newline?: boolean, wait?: string, timeoutMs?: number },
   ): Promise<SendResult> {
+    const caller = this.as(board, given)
     const timeoutMs = Math.min((input.timeoutMs ?? 15_000) + 15_000, 320_000)
     return this.callJson<SendResult>('POST', '/boards/send', {
       board,
@@ -301,9 +340,10 @@ export class ExternalBoardBridge {
 
   async stage(
     board: string,
-    caller: { holder: string, token?: string | null },
+    given: { holder: string, token?: string | null },
     input: { die?: string, firmware: string, file?: { path: string, sha256: string } },
   ): Promise<string> {
+    const caller = this.as(board, given)
     const res = await this.callJson<{ output: string }>('POST', '/boards/stage', {
       board,
       holder: caller.holder,
@@ -316,9 +356,10 @@ export class ExternalBoardBridge {
 
   async boot(
     board: string,
-    caller: { holder: string, token?: string | null },
+    given: { holder: string, token?: string | null },
     input: { die?: string, files: Array<{ path: string, sha256: string, name: string }> },
   ): Promise<string> {
+    const caller = this.as(board, given)
     const res = await this.callJson<{ output: string }>('POST', '/boards/boot', {
       board,
       holder: caller.holder,
@@ -337,9 +378,10 @@ export class ExternalBoardBridge {
 
   async flash(
     board: string,
-    caller: { holder: string, token?: string | null },
+    given: { holder: string, token?: string | null },
     input: { die?: string, partition: string, file: { path: string, sha256: string, name: string }, reboot?: boolean },
   ): Promise<string> {
+    const caller = this.as(board, given)
     const res = await this.callJson<{ output: string }>('POST', '/boards/flash', {
       board,
       holder: caller.holder,

@@ -6,21 +6,25 @@
  * - `slot`, `serial`, `product`, `baseMac`, `soc`, `notes`, `lastSeenAt`, `mode` (optional; missing or of the wrong type
  *   they become `null`, and `mode` becomes `unknown`);
  * - `chips` (optional array): each chip needs a non-empty `die`; `online` is true only when sent as `true`;
- * - `lease` (optional, `null` when free): needs a non-empty `holder`;
+ * - `lease` (optional, `null` when free): needs a non-empty `holder`; `id` lets boardd tell two leases of one holder apart;
  * - `waiters` (optional array): each waiter needs a non-empty `holder`;
+ * - holders are BoardLab holders (`docs/identity.md`): a module whose lab uses a form of its own converts them back
+ *   before it reports them; any other holder is shown as it is and logged;
  * - `remote` (optional object): `peerId`, `peerLabel`, `remoteBoard`, `remoteSlot`, `connected`, `canReset`,
  *   `canFastboot` and `permissions` (`consoleRead`, `control`, `ramBoot`, `flash`, `steal`). Every flag the module does
  *   not send as `true` is `false`. `moduleId` and `source` are set by boardd.
  *
  * A board whose `name` is missing, or whose `chips`, `waiters`, `lease` or `remote` cannot be read, is skipped; a bad
- * chip or waiter is skipped on its own. Fields boardd does not know are passed through unchanged.
+ * chip or waiter is skipped on its own. Fields boardd does not know are passed through unchanged, except `token` and
+ * `gateToken` in a lease or waiter, which boardd drops so that no lease token reaches the page.
  */
 
+import { parseHolder } from '../../shared/holder.ts'
 import type { Board, BoardMode, BoardRemote, BoardRemotePermissions, Chip, Lease, LeaseStatus, Waiter } from '../../shared/types.ts'
 
 export interface ExternalBoardsSnapshot {
   boards: Board[]
-  /** One line per skipped board, chip or waiter, saying which and why. */
+  /** One line per skipped board, chip or waiter, and per holder that is not a BoardLab holder, saying which and why. */
   skipped: string[]
 }
 
@@ -69,18 +73,24 @@ function parseChip(value: unknown, board: string): Chip | null {
   }
 }
 
+/** The entry without the fields that must never leave boardd, even when a module sends them by mistake. */
+function withoutSecrets(input: Fields): Fields {
+  const { token: _, gateToken: __, ...rest } = input
+  return rest
+}
+
 function parseWaiter(value: unknown, board: string): Waiter | null {
   const input = record(value)
   const holder = text(input?.holder)
   if (!input || !holder) return null
-  return { ...input, id: str(input.id) ?? '', board, holder, purpose: str(input.purpose) ?? '', queuedAt: str(input.queuedAt) ?? '' }
+  return { ...withoutSecrets(input), id: str(input.id) ?? '', board, holder, purpose: str(input.purpose) ?? '', queuedAt: str(input.queuedAt) ?? '' }
 }
 
 function parseLease(input: Fields, board: string): Lease | null {
   const holder = text(input.holder)
   if (!holder) return null
   return {
-    ...input,
+    ...withoutSecrets(input),
     id: str(input.id) ?? '',
     board,
     holder,
@@ -149,6 +159,12 @@ function readBoard(value: unknown, skipped: string[]): Board | string {
     const waiter = parseWaiter(item, name)
     if (waiter) waiters.push(waiter)
     else skipped.push(`board ${label(input)}: waiter ${index} skipped, holder must be a non-empty string`)
+  }
+  // Kept as sent, but the page cannot tell whose it is: a module whose lab uses holders of its own converts them back.
+  for (const holder of [lease?.holder, ...waiters.map(waiter => waiter.holder)]) {
+    if (holder && !parseHolder(holder) && !parseHolder(holder, { remote: true })) {
+      skipped.push(`board ${label(input)}: holder ${JSON.stringify(holder)} is not a BoardLab holder, shown as it is`)
+    }
   }
 
   return {

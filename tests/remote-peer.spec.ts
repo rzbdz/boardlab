@@ -114,6 +114,7 @@ function createFakeMux() {
 interface TestNode {
   name: string
   service: BoardService
+  db: ReturnType<typeof openDatabase>
   socketPath: string
   httpPort: number
   peerPort: number
@@ -279,6 +280,7 @@ async function startNode(name: string, options: {
   return {
     name,
     service,
+    db,
     socketPath,
     httpPort,
     peerPort,
@@ -733,5 +735,7 @@ describe.skipIf(!HAS_AGENT_PEER)(
     const consumerActors = new Map(consumerEntries.map(entry => [entry.actorKey, entry.actorLabel]))
     expect([...consumerActors.values()].sort()).toEqual(['你', '你的 codex'].sort())
     expect(consumer.service.history().actions.filter(action => action.board === shared).every(action => ['user:a', 'agent:a:codex/s2'].includes(action.actor))).toBe(true)
+    // remote-peer keeps and renews the lease tokens itself and does not declare lease-tokens: boardd keeps none.
+    expect(consumer.db.prepare('SELECT COUNT(*) AS n FROM module_lease_tokens').get()).toEqual({ n: 0 })
   }, 45_000)
 })
