@@ -33,34 +33,55 @@ export function useModuleFilter<T>(discovery: ModuleDiscovery<T>, items: T[]): M
   }
 }
 
-export const ModuleFilterBar = overridable('ModuleFilterBar', function ModuleFilterBar<T>({ filter, searchLabel, tabsLabel, placeholder, showTabs = true }: {
+export interface ModuleCategoryTabsProps {
+  /** The categories with how many items match the search in each, 全部 first. */
+  tabs: CategoryCount[]
+  /** The selected category key; `all` for 全部. */
+  active: string
+  /** The accessible name of the tab list. */
+  label: string
+  onSelect: (category: string) => void
+}
+
+export const ModuleCategoryTabs = overridable('ModuleCategoryTabs', function ModuleCategoryTabs({ tabs, active, label, onSelect }: ModuleCategoryTabsProps) {
+  return (
+    <div className="mod-cat-tabs" role="tablist" aria-label={label}>
+      {tabs.map(tab => (
+        <button
+          key={tab.key}
+          type="button"
+          role="tab"
+          aria-selected={active === tab.key}
+          className={`mod-cat-tab ${active === tab.key ? 'active' : ''}`.trim()}
+          onClick={() => onSelect(tab.key)}
+        >
+          <span>{moduleCategoryLabel(tab.key)}</span>
+          <span className="mod-cat-count">{tab.count}</span>
+        </button>
+      ))}
+    </div>
+  )
+})
+
+export interface ModuleFilterBarProps<T> {
   filter: ModuleFilter<T>
+  /** The accessible name of the search field. */
   searchLabel: string
+  /** The accessible name of the category tabs. */
   tabsLabel: string
   placeholder: string
+  /** Whether to show the category tabs; true unless there is nothing to sort. */
   showTabs?: boolean
-}) {
+}
+
+export const ModuleFilterBar = overridable('ModuleFilterBar', function ModuleFilterBar<T>({ filter, searchLabel, tabsLabel, placeholder, showTabs = true }: ModuleFilterBarProps<T>) {
   return (
     <>
       <div className="mod-toolbar">
         <SearchField value={filter.query} onChange={filter.setQuery} placeholder={placeholder} label={searchLabel} />
       </div>
       {showTabs && (
-        <div className="mod-cat-tabs" role="tablist" aria-label={tabsLabel}>
-          {filter.tabs.map(tab => (
-            <button
-              key={tab.key}
-              type="button"
-              role="tab"
-              aria-selected={filter.active === tab.key}
-              className={`mod-cat-tab ${filter.active === tab.key ? 'active' : ''}`.trim()}
-              onClick={() => filter.setCategory(tab.key)}
-            >
-              <span>{moduleCategoryLabel(tab.key)}</span>
-              <span className="mod-cat-count">{tab.count}</span>
-            </button>
-          ))}
-        </div>
+        <ModuleCategoryTabs tabs={filter.tabs} active={filter.active} label={tabsLabel} onSelect={filter.setCategory} />
       )}
     </>
   )

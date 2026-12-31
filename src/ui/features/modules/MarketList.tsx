@@ -1,12 +1,46 @@
-/** Marketplace view: search, category tabs and grouped list of modules across all enabled sources. */
+/** Marketplace view: search, category tabs and the modules of every enabled source as rows; its loading and empty states. */
 import type { MarketModule } from '../../../shared/types.ts'
-import { api } from '../../api.ts'
-import { useShell } from '../../app/context.ts'
-import { Button, EmptyState, GroupedList, Panel, Row } from '../../components/index.ts'
-import { moduleIcon } from './moduleHelpers.tsx'
-import { marketDiscovery } from './moduleDiscovery.ts'
-import { ModuleFilterBar, NoMatches, useModuleFilter } from './ModuleFilter.tsx'
+import { Button, EmptyState, GroupedList, Panel } from '../../components/index.ts'
 import { overridable } from '../../frontend/overridable.tsx'
+import { MarketRow } from './MarketRow.tsx'
+import { ModuleFilterBar, NoMatches } from './ModuleFilter.tsx'
+import { useMarketList } from './useMarketList.ts'
+
+export const MarketLoading = overridable('MarketLoading', function MarketLoading() {
+  return (
+    <Panel>
+      <EmptyState description="正在加载模块市场…" />
+    </Panel>
+  )
+})
+
+export interface MarketEmptyProps {
+  /** Opens the 来源 tab. */
+  onOpenSources: () => void
+}
+
+export const MarketEmpty = overridable('MarketEmpty', function MarketEmpty({ onOpenSources }: MarketEmptyProps) {
+  return (
+    <Panel>
+      <EmptyState
+        title="模块市场为空"
+        description="还没有从来源发现模块，可以前往「来源」检查并同步。"
+        action={<Button onClick={onOpenSources}>查看来源</Button>}
+      />
+    </Panel>
+  )
+})
+
+export interface MarketListProps {
+  market: MarketModule[]
+  /** Whether the market is being read and not shown yet. */
+  loading: boolean
+  /** Opens the source picker for a module several sources offer. */
+  onPickSource: (item: MarketModule) => void
+  onOpenSources: () => void
+  /** Reads the modules again after an install. */
+  onReload: () => Promise<void>
+}
 
 export const MarketList = overridable('MarketList', function MarketList({
   market,
@@ -14,15 +48,9 @@ export const MarketList = overridable('MarketList', function MarketList({
   onPickSource,
   onOpenSources,
   onReload,
-}: {
-  market: MarketModule[]
-  loading: boolean
-  onPickSource: (item: MarketModule) => void
-  onOpenSources: () => void
-  onReload: () => Promise<void>
-}) {
-  const { busy, run } = useShell()
-  const filter = useModuleFilter(marketDiscovery, market)
+}: MarketListProps) {
+  const list = useMarketList({ market, onPickSource, onReload })
+  const { filter } = list
 
   return (
     <div className="stack-16">
@@ -35,72 +63,24 @@ export const MarketList = overridable('MarketList', function MarketList({
       />
 
       {loading && market.length === 0 ? (
-        <Panel>
-          <EmptyState description="正在加载模块市场…" />
-        </Panel>
-      ) : filter.filtered.length === 0 && filter.filtering ? (
+        <MarketLoading />
+      ) : list.rows.length === 0 && filter.filtering ? (
         <NoMatches title="没有匹配的模块" onReset={filter.reset} />
-      ) : filter.filtered.length === 0 ? (
-        <Panel>
-          <EmptyState
-            title="模块市场为空"
-            description="还没有从来源发现模块，可以前往「来源」检查并同步。"
-            action={<Button onClick={onOpenSources}>查看来源</Button>}
-          />
-        </Panel>
+      ) : list.rows.length === 0 ? (
+        <MarketEmpty onOpenSources={onOpenSources} />
       ) : (
         <Panel>
           <GroupedList>
-            {filter.filtered.map(item => {
-              const multiSource = item.sources.length > 1
-              const primarySource = item.sources[0]!
-              const boundSource = item.installed?.sourceId
-                ? item.sources.find(s => s.sourceId === item.installed?.sourceId) ?? primarySource
-                : primarySource
-              const hasUpdate = Boolean(item.installed && boundSource.latestVersion !== item.installed.version)
-
-              const handleAction = () => {
-                if (multiSource) {
-                  onPickSource(item)
-                  return
-                }
-                const verb = hasUpdate ? '更新' : '安装'
-                void run(`已${verb} ${item.name}`, async () => {
-                  await api.installModule({
-                    id: item.id,
-                    sourceId: boundSource.sourceId,
-                    version: boundSource.latestVersion,
-                  })
-                  await onReload()
-                })
-              }
-
-              return (
-                <Row key={item.id} className="mod-row" data-market-id={item.id}>
-                  <span className="module-icon">{moduleIcon(item.category, item)}</span>
-                  <div className="mod-row-main">
-                    <div className="mod-row-title-line">
-                      <span className="mod-row-name">{item.name}</span>
-                      <span className="mod-row-ver mono">v{item.latestVersion}</span>
-                    </div>
-                    <div className="mod-row-desc">{item.description || '暂无说明。'}</div>
-                  </div>
-                  <div className="mod-row-actions">
-                    {!item.installed ? (
-                      <Button variant="primary" disabled={busy} onClick={handleAction}>
-                        安装
-                      </Button>
-                    ) : hasUpdate ? (
-                      <Button variant="primary" disabled={busy} onClick={handleAction}>
-                        更新
-                      </Button>
-                    ) : (
-                      <Button disabled>已安装</Button>
-                    )}
-                  </div>
-                </Row>
-              )
-            })}
+            {list.rows.map(row => (
+              <MarketRow
+                key={row.item.id}
+                item={row.item}
+                offer={row.offer}
+                action={row.action}
+                busy={list.busy}
+                onInstall={() => list.install(row)}
+              />
+            ))}
           </GroupedList>
         </Panel>
       )}
