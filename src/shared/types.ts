@@ -461,6 +461,8 @@ export interface ModuleRequest {
   answeredBy: string | null
   cancelledBy: string | null
   updatedAt: string
+  /** The holder whose call to the module asked; null when the module asked on its own. */
+  requester: string | null
 }
 
 /** `gateToken` lets the holder send input through the console backend directly; boardd uses it for its own input. */
