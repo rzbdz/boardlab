@@ -13,6 +13,7 @@ Vitest suites (`*.spec.ts`), run with `pnpm test`. They run against fake hardwar
 | `modules.spec.ts` | Module loading, exclusive groups, installs, sources, files and firmware. |
 | `module-*.spec.ts`, `firmware-scan.spec.ts`, `external-*.spec.ts`, `serial-mux-module.spec.ts`, `power-providers.spec.ts` | One module contract or bridge each, mostly with a real module process from `fakes/`; they run without the hub. |
 | `reverse-proxy.spec.ts` | `--origin` and `--base-path`: paths, Host and Origin checks, `/mcp`, and the options of `boards serve`. |
+| `request-targets.spec.ts` | Raw requests with targets the URL parser refuses or misreads, on a TCP listener, the Unix socket and below a base path. |
 | `remote-peer.spec.ts` | Two boardd instances sharing boards through the peer module. The people-and-agents test needs remote-peer 0.2.0 and says so when it skips. |
 | `mcp.spec.ts`, `mcp-safety.spec.ts` | The MCP server; see [`src/server/mcp/AGENTS.md`](../src/server/mcp/AGENTS.md). |
 | `updates.spec.ts` | Self-update on temporary git repositories; module updates and the offer a module follows when several sources offer it. |
