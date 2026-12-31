@@ -158,6 +158,12 @@ export function createApi(service: BoardService, basePath = '', compat: { modern
       channel: body?.channel === 'stable' || body?.channel === 'preview' ? body.channel : undefined,
     }),
     'GET /api/modules': () => ({ modules: service.modules() }),
+    'GET /api/modules/requests': ({ caller }) => ({ requests: service.pendingModuleRequests(caller.holder) }),
+    'POST /api/modules/requests/answer': ({ body, caller }) => {
+      if (typeof body.answer !== 'string') throw new BoardError('invalid', 'answer 要是字符串')
+      return service.answerModuleRequest(caller.holder, required(body.id, 'id'), body.answer)
+    },
+    'POST /api/modules/requests/cancel': ({ body, caller }) => service.cancelModuleRequest(caller.holder, required(body.id, 'id')),
     'GET /api/module': ({ query }) => service.module(required(query.get('id'), 'id')),
     'POST /api/modules/toggle': ({ body, caller }) => service.toggleModule(caller.holder, required(body.id, 'id'), typeof body.enabled === 'boolean' ? body.enabled : undefined),
     'GET /api/modules/config': ({ query }) => service.moduleConfig(required(query.get('id'), 'id')),

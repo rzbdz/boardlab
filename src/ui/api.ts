@@ -1,5 +1,5 @@
 /** Browser access to boardd's loopback API. The page acts as the local user, so it never handles lease tokens. */
-import type { BoardDetail, FastbootStatus, HistoryResponse, LocalModulePreview, LockResult, MarketModule, ModuleConfigState, ModuleInfo, ModuleSource, ModuleSyncSettings, ModuleUiFileState, Scan, SendResult, Slot, State, UpdateChannel, UpdatesSummary, UpgradeResult } from '../shared/types.ts'
+import type { BoardDetail, FastbootStatus, HistoryResponse, LocalModulePreview, LockResult, MarketModule, ModuleConfigState, ModuleInfo, ModuleRequest, ModuleSource, ModuleSyncSettings, ModuleUiFileState, Scan, SendResult, Slot, State, UpdateChannel, UpdatesSummary, UpgradeResult } from '../shared/types.ts'
 
 export class ApiError extends Error { constructor(readonly status: number, message: string) { super(message) } }
 
@@ -148,6 +148,9 @@ export const api = {
   upgradeBoardlab: (channel?: UpdateChannel) => call<UpgradeResult>('POST', '/api/updates/upgrade', channel ? { channel } : {}),
   previewDebugAction: (action: string, body?: Record<string, unknown>) => call<unknown>('POST', `/api/preview/debug/${action}`, body ?? {}),
   modules: () => call<{ modules: ModuleInfo[] }>('GET', '/api/modules'),
+  moduleRequests: () => call<{ requests: ModuleRequest[] }>('GET', '/api/modules/requests'),
+  answerModuleRequest: (id: string, answer: string) => call<ModuleRequest>('POST', '/api/modules/requests/answer', { id, answer }),
+  cancelModuleRequest: (id: string) => call<ModuleRequest>('POST', '/api/modules/requests/cancel', { id }),
   module: (id: string) => call<ModuleInfo>('GET', `/api/module?id=${encodeURIComponent(id)}`),
   toggleModule: (id: string, enabled?: boolean) => call<ModuleInfo>('POST', '/api/modules/toggle', { id, enabled }),
   moduleConfig: (id: string) => call<ModuleConfigState>('GET', `/api/modules/config?id=${encodeURIComponent(id)}`),

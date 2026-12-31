@@ -40,6 +40,9 @@ const USAGE = `用法：boards <命令> [参数] [--json] [--as <持有人>]
   mcp [--as <持有人>] [--state-dir <dir>]   启动 MCP stdio 服务（供 Agent 接入）
   mcp config [--port ${DEFAULT_PORT}] [--base-path <路径>]   打印 MCP 客户端接入配置（stdio 与 HTTP）；
                                        boardd 带 --origin 或 --base-path 启动时，HTTP 的 /mcp 需要 BOARDS_MCP_TOKEN
+  requests                             列出待回答的模块请求
+  requests answer <id> [回答] [--choice <序号|选项>]   回答一条模块请求（仅限人）
+  requests cancel <id>                 取消一条模块请求（仅限人）
   remove <board> | export
   serve [--port ${DEFAULT_PORT}] [--host <额外监听地址,…>] [--origin <安全来源>] [--base-path <路径>] [--state-dir <dir>] [--frontend <模块 ID>]
 
@@ -480,6 +483,10 @@ export async function main(argv: string[]) {
       if (ch && ch !== 'stable' && ch !== 'preview') throw new Error('--channel 必须是 stable 或 preview')
       const res = await client.upgradeBoardlab(ch as 'stable' | 'preview' | undefined)
       return out(res, () => console.log(res.message))
+    }
+    case 'requests': {
+      const { runRequests } = await import('./requests.ts')
+      return runRequests(client, rest, flag, json)
     }
     case 'remove': await client.removeBoard(need().board); return out({ ok: true }, () => console.log(`已移除 ${need().board}`))
     case 'export': return process.stdout.write(await client.exportToml())

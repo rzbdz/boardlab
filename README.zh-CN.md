@@ -178,6 +178,7 @@ WantedBy=default.target
 - **模块** — 按名称、说明或契约搜索已安装模块和模块市场、同步模块源、添加自定义源、链接本地开发目录，并在模块详情面板中配置模块参数、自定义脚本槽位或替换内置固件文件。
 - **设置** — 切换 BoardLab 的 `stable` / `preview` 更新通道、执行安全升级，以及配置模块源后台定时同步。BoardLab 更新检查和模块源手动同步分别执行并显示结果。
 - **身份与外观** — 点击右上角用户菜单可设置当前浏览器的显示名称（用于区分拿锁与排队身份），以及切换浅色、深色或跟随系统主题。
+- **待回答的模块请求** — 已启用模块声明 `module.request-answer@1` 并向人发起请求时，页面顶部会显示提示语和可选回答，人可以直接选择、填写文本或取消；Agent 不能代为回答。
 
 ### 命令行客户端
 
@@ -199,6 +200,8 @@ WantedBy=default.target
 | `boards slot set <n> --module <模块ID> [...]` | 新建或修改由控制模块管理的槽位（`boards slot remove <n>` 删除） |
 | `boards scan` / `boards proposals [apply\|reject]` | 扫描槽位发现板卡；查看、应用或忽略改动建议 |
 | `boards module <子命令>` | `list`、`sources`、`market`、`install`、`link`、`import`、`reload`、`uninstall` |
+| `boards requests [list]` | 列出等待人回答的模块请求 |
+| `boards requests answer <id> [回答] [--choice <序号\|选项>]` / `boards requests cancel <id>` | 回答或取消待处理的模块请求 *（仅限人类用户）* |
 | `boards updates [--check]` / `boards upgrade` | 检查 BoardLab 与模块可用更新；在全部无锁时升级 `boardd` |
 | `boards mcp` / `boards mcp config` | 启动 MCP `stdio` 桥接服务；打印客户端接入配置 |
 | `boards remove <板子>` / `boards export` | 移除已登记板卡；将当前板卡清单导出为 TOML |

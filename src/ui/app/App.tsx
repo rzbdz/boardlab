@@ -27,6 +27,7 @@ import { SettingsPage, settingsFeature } from '../features/settings/index.ts'
 import { ConfirmDialog } from './ConfirmDialog.tsx'
 import { ShellContext, type ConfirmOptions, type FeatureDescriptor, type SectionId } from './context.ts'
 import { IdentityDialog } from './IdentityDialog.tsx'
+import { ModuleRequestBanner } from './ModuleRequestBanner.tsx'
 import { ModuleTabPage } from './ModuleTabPage.tsx'
 import { type NavItem } from './SectionNav.tsx'
 import { parseHash, sectionHash } from './navigation.ts'
@@ -321,6 +322,7 @@ export function App() {
               refresh,
             }}
           >
+            <ModuleRequestBanner />
             {activeModuleTab ? (
               <ModuleTabPage
                 moduleId={activeModuleTab.moduleId}

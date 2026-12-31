@@ -70,6 +70,8 @@ export const ACTION_LABELS: Record<string, string> = {
   'module-enable': '启用模块',
   'module-disable': '禁用模块',
   'module-action': '执行模块动作',
+  'module-request-answer': '回答模块请求',
+  'module-request-cancel': '取消模块请求',
   'module-mcp': '模块 MCP 调用',
   'module-install': '安装模块',
   'module-uninstall': '卸载模块',
