@@ -17,6 +17,7 @@
  */
 
 import type { Board, BoardMode, BoardRemote, BoardRemotePermissions, Chip, Lease, LeaseStatus, Waiter } from '../../shared/types.ts'
+import { isHolder } from '../../shared/holder.ts'
 
 export interface ExternalBoardsSnapshot {
   boards: Board[]
@@ -49,6 +50,18 @@ function label(input: Fields): string {
   return typeof input.name === 'string' && input.name ? JSON.stringify(input.name) : 'without a name'
 }
 
+/**
+ * A holder an external module reports may carry the module's own wrapper around the holder boardd gave it (boardctrl
+ * leases its board as `boardlab:<holder>` so its own renewals can be told apart). Boardd's holders have no such
+ * prefix: strip it when what remains is a boardlab holder, so the lease a module reports is the lease boardd gave.
+ */
+const MODULE_HOLDER_PREFIX = 'boardlab:'
+export function unwrapModuleHolder(holder: string): string {
+  if (!holder.startsWith(MODULE_HOLDER_PREFIX)) return holder
+  const inner = holder.slice(MODULE_HOLDER_PREFIX.length)
+  return isHolder(inner) ? inner : holder
+}
+
 function parseChip(value: unknown, board: string): Chip | null {
   const input = record(value)
   const die = text(input?.die)
@@ -73,12 +86,13 @@ function parseWaiter(value: unknown, board: string): Waiter | null {
   const input = record(value)
   const holder = text(input?.holder)
   if (!input || !holder) return null
-  return { ...input, id: str(input.id) ?? '', board, holder, purpose: str(input.purpose) ?? '', queuedAt: str(input.queuedAt) ?? '' }
+  return { ...input, id: str(input.id) ?? '', board, holder: unwrapModuleHolder(holder), purpose: str(input.purpose) ?? '', queuedAt: str(input.queuedAt) ?? '' }
 }
 
 function parseLease(input: Fields, board: string): Lease | null {
-  const holder = text(input.holder)
-  if (!holder) return null
+  const raw = text(input.holder)
+  if (!raw) return null
+  const holder = unwrapModuleHolder(raw)
   return {
     ...input,
     id: str(input.id) ?? '',
