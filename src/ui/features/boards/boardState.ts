@@ -38,34 +38,6 @@ export interface BoardRowMeta {
   glyphText: string
 }
 
-export interface BoardArtwork {
-  key: string
-  large: string
-  icon: string
-}
-
-const BOARD_ARTWORK: Record<string, BoardArtwork> = {
-  generic: { key: 'generic', large: 'assets/board-generic.svg', icon: 'assets/board-generic.svg' },
-  compact: { key: 'compact', large: 'assets/board-compact.svg', icon: 'assets/board-compact.svg' },
-  carrier: { key: 'carrier', large: 'assets/board-carrier.svg', icon: 'assets/board-carrier.svg' },
-  evb: { key: 'evb', large: 'assets/board-evb.svg', icon: 'assets/board-evb.svg' },
-  compute: { key: 'compute', large: 'assets/board-compute.svg', icon: 'assets/board-compute.svg' },
-}
-
-const normalized = (value: string) => value.toLowerCase().replace(/[^a-z0-9]/g, '')
-
-/** Select artwork from public board identity fields, with a safe generic fallback for unknown products. */
-export function boardArtwork(product: string | null | undefined, soc?: string | null): BoardArtwork {
-  if (!product) return BOARD_ARTWORK.generic
-  const model = normalized(product)
-  const family = normalized(soc ?? '')
-  if (model.includes('musecard') && (!family || family.startsWith('k1'))) return BOARD_ARTWORK.compute
-  if ((model.includes('bapif3') || model.includes('bpif3')) && (!family || family.startsWith('k1'))) return BOARD_ARTWORK.compact
-  if ((model.includes('picodeb1') || model.includes('com260')) && (!family || family.startsWith('k3'))) return BOARD_ARTWORK.carrier
-  if (model.includes('evb') && !model.includes('k1') && (!family || family.startsWith('k3'))) return BOARD_ARTWORK.evb
-  return BOARD_ARTWORK.generic
-}
-
 export function boardProblem(board: Board): string | null {
   if (board.remote && !board.remote.connected) return '远端已断连'
   if (!board.chips.length) return '没有登记串口'
@@ -74,49 +46,6 @@ export function boardProblem(board: Board): string | null {
   const gate = board.chips.find(c => c.online && c.gateError)
   if (gate) return `${gate.die} 串口闸门未生效`
   return null
-}
-
-/** Short visual identity used by Modern board cards and the board detail header. */
-export function boardCardInitials(board: Board, fallback: string): string {
-  const compact = board.name.replace(/[^a-z0-9]/gi, '').slice(0, 2)
-  return (compact || fallback).toUpperCase()
-}
-
-/** Stable colour variation for the card identity mark, independent of lease state. */
-export function boardCardPalette(board: Board): `palette-${1 | 2 | 3 | 4 | 5 | 6}` {
-  let hash = 0
-  for (const character of board.name) hash = (hash * 31 + character.charCodeAt(0)) >>> 0
-  return `palette-${(hash % 6) + 1}` as `palette-${1 | 2 | 3 | 4 | 5 | 6}`
-}
-
-export interface BoardHostCardGroup {
-  key: string
-  label: string
-  boards: Board[]
-}
-
-export function boardHostLabel(board: Board): string {
-  return board.remote?.peerLabel ?? '本机工作台'
-}
-
-/** Group cards by the host shown in the Modern board wall, preserving stable slot order. */
-export function groupBoardsByHost(boards: Board[]): BoardHostCardGroup[] {
-  const groups = new Map<string, BoardHostCardGroup>()
-  for (const board of boards) {
-    const key = boardHostLabel(board)
-    const group = groups.get(key) ?? { key, label: key, boards: [] }
-    group.boards.push(board)
-    groups.set(key, group)
-  }
-  return [...groups.values()]
-    .map(group => ({
-      ...group,
-      boards: [...group.boards].sort((a, b) =>
-        ((a.remote?.remoteSlot ?? a.slot ?? Infinity) - (b.remote?.remoteSlot ?? b.slot ?? Infinity))
-        || a.name.localeCompare(b.name),
-      ),
-    }))
-    .sort((a, b) => a.label.localeCompare(b.label))
 }
 
 export function getBoardRowMeta(board: Board, slots: Slot[], you: string): BoardRowMeta {

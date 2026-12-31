@@ -72,7 +72,6 @@ export class FakeNode extends FakeEventTarget {
   constructor(readonly nodeType: number, readonly nodeName: string, readonly ownerDocument: FakeDocument | null) {
     super()
   }
-  get children(): FakeElement[] { return this.childNodes.filter((child): child is FakeElement => child instanceof FakeElement) }
   dispatchEvent(event: FakeEvent): boolean {
     dispatch(this, event)
     return !event.defaultPrevented
@@ -213,15 +212,10 @@ export const fakeLocation = {
 const fakeWindow = Object.assign(new FakeEventTarget(), {
   document: fakeDocument,
   location: fakeLocation,
-  history: {
-    pushState: (_state: unknown, _title: string, url: string) => { fakeLocation.hash = url.startsWith('#') ? url : '' },
-    replaceState: (_state: unknown, _title: string, url: string) => { fakeLocation.hash = url.startsWith('#') ? url : '' },
-  },
+  history: { replaceState: (_state: unknown, _title: string, url: string) => { fakeLocation.hash = url.startsWith('#') ? url : '' } },
   localStorage: new MemoryStorage(),
   sessionStorage: new MemoryStorage(),
   matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
-  getComputedStyle: () => ({ columnGap: '4px' }),
-  ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
   HTMLIFrameElement: class {},
   innerWidth: 1280,
   innerHeight: 800,
@@ -242,8 +236,6 @@ for (const [name, value] of Object.entries({
   EventSource: FakeEventSource,
   KeyboardEvent: FakeKeyboardEvent,
   MutationObserver: class { observe() {} disconnect() {} },
-  ResizeObserver: fakeWindow.ResizeObserver,
-  getComputedStyle: fakeWindow.getComputedStyle,
   IS_REACT_ACT_ENVIRONMENT: true,
 })) Object.defineProperty(globalThis, name, { value, configurable: true, writable: true })
 

@@ -79,7 +79,6 @@ await build({
 await copyFile('src/ui/index.html', `${uiDir}/index.html`)
 await copyDir('src/ui/styles', `${uiDir}/styles`)
 await copyDir('src/ui/fonts', `${uiDir}/fonts`)
-await copyDir('src/ui/assets', `${uiDir}/assets`)
 // The Modern workbench frontend (the better-boardlab Modern build) ships beside SimpleUI as a second built-in frontend.
 await cp('builtin/modern', 'dist/builtin/modern', { recursive: true })
 console.log('Built the boards CLI, its client and the web page.')

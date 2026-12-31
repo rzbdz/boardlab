@@ -4,15 +4,6 @@ export type BoardSheetTab = 'overview' | 'conn' | 'logs' | 'console' | `console:
 /** One console tab of the board sheet: the built-in console, or the view of a console module. */
 export type BoardConsoleTab = { key: 'console' | `console:${string}`, label: string, view?: { moduleId: string, entry: string } }
 
-export type BoardDetailStage = 'overview' | 'console' | 'logs' | 'connection'
-
-export function boardDetailStage(tab: BoardSheetTab): BoardDetailStage {
-  if (tab === 'logs') return 'logs'
-  if (tab === 'conn') return 'connection'
-  if (tab === 'console' || tab.startsWith('console:')) return 'console'
-  return 'overview'
-}
-
 const isBackend = (module: ModuleInfo) => Boolean(module.manifest.capabilities?.includes('console-backend'))
 
 export function boardConsoleTabs(modules: ModuleInfo[], canConsole: boolean): BoardConsoleTab[] {
