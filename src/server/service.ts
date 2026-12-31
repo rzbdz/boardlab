@@ -124,8 +124,10 @@ export class BoardService {
       onConsoleBackendReady: () => { void this.handleConsoleBackendReady() },
       onRequestAudit: ({ action, actor, request }) => {
         const detail = `${request.moduleId}:${request.id}`
-        if (action === 'answer') this.record(actor, null, 'module-request-answer', detail, true, `已回答：${request.answer ?? ''}`)
-        else this.record(actor, null, 'module-request-cancel', detail, true, '已取消模块请求')
+        const asker = request.requester ? `（请求方：${request.requester}）` : ''
+        if (action === 'answer') this.record(actor, null, 'module-request-answer', detail, true, `已回答：${request.answer ?? ''}${asker}`)
+        else if (action === 'withdraw') this.record(actor, null, 'module-request-cancel', detail, true, '已撤回模块请求')
+        else this.record(actor, null, 'module-request-cancel', detail, true, `已取消模块请求${asker}`)
       },
     })
     const resolveConsole = options.console ?? (() => this.modulesManager.activeConsoleBackend())
@@ -1757,7 +1759,7 @@ export class BoardService {
           ...(typeof tool.idempotentHint === 'boolean' ? { idempotentHint: tool.idempotentHint } : {}),
         },
       })),
-      callTool: (fullName, args, caller) => {
+      callTool: (fullName, args, caller, signal) => {
         const entry = this.modulesManager.listActiveMcpTools().find(item => item.fullName === fullName)
         if (!entry) return null
         return (async () => {
@@ -1774,7 +1776,7 @@ export class BoardService {
               caller: { holder: caller.holder },
               config: this.modulesManager.getConfig(entry.moduleId),
               lease,
-            })
+            }, signal)
             this.record(caller.holder, boardArg, 'module-mcp', `${entry.moduleId}:${entry.tool.name}`, true)
             return res
           } catch (err) {

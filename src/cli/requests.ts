@@ -1,14 +1,22 @@
 /** `boards requests`: list, answer and cancel pending module requests as a person. */
 import type { BoardsClient } from '../shared/client.ts'
+import { describeHolder } from '../shared/holder.ts'
 import type { ModuleRequest } from '../shared/types.ts'
 
-export function printRequests(requests: ModuleRequest[]) {
+/** Who asked, relative to the CLI's own holder `you`: 「你的 claude 提问」, or nothing when the module asked on its own. */
+function askerText(request: ModuleRequest, you?: string): string {
+  if (!request.requester) return ''
+  const label = describeHolder(request.requester, you).label
+  return `  ${label}${/[A-Za-z0-9]$/.test(label) ? ' ' : ''}提问`
+}
+
+export function printRequests(requests: ModuleRequest[], you?: string) {
   if (!requests.length) return console.log('没有待回答的模块请求')
   for (const request of requests) {
     const choices = request.choices.length ? `可选：${request.choices.map((choice, index) => `${index + 1}. ${choice}`).join('；')}` : '填写回答'
     // The prompt can span several lines; indent each under its request so the next request still stands out.
     const prompt = request.prompt.split(/\r?\n/).map(line => `  ${line}`).join('\n')
-    console.log(`${request.id}  ${request.moduleId}  到期 ${request.expiresAt}\n${prompt}\n  ${choices}`)
+    console.log(`${request.id}  ${request.moduleId}${askerText(request, you)}  到期 ${request.expiresAt}\n${prompt}\n  ${choices}`)
   }
 }
 
@@ -39,7 +47,7 @@ export async function runRequests(
   const sub = rest[0] ?? 'list'
   if (sub === 'list') {
     const res = await client.moduleRequests()
-    return out(res, () => printRequests(res.requests))
+    return out(res, () => printRequests(res.requests, client.holder))
   }
   if (sub === 'answer') {
     const id = rest[1]

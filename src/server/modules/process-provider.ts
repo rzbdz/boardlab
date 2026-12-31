@@ -14,7 +14,8 @@ export class ProcessProvider implements Provider {
   readonly contracts: string[]
   private process: ChildProcess | null = null
   private nextId = 1
-  private pending = new Map<string | number, { resolve: (res: unknown) => void, reject: (err: Error) => void, timer: NodeJS.Timeout }>()
+  /** Calls waiting for the module's answer; `caller` is the holder a contract or MCP tool call carries. */
+  private pending = new Map<string | number, { resolve: (res: unknown) => void, reject: (err: Error) => void, timer: NodeJS.Timeout, caller?: string }>()
   private stopped = false
   private readonly onNotification?: (method: string, params: Record<string, unknown>) => void
   private readonly onRequest?: (method: string, params: Record<string, unknown>) => Promise<unknown> | unknown
@@ -59,6 +60,12 @@ export class ProcessProvider implements Provider {
 
   get pid(): number | null {
     return this.process?.pid ?? null
+  }
+
+  /** Whether `holder` has a contract or MCP tool call to this module that has not been answered yet. */
+  hasCallFrom(holder: string): boolean {
+    for (const call of this.pending.values()) if (call.caller === holder) return true
+    return false
   }
 
   start(): void {
@@ -225,7 +232,7 @@ export class ProcessProvider implements Provider {
         }, { once: true })
       }
 
-      this.pending.set(id, { resolve, reject, timer })
+      this.pending.set(id, { resolve, reject, timer, caller: call.caller.holder })
       this.writeRequest(id, request)
     })
   }
@@ -260,6 +267,7 @@ export class ProcessProvider implements Provider {
       config: Record<string, unknown>
       lease: { holder: string, purpose: string } | null
     },
+    signal?: AbortSignal,
   ): Promise<unknown> {
     if (!this.running) {
       if (!this.stopped) this.start()
@@ -277,7 +285,15 @@ export class ProcessProvider implements Provider {
         this.pending.delete(id)
         reject(new KernelError('failed', `模块 MCP 工具 ${name} 调用超时`))
       }, 30_000)
-      this.pending.set(id, { resolve, reject, timer })
+      // The agent gave up waiting (its connection closed): stop waiting and tell the module, which decides what to keep.
+      signal?.addEventListener('abort', () => {
+        if (!this.pending.has(id)) return
+        clearTimeout(timer)
+        this.pending.delete(id)
+        this.sendNotification('$/cancelRequest', { id })
+        reject(new KernelError('cancelled', '调用已取消'))
+      }, { once: true })
+      this.pending.set(id, { resolve, reject, timer, caller: params.caller.holder })
       this.writeRequest(id, request)
     })
   }

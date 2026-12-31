@@ -17,6 +17,7 @@ interface RequestRow {
   answered_by: string | null
   cancelled_by: string | null
   updated_at: string
+  requester: string | null
 }
 
 export const MODULE_REQUEST_LIMITS = {
@@ -39,7 +40,7 @@ const endedError = (status: string) => new BoardError('conflict', `请求${ENDED
 const asRequest = (row: RequestRow): ModuleRequest => ({
   id: row.id, moduleId: row.module_id, prompt: row.prompt, choices: JSON.parse(row.choices) as string[],
   status: row.status, answer: row.answer, createdAt: row.created_at, expiresAt: row.expires_at,
-  answeredBy: row.answered_by, cancelledBy: row.cancelled_by, updatedAt: row.updated_at,
+  answeredBy: row.answered_by, cancelledBy: row.cancelled_by, updatedAt: row.updated_at, requester: row.requester ?? null,
 })
 
 export class ModuleRequestStore {
@@ -56,14 +57,18 @@ export class ModuleRequestStore {
         expires_at TEXT NOT NULL,
         answered_by TEXT,
         cancelled_by TEXT,
-        updated_at TEXT NOT NULL
+        updated_at TEXT NOT NULL,
+        requester TEXT
       );
       CREATE INDEX IF NOT EXISTS module_requests_pending ON module_requests(status, expires_at);
       CREATE INDEX IF NOT EXISTS module_requests_owner ON module_requests(module_id, created_at);
     `)
+    // Databases from before requests named who asked get the column empty, so their requests read as the module's own.
+    const columns = this.db.prepare('PRAGMA table_info(module_requests)').all().map(row => String(row.name))
+    if (!columns.includes('requester')) this.db.exec('ALTER TABLE module_requests ADD COLUMN requester TEXT')
   }
 
-  create(moduleId: string, input: { prompt: string, choices?: string[], timeoutMs?: number }, now = Date.now()): ModuleRequest {
+  create(moduleId: string, input: { prompt: string, choices?: string[], timeoutMs?: number, requester?: string | null }, now = Date.now()): ModuleRequest {
     if (!input.prompt.trim()) throw new BoardError('invalid', '请求提示词不能为空')
     if (Buffer.byteLength(input.prompt) > MODULE_REQUEST_LIMITS.maxPromptBytes) {
       throw new BoardError('invalid', `请求提示词超过大小限制（最多 ${MODULE_REQUEST_LIMITS.maxPromptBytes} 字节）`)
@@ -95,10 +100,10 @@ export class ModuleRequestStore {
       }
       const request: ModuleRequest = {
         id: randomUUID(), moduleId, prompt: input.prompt, choices, status: 'pending', answer: null,
-        createdAt, expiresAt, answeredBy: null, cancelledBy: null, updatedAt: createdAt,
+        createdAt, expiresAt, answeredBy: null, cancelledBy: null, updatedAt: createdAt, requester: input.requester ?? null,
       }
-      this.db.prepare(`INSERT INTO module_requests(id,module_id,prompt,choices,status,answer,created_at,expires_at,answered_by,cancelled_by,updated_at)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?)`).run(request.id, moduleId, request.prompt, JSON.stringify(choices), request.status, null, createdAt, expiresAt, null, null, createdAt)
+      this.db.prepare(`INSERT INTO module_requests(id,module_id,prompt,choices,status,answer,created_at,expires_at,answered_by,cancelled_by,updated_at,requester)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`).run(request.id, moduleId, request.prompt, JSON.stringify(choices), request.status, null, createdAt, expiresAt, null, null, createdAt, request.requester)
       return request
     })
   }

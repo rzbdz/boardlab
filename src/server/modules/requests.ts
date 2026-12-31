@@ -2,7 +2,7 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { contractFor } from '../../contracts/index.ts'
 import { validate } from '../../contracts/schema.ts'
-import { isPerson } from '../../shared/holder.ts'
+import { isHolder, isPerson } from '../../shared/holder.ts'
 import type { ModuleRequest } from '../../shared/types.ts'
 import { BoardError } from '../errors.ts'
 import { ModuleRequestStore } from './request-store.ts'
@@ -14,9 +14,12 @@ export interface ModuleRequestCallbacks {
   notify: (moduleId: string, request: ModuleRequest) => void
   /** Tells listeners that a collection changed without a single request notification. */
   changed: () => void
-  /** Records an answer or a user cancellation in the history. */
-  audit: (event: { action: 'answer' | 'cancel', actor: string, request: ModuleRequest }) => void
+  /** Records an answer, a person's cancellation or a withdrawal through the module in the history. */
+  audit: (event: ModuleRequestAudit) => void
 }
+
+/** `withdraw` is a module cancelling its own request; its actor is the requester when there is one. */
+export interface ModuleRequestAudit { action: 'answer' | 'cancel' | 'withdraw', actor: string, request: ModuleRequest }
 
 export class ModuleRequestBroker {
   readonly store: ModuleRequestStore
@@ -49,8 +52,11 @@ export class ModuleRequestBroker {
     this.expiryTimer = null
   }
 
-  /** Handles a module's `module.request-answer@1/<action>` JSON-RPC request. */
-  handleModuleRequest(moduleId: string, action: string, params: Record<string, unknown>, allowed: boolean): unknown {
+  /**
+   * Handles a module's `module.request-answer@1/<action>` JSON-RPC request. `inCall` tells whether a holder has a call to
+   * this module in progress; only such a holder may be named as the requester, so a module cannot speak for anybody else.
+   */
+  handleModuleRequest(moduleId: string, action: string, params: Record<string, unknown>, allowed: boolean, inCall: (holder: string) => boolean = () => false): unknown {
     if (!allowed) {
       throw new BoardError('forbidden', `模块 ${moduleId} 无权使用 ${MODULE_REQUEST_CONTRACT}：请确认模块已启用，并在 manifest 的 contracts 中声明 ${MODULE_REQUEST_CONTRACT}。`)
     }
@@ -62,7 +68,12 @@ export class ModuleRequestBroker {
     if (errors.length) throw new BoardError('invalid', errors.map(error => `${error.path} ${error.message}`).join('，'))
     this.expire()
     if (action === 'create') {
+      const requester = typeof input.requester === 'string' ? input.requester : null
+      if (requester !== null && (!isHolder(requester) || !inCall(requester))) {
+        throw new BoardError('forbidden', `模块 ${moduleId} 不能以 ${requester} 的名义提问：requester 只能是正在调用该模块的持有人（本次调用的 caller.holder），否则请省略 requester。`)
+      }
       const request = this.store.create(moduleId, {
+        requester,
         prompt: String(input.prompt),
         ...(Array.isArray(input.choices) ? { choices: input.choices as string[] } : {}),
         ...(typeof input.timeoutMs === 'number' ? { timeoutMs: input.timeoutMs } : {}),
@@ -74,7 +85,7 @@ export class ModuleRequestBroker {
     const request = this.store.cancel(String(input.id), moduleId)
     if (request) {
       this.callbacks.notify(moduleId, request)
-      if (request.status === 'cancelled') this.callbacks.audit({ action: 'cancel', actor: moduleId, request })
+      if (request.status === 'cancelled') this.callbacks.audit({ action: 'withdraw', actor: request.requester ?? moduleId, request })
     }
     return request
   }

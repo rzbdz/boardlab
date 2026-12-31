@@ -30,8 +30,7 @@ import { ModuleStateStore, MODULE_STATE_CONTRACT } from './state-store.ts'
 import { MODULE_EVENTS_CONTRACT, moduleEventEnvelope, parseModuleEventTypes, type ModuleEventType } from './events.ts'
 import { RestartScheduler, type RestartOptions } from './restart.ts'
 import type { ModuleInfo, ModuleManifest, ModuleMcpTool, ModuleUiAction } from './types.ts'
-import type { ModuleRequest } from './request-store.ts'
-import { ModuleRequestBroker, MODULE_REQUEST_CONTRACT } from './requests.ts'
+import { ModuleRequestBroker, MODULE_REQUEST_CONTRACT, type ModuleRequestAudit } from './requests.ts'
 
 /** Exclusive resource groups a module belongs to. At most one enabled module may hold each group. */
 export function moduleExclusiveGroups(manifest: Pick<ModuleManifest, 'capabilities' | 'exclusiveGroup'>): string[] {
@@ -81,7 +80,7 @@ export interface ModuleManagerOptions {
   /** Delays and clock for restarting event subscribers whose process ended. */
   restart?: RestartOptions
   /** Callback fired after a module request is answered or cancelled, so the service can record it in history. */
-  onRequestAudit?: (event: { action: 'answer' | 'cancel', actor: string, request: ModuleRequest }) => void
+  onRequestAudit?: (event: ModuleRequestAudit) => void
 }
 
 export class ModuleManager {
@@ -101,7 +100,7 @@ export class ModuleManager {
   private socketPath: string | null
   private readonly onExternalEvent?: (event: BoardEvent) => void
   private readonly onConsoleBackendReady?: (moduleId: string) => void
-  private readonly onRequestAudit?: (event: { action: 'answer' | 'cancel', actor: string, request: ModuleRequest }) => void
+  private readonly onRequestAudit?: (event: ModuleRequestAudit) => void
   private readonly installedDir: string | null
   readonly marketplace: ModuleMarketplace | null
   readonly state: ModuleStateStore
@@ -171,7 +170,7 @@ export class ModuleManager {
     this.restarts.cancel(id)
     const provider: ProcessProvider = new ProcessProvider(manifest, dir, env, {
       onNotification: (method, params) => this.handleModuleNotification(id, method, params),
-      onRequest: (method, params) => this.handleModuleRequest(id, method, params),
+      onRequest: (method, params) => this.handleModuleRequest(id, method, params, provider),
       onStart: () => { if (this.modules.get(id)?.provider === provider) this.restarts.started(id) },
       onExit: () => {
         if (this.modules.get(id)?.provider !== provider) return
@@ -195,13 +194,13 @@ export class ModuleManager {
     void provider.stop().then(() => this.retiring.delete(provider))
   }
 
-  private handleModuleRequest(id: string, method: string, params: Record<string, unknown>): unknown {
+  private handleModuleRequest(id: string, method: string, params: Record<string, unknown>, provider: ProcessProvider): unknown {
     const [contract, action] = method.split('/')
     if (contract === MODULE_STATE_CONTRACT) return this.handleModuleStateRequest(id, action ?? '', params)
     if (contract === MODULE_REQUEST_CONTRACT) {
       const rec = this.modules.get(id)
       const allowed = Boolean(rec) && this.enabledSet.has(id) && rec!.manifest.contracts.some(offered => compatible(MODULE_REQUEST_CONTRACT, offered))
-      return this.requests.handleModuleRequest(id, action ?? '', params, allowed)
+      return this.requests.handleModuleRequest(id, action ?? '', params, allowed, holder => provider.hasCallFrom(holder))
     }
     throw new Error(`boardd 不支持模块请求 ${method}：模块只能请求 ${MODULE_STATE_CONTRACT}/get、put 和 delete。`)
   }
@@ -1034,11 +1033,12 @@ export class ModuleManager {
       config: Record<string, unknown>
       lease: { holder: string, purpose: string } | null
     },
+    signal?: AbortSignal,
   ): Promise<unknown> {
     const item = this.modules.get(moduleId)
     if (!item) throw new Error(`没有找到模块：${moduleId}`)
     if (!this.enabledSet.has(moduleId) || !item.provider) throw new Error(`模块 ${moduleId} 未启用`)
-    return item.provider.callMcpTool(toolName, params)
+    return item.provider.callMcpTool(toolName, params, signal)
   }
 
   /** Accepts only the actions the module declares in `ui.actions` or published with `$/uiActions`. */

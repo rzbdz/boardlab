@@ -72,7 +72,8 @@ export interface BoardMcpServerOptions {
 
 export interface DynamicToolAdapter {
   listTools(): McpToolDefinition[]
-  callTool(name: string, args: Record<string, unknown>, caller: { holder: string, token?: string | null }): Promise<unknown> | null
+  /** `signal` is aborted when the MCP client goes away before the answer. */
+  callTool(name: string, args: Record<string, unknown>, caller: { holder: string, token?: string | null }, signal?: AbortSignal): Promise<unknown> | null
 }
 
 export interface McpToolContext {
