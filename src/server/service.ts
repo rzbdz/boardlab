@@ -531,12 +531,24 @@ export class BoardService {
     if (!reason.trim()) throw new BoardError('invalid', '抢锁必须写明原因')
     const ext = this.externalOf(target)
     if (ext) {
+      const problem = this.externalStealProblem(ext.board)
+      if (problem) throw problem
+      if (ext.board.lease?.holder === holder) throw new BoardError('conflict', '你已经持有这把锁')
       const res = await this.runExternal(() => ext.bridge.steal(target, holder, reason, purpose))
       this.record(holder, target, 'steal', reason, true)
       this.changed(target)
       return res
     }
     return this.steal(target, holder, reason, purpose)
+  }
+
+  /** Why an external board cannot be stolen, or null when its remote permissions allow it. */
+  private externalStealProblem(board: Board): BoardError | null {
+    const remote = board.remote
+    if (!remote) return null
+    if (!remote.connected) return new BoardError('forbidden', '远端节点未连接，不能抢锁')
+    if (!remote.permissions.control || !remote.permissions.steal) return new BoardError('forbidden', '这块板不支持抢锁')
+    return null
   }
 
   private end(lease: Pick<Lease, 'id'>, status: Lease['status'], reason: string) {

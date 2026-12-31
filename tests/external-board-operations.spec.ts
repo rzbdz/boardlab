@@ -4,13 +4,18 @@
  * The module is `fakes/external-board-module.mjs`, installed by link like a local module; it answers 404 to any route
  * the protocol does not have, so a call on the wrong path fails here without the hub's remote-peer module.
  */
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { request } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { openDatabase } from '../src/server/db.ts'
+import { main } from '../src/cli/main.ts'
+import { serve } from '../src/server/http.ts'
 import { BoardService } from '../src/server/service.ts'
+import { BoardsClient, socketPathFor } from '../src/shared/client.ts'
+import { getBoardRowMeta } from '../src/ui/features/boards/boardState.ts'
+import { freePort } from './helpers/ports.ts'
 
 const BOARD = 'ext-s1'
 
@@ -29,7 +34,7 @@ async function waitFor(check: () => boolean, label: string): Promise<void> {
   }
 }
 
-async function start() {
+async function start(options: { steal?: boolean, permissions?: boolean, connected?: boolean } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'external-ops-'))
   cleanups.push(() => rmSync(root, { recursive: true, force: true }))
   const moduleDir = join(root, 'fake-lab')
@@ -37,7 +42,13 @@ async function start() {
   copyFileSync(new URL('./fakes/external-board-module.mjs', import.meta.url), join(moduleDir, 'index.mjs'))
   writeFileSync(join(moduleDir, 'manifest.json'), JSON.stringify({
     id: 'fake-lab', name: 'Fake Lab', category: 'lab', version: '0.1.0',
-    entry: `${process.execPath} index.mjs`, contracts: [], capabilities: ['external-boards'],
+    entry: [
+      process.execPath, 'index.mjs',
+      ...options.steal === false ? ['--no-steal'] : [],
+      ...options.permissions === false ? ['--no-permissions'] : [],
+      ...options.connected === false ? ['--disconnected'] : [],
+    ].join(' '),
+    contracts: [], capabilities: ['external-boards'],
   }))
   const db = openDatabase(join(root, 'boards.sqlite'))
   const service = new BoardService({
@@ -74,7 +85,27 @@ async function start() {
   /** The board's actions in boardd's history, oldest first, as `kind actor ok`. */
   const recorded = () => service.detail(BOARD).actions.slice().reverse().map(action => `${action.kind} ${action.actor} ${action.ok}`)
   await take()
-  return { service, take, recorded }
+  return { service, take, recorded, root }
+}
+
+/** Serves `service` on `root`'s socket, as `boards serve` does, for the HTTP API and the CLI. */
+async function serveOn(service: BoardService, root: string): Promise<void> {
+  const server = await serve(service, { port: await freePort(), socketPath: socketPathFor(root), uiDir: null })
+  cleanups.push(() => server.close())
+}
+
+/** Runs the `boards` CLI on `root` as `holder` and gives what it printed, or the error it ended with. */
+async function cli(root: string, holder: string, args: string[]): Promise<string> {
+  const lines: string[] = []
+  const log = vi.spyOn(console, 'log').mockImplementation((...parts: unknown[]) => { lines.push(parts.join(' ')) })
+  try {
+    await main([...args, '--state-dir', root, '--as', holder])
+    return lines.join('\n')
+  } catch (error) {
+    return `错误：${(error as Error).message}`
+  } finally {
+    log.mockRestore()
+  }
 }
 
 const post = (path: string, holder: string, body: Record<string, unknown>): Call => ({
@@ -105,7 +136,7 @@ describe('operations on an external board', () => {
     expect(carol).toMatchObject({ token: 'token-2', lease: { holder: 'user:carol', purpose: '抢锁' } })
     expect(await take()).toEqual([post('/boards/steal', 'user:carol', { holder: 'user:carol', reason: '紧急修复', purpose: '抢锁' })])
     await expect(service.stealTarget(BOARD, 'user:carol', '再抢')).rejects.toMatchObject({ code: 'conflict', message: '你已经持有这把锁' })
-    await take()
+    expect(await take()).toEqual([])
 
     // The lease token troy had is worth nothing after the steal.
     await expect(service.unlockTarget(BOARD, { holder: 'user:troy', token: troy.token })).rejects.toMatchObject({ code: 'locked', message: '锁令牌不对' })
@@ -115,6 +146,41 @@ describe('operations on an external board', () => {
     await waitFor(() => service.board(BOARD).lease === null, 'the lease to end')
 
     expect(recorded()).toEqual(['lock user:troy true', 'queue user:bob true', 'unqueue user:bob true', 'steal user:carol true', 'unlock user:carol true'])
+  }, 20_000)
+
+  it('refuses stealing without calling the module when the remote permissions lack steal or the lab is offline', async () => {
+    const cases = [
+      { options: { steal: false }, message: '这块板不支持抢锁' },
+      { options: { permissions: false }, message: '这块板不支持抢锁' },
+      { options: { connected: false }, message: '远端节点未连接，不能抢锁' },
+    ]
+    for (const { options, message } of cases) {
+      const { service, take, recorded, root } = await start(options)
+      expect(getBoardRowMeta(service.board(BOARD), [], 'user:carol').canSteal).toBe(false)
+      await expect(service.stealTarget(BOARD, 'user:carol', '紧急修复')).rejects.toMatchObject({ code: 'forbidden', message })
+
+      await serveOn(service, root)
+      await expect(new BoardsClient(socketPathFor(root), 'user:carol').steal(BOARD, '紧急修复')).rejects.toMatchObject({ status: 403, code: 'forbidden', message })
+      expect(await cli(root, 'user:carol', ['steal', BOARD, '--reason', '紧急修复'])).toBe(`错误：${message}`)
+      expect(await take()).toEqual([])
+      expect(recorded()).toEqual([])
+      expect(service.board(BOARD).lease).toBeNull()
+    }
+  }, 30_000)
+
+  it('refuses a steal by the holder of the lease without calling the module or writing the history', async () => {
+    const { service, take, recorded, root } = await start()
+    expect(getBoardRowMeta(service.board(BOARD), [], 'user:carol').canSteal).toBe(true)
+    await service.lock(BOARD, 'user:carol', '调内核')
+    await waitFor(() => service.board(BOARD).lease?.holder === 'user:carol', 'the lease to show')
+    await take()
+
+    await expect(service.stealTarget(BOARD, 'user:carol', '再抢')).rejects.toMatchObject({ code: 'conflict', message: '你已经持有这把锁' })
+    await serveOn(service, root)
+    await expect(new BoardsClient(socketPathFor(root), 'user:carol').steal(BOARD, '再抢')).rejects.toMatchObject({ status: 409, code: 'conflict', message: '你已经持有这把锁' })
+    expect(await cli(root, 'user:carol', ['steal', BOARD, '--reason', '再抢'])).toBe('错误：你已经持有这把锁')
+    expect(await take()).toEqual([])
+    expect(recorded()).toEqual(['lock user:carol true'])
   }, 20_000)
 
   it('resets, enters download mode and sends text with the lease token and fails with the module\'s error', async () => {
