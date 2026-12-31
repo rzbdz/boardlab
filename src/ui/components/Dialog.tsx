@@ -5,8 +5,30 @@ import { IconButton } from './Button.tsx'
 import { IconX } from './icons.tsx'
 import { useEscape } from './useEscape.ts'
 import { useReturnFocus } from './useReturnFocus.ts'
+import { overridable } from '../frontend/overridable.tsx'
 
-export function Dialog({
+export interface DialogHeaderProps {
+  title: string
+  description?: string
+  /** Closes the dialog; Escape and a click outside it close it as well, whatever the header shows. */
+  onClose: () => void
+}
+
+export const DialogHeader = overridable('DialogHeader', function DialogHeader({ title, description, onClose }: DialogHeaderProps) {
+  return (
+    <div className="modal-head">
+      <div>
+        <h2 className="modal-title">{title}</h2>
+        {description && <p className="modal-desc">{description}</p>}
+      </div>
+      <IconButton label="关闭" onClick={onClose}>
+        <IconX size={16} />
+      </IconButton>
+    </div>
+  )
+})
+
+export const Dialog = overridable('Dialog', function Dialog({
   title,
   description,
   size = 'sm',
@@ -35,19 +57,11 @@ export function Dialog({
       }}
     >
       <div ref={panelRef} tabIndex={-1} className={`modal-card ${sizeClass}`.trim()} role="dialog" aria-modal="true" aria-label={title}>
-        <div className="modal-head">
-          <div>
-            <h2 className="modal-title">{title}</h2>
-            {description && <p className="modal-desc">{description}</p>}
-          </div>
-          <IconButton label="关闭" onClick={onClose}>
-            <IconX size={16} />
-          </IconButton>
-        </div>
+        <DialogHeader title={title} description={description} onClose={onClose} />
         {children}
         <div className="modal-actions">{actions}</div>
       </div>
     </div>,
     document.body,
   )
-}
+})

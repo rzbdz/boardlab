@@ -1,5 +1,6 @@
 /** Segmented control for page-level and sheet-level tabs. */
 import type { ReactNode } from 'react'
+import { overridable } from '../frontend/overridable.tsx'
 
 export interface SegmentedOption<T extends string> {
   key: T
@@ -7,7 +8,7 @@ export interface SegmentedOption<T extends string> {
   count?: number
 }
 
-export function Segmented<T extends string>({
+export const Segmented = overridable('Segmented', function Segmented<T extends string>({
   options,
   value,
   onChange,
@@ -39,4 +40,4 @@ export function Segmented<T extends string>({
       ))}
     </div>
   )
-}
+})

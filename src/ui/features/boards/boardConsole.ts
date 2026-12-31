@@ -1,11 +1,12 @@
 import type { Board, ModuleInfo } from '../../../shared/types.ts'
 
 export type BoardSheetTab = 'overview' | 'conn' | 'logs' | 'console' | `console:${string}`
-type ConsoleTab = { key: 'console' | `console:${string}`, label: string, view?: { moduleId: string, entry: string } }
+/** One console tab of the board sheet: the built-in console, or the view of a console module. */
+export type BoardConsoleTab = { key: 'console' | `console:${string}`, label: string, view?: { moduleId: string, entry: string } }
 
 const isBackend = (module: ModuleInfo) => Boolean(module.manifest.capabilities?.includes('console-backend'))
 
-export function boardConsoleTabs(modules: ModuleInfo[], canConsole: boolean): ConsoleTab[] {
+export function boardConsoleTabs(modules: ModuleInfo[], canConsole: boolean): BoardConsoleTab[] {
   if (!canConsole) return []
   const views = modules.flatMap(module => {
     const view = module.manifest.ui?.consoleView
@@ -22,7 +23,7 @@ export function boardConsoleTabs(modules: ModuleInfo[], canConsole: boolean): Co
   }))
 }
 
-export function resolveBoardConsole(tabs: ConsoleTab[], tab: BoardSheetTab): ConsoleTab | undefined {
+export function resolveBoardConsole(tabs: BoardConsoleTab[], tab: BoardSheetTab): BoardConsoleTab | undefined {
   if (tab === 'console') return tabs[0]
   if (tab.startsWith('console:')) return tabs.find(item => item.key === tab) ?? tabs[0]
 }
@@ -55,7 +56,7 @@ export function boardActivationTab(mine: boolean, action: BoardConsoleAction | n
 }
 
 /** The tab the sheet shows: a console only while it can be opened, 日志 only while offered, else 概览. */
-export function resolveBoardSheetTab(tab: BoardSheetTab, consoleTabs: ConsoleTab[], logsOffered: boolean): BoardSheetTab {
+export function resolveBoardSheetTab(tab: BoardSheetTab, consoleTabs: BoardConsoleTab[], logsOffered: boolean): BoardSheetTab {
   const active = resolveBoardConsole(consoleTabs, tab)
   if (active) return active.key
   if (tab === 'conn' || (tab === 'logs' && logsOffered)) return tab

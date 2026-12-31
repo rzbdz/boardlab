@@ -34,8 +34,11 @@ export interface ModuleManifest {
     description?: string
     editMode?: boolean
     navTabs?: ModuleUiNavTab[]
-    /** Full workbench entry relative to the module's ui directory. */
-    frontend?: { version: 1, entry: string }
+    /**
+     * A workbench frontend (docs/frontend.md), paths relative to the module's ui directory: version 1 a page of its own
+     * with an HTML entry, version 2 a JavaScript module overriding parts of the bundled page, with optional style sheets.
+     */
+    frontend?: { version: 1, entry: string } | { version: 2, entry: string, styles?: string[] }
     consoleView?: ModuleUiConsoleView
     files?: ModuleUiFile[]
     fields?: ModuleUiField[]

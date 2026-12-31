@@ -6,6 +6,7 @@ import { basename, extname, join, resolve, sep } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import { HolderError, isHolder, normalizeHolder } from '../shared/holder.ts'
 import type { BoardEvent } from '../shared/types.ts'
+import { createFrontends } from './frontends.ts'
 import { BoardMcpServer } from './mcp/http-transport.ts'
 import type { BoardMcpServerOptions } from './mcp/types.ts'
 import { BoardError, stripAnsi, type BoardService } from './service.ts'
@@ -310,15 +311,6 @@ function serveStatic(uiDir: string, pathname: string, response: ServerResponse) 
   response.end(readFileSync(target))
 }
 
-function frontendEntryExists(dir: string, entry: string): boolean {
-  try {
-    const moduleRoot = realpathSync(dir)
-    const uiRoot = realpathSync(join(moduleRoot, 'ui'))
-    const file = realpathSync(join(uiRoot, entry))
-    return uiRoot.startsWith(moduleRoot + sep) && file.startsWith(uiRoot + sep) && statSync(file).isFile()
-  } catch { return false }
-}
-
 function serveModuleUi(service: BoardService, modId: string, relPath: string, response: ServerResponse) {
   const mod = service.modulesManager.get(modId)
   if (!mod || !mod.enabled) return send(response, 404, { error: `模块 ${modId} 未安装或未启用` })
@@ -395,36 +387,7 @@ export async function serve(service: BoardService, options: ServeOptions): Promi
   const behindProxy = Boolean(options.origin || basePath)
   const listenerKind = (host: string): 'loopback' | 'network' => !behindProxy && isLoopbackHost(host) ? 'loopback' : 'network'
 
-  const bundled = (() => {
-    if (!options.uiDir) return null
-    try {
-      const descriptor = JSON.parse(readFileSync(join(options.uiDir, '..', 'manifest.json'), 'utf8'))
-      const entry = descriptor.ui?.frontend
-      if (typeof descriptor.id === 'string' && descriptor.id && typeof descriptor.name === 'string'
-        && entry?.version === 1 && entry.entry === 'index.html') return { id: descriptor.id as string, name: descriptor.name as string, builtin: true }
-    } catch {
-      // Older builds may only include the web assets.
-    }
-    return null
-  })()
-
-  const workbench = (id: string): string | null => {
-    if (id === bundled?.id) return null
-    const mod = service.modulesManager.get(id)
-    const frontend = mod?.manifest.ui?.frontend
-    const root = mod?.enabled && service.modulesManager.getModuleDir(id)
-    return root && frontend?.version === 1 && frontendEntryExists(root, frontend.entry)
-      ? `./api/modules/${encodeURIComponent(id)}/ui/${frontend.entry}`
-      : null
-  }
-
-  const frontendList = () => [
-    ...(options.uiDir && existsSync(join(options.uiDir, 'index.html'))
-      ? [bundled ?? { id: '', name: 'SimpleUI', builtin: true }] : []),
-    ...service.modulesManager.list().filter(mod => workbench(mod.manifest.id)).map(mod => ({
-      id: mod.manifest.id, name: mod.manifest.name, builtin: false,
-    })),
-  ]
+  const frontends = createFrontends(service, options.uiDir, options.frontend)
 
   const handleFor = (listener: 'loopback' | 'network') => (request: IncomingMessage, response: ServerResponse) => {
     // Refuse rebinding hosts and cross-site writes.
@@ -452,7 +415,7 @@ export async function serve(service: BoardService, options: ServeOptions): Promi
     }
     if (request.method === 'GET' && pathname === '/api/frontends') {
       response.setHeader('Cache-Control', 'no-store')
-      return send(response, 200, { frontends: frontendList() })
+      return send(response, 200, frontends.list())
     }
     if (pathname.startsWith('/api/')) {
       if (options.extraHandler) {
@@ -465,8 +428,9 @@ export async function serve(service: BoardService, options: ServeOptions): Promi
     }
     if (request.method === 'GET' && pathname === '/') {
       const { searchParams } = new URL(request.url ?? '/', 'http://boardd')
+      // A version 2 frontend is loaded by the bundled page itself, which reads the same query.
       const selection = searchParams.get('frontend') ?? options.frontend
-      const selected = selection ? workbench(selection) : null
+      const selected = selection ? frontends.redirect(selection) : null
       if (selected) {
         response.writeHead(302, { Location: selected, 'Cache-Control': 'no-store' })
         response.end()

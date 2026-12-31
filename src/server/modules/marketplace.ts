@@ -50,6 +50,21 @@ export interface SourceRow {
   created_at: string
 }
 
+export const MAX_FRONTEND_STYLES = 8
+
+/** A relative path inside the module's ui directory with one of `extensions`: plain names, no dot segments. */
+function relativeUiPath(value: unknown, extensions: string): boolean {
+  return typeof value === 'string' && new RegExp(`^(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+(?:\\.[A-Za-z0-9_-]+)*\\.(?:${extensions})$`).test(value)
+}
+
+function validFrontend(frontend: { version?: unknown, entry?: unknown, styles?: unknown } | null): boolean {
+  if (frontend?.version === 1) return relativeUiPath(frontend.entry, 'html')
+  if (frontend?.version !== 2 || !relativeUiPath(frontend.entry, 'js|mjs')) return false
+  const styles = frontend.styles
+  return styles === undefined
+    || (Array.isArray(styles) && styles.length <= MAX_FRONTEND_STYLES && styles.every(style => relativeUiPath(style, 'css')))
+}
+
 export function validateManifest(manifest: unknown, where: string): ModuleManifest {
   if (!manifest || typeof manifest !== 'object') throw new Error(`${where}: manifest.json 格式无效`)
   const m = manifest as Record<string, unknown>
@@ -61,11 +76,10 @@ export function validateManifest(manifest: unknown, where: string): ModuleManife
   if (!Array.isArray(m.contracts) || !m.contracts.every(c => typeof c === 'string')) {
     throw new Error(`${where}: manifest.json 的 contracts 必须是字符串数组`)
   }
-  const frontend = (m.ui as { frontend?: { version?: unknown, entry?: unknown } } | null | undefined)?.frontend
-  if (frontend !== undefined && (
-    frontend?.version !== 1 || typeof frontend.entry !== 'string'
-    || !/^(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*\.html$/.test(frontend.entry)
-  )) throw new Error(`${where}: manifest.json 的 ui.frontend 需要版本 1 和相对 HTML 路径`)
+  const frontend = (m.ui as { frontend?: { version?: unknown, entry?: unknown, styles?: unknown } } | null | undefined)?.frontend
+  if (frontend !== undefined && !validFrontend(frontend)) {
+    throw new Error(`${where}: manifest.json 的 ui.frontend 需要版本 1 和相对 HTML 路径，或版本 2、相对 .js 或 .mjs 入口和至多 ${MAX_FRONTEND_STYLES} 个相对 .css 样式表`)
+  }
   if (m.exclusiveGroup !== undefined) {
     if (typeof m.exclusiveGroup !== 'string' || !/^[a-z0-9][a-z0-9_.:-]{0,63}$/i.test(m.exclusiveGroup.trim())) {
       throw new Error(`${where}: manifest.json 的 exclusiveGroup 格式不合法`)

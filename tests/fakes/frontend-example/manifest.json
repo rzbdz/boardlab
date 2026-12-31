@@ -1,0 +1,13 @@
+{
+  "id": "frontend-example",
+  "name": "示例外观",
+  "category": "frontend",
+  "version": "0.1.0",
+  "description": "演示版本 2 外观：顶部导航、圆角按钮、自己的历史页标题和另一种强调色。",
+  "entry": "node index.mjs",
+  "contracts": [],
+  "ui": {
+    "title": "示例外观",
+    "frontend": { "version": 2, "entry": "frontend.js", "styles": ["frontend.css"] }
+  }
+}

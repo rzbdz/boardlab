@@ -1,9 +1,26 @@
 /** Seamless host frame for module-contributed custom sidebar tabs (served from /api/modules/:id/ui/*). */
-import { useEffect, useRef, useState } from 'react'
-import { appPath, workbenchRoot } from '../api.ts'
-import { moduleContext } from './moduleContext.ts'
+import { overridable } from '../frontend/overridable.tsx'
+import { useModuleTabFrame } from './useModuleTabFrame.ts'
 
-export function ModuleTabPage({
+export interface ModuleTabHeaderProps {
+  /** The tab's name. */
+  label: string
+  subtitle?: string
+}
+
+/** The title of a module tab above its frame. */
+export const ModuleTabHeader = overridable('ModuleTabHeader', function ModuleTabHeader({ label, subtitle }: ModuleTabHeaderProps) {
+  return (
+    <div className="page-header">
+      <div className="page-title-group">
+        <h1 className="page-title">{label}</h1>
+        {subtitle && <span className="page-sub">{subtitle}</span>}
+      </div>
+    </div>
+  )
+})
+
+export const ModuleTabPage = overridable('ModuleTabPage', function ModuleTabPage({
   moduleId,
   entry,
   label,
@@ -24,49 +41,17 @@ export function ModuleTabPage({
   onToast: (text: string, error?: boolean) => void
   onRefresh: () => Promise<void>
 }) {
-  const frameRef = useRef<HTMLIFrameElement>(null)
-  const initialThemeRef = useRef(theme)
-  const relEntry = entry.replace(/^\/+/, '').replace(/^ui\//, '') || 'index.html'
-  const basePath = workbenchRoot()
-  const src = appPath(`/api/modules/${encodeURIComponent(moduleId)}/ui/${relEntry}?theme=${initialThemeRef.current}`)
-  const [loadedSrc, setLoadedSrc] = useState('')
-  const ready = loadedSrc === src
-  const sendContext = () => {
-    frameRef.current?.contentWindow?.postMessage(moduleContext(theme, user, basePath), window.location.origin)
-    frameRef.current?.contentWindow?.postMessage({ type: 'boardlab:theme', theme }, window.location.origin)
-  }
-
-  useEffect(() => {
-    sendContext()
-  }, [theme, user])
-
-  useEffect(() => {
-    const onMessage = (event: MessageEvent) => {
-      if (event.origin !== window.location.origin) return
-      const data = event.data
-      if (!data || typeof data !== 'object') return
-      if (data.type === 'boardlab:toast' && typeof data.text === 'string') {
-        onToast(data.text, Boolean(data.error))
-      } else if (data.type === 'boardlab:refresh') {
-        void onRefresh()
-      }
-    }
-    window.addEventListener('message', onMessage)
-    return () => window.removeEventListener('message', onMessage)
-  }, [onToast, onRefresh])
+  const { ready, frame } = useModuleTabFrame({ moduleId, entry, theme, user, onToast, onRefresh })
 
   if (layout === 'full') {
     return (
       <div className="module-tab-full">
         <iframe
-          ref={frameRef}
+          ref={frame.ref}
           className={`module-tab-frame is-full ${ready ? 'is-ready' : ''}`.trim()}
-          src={src}
+          src={frame.src}
           title={label}
-          onLoad={() => {
-            setLoadedSrc(src)
-            sendContext()
-          }}
+          onLoad={frame.onLoad}
         />
       </div>
     )
@@ -74,22 +59,14 @@ export function ModuleTabPage({
 
   return (
     <div>
-      <div className="page-header">
-        <div className="page-title-group">
-          <h1 className="page-title">{label}</h1>
-          {subtitle && <span className="page-sub">{subtitle}</span>}
-        </div>
-      </div>
+      <ModuleTabHeader label={label} subtitle={subtitle} />
       <iframe
-        ref={frameRef}
+        ref={frame.ref}
         className={`module-tab-frame ${ready ? 'is-ready' : ''}`.trim()}
-        src={src}
+        src={frame.src}
         title={label}
-        onLoad={() => {
-          setLoadedSrc(src)
-          sendContext()
-        }}
+        onLoad={frame.onLoad}
       />
     </div>
   )
-}
+})

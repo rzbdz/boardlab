@@ -1,87 +1,85 @@
-/** Module files section inside ModuleSheet: replace via base64 upload and restore defaults. */
-import { useState } from 'react'
+/** Module files section inside ModuleSheet: each file with 替换 (upload) and 恢复默认. */
 import type { ModuleUiFileState } from '../../../shared/types.ts'
-import { api } from '../../api.ts'
-import { useShell } from '../../app/context.ts'
 import { Button } from '../../components/index.ts'
-import { arrayBufferToBase64, formatBytes } from './moduleHelpers.tsx'
+import { overridable } from '../../frontend/overridable.tsx'
+import { formatBytes } from './moduleHelpers.tsx'
+import { useModuleFiles } from './useModuleFiles.ts'
 
-export function ModuleFilesSection({
-  moduleId,
-  files,
-  onReload,
-}: {
+export interface ModuleFileRowProps {
+  file: ModuleUiFileState
+  /** Whether this file is being uploaded. */
+  uploading: boolean
+  busy: boolean
+  /** Uploads the picked file in its place. */
+  onReplace: (picked: File) => void
+  /** 恢复默认, offered for a replaced file. */
+  onRestore: () => void
+}
+
+export const ModuleFileRow = overridable('ModuleFileRow', function ModuleFileRow({ file: fileState, uploading, busy, onReplace, onRestore }: ModuleFileRowProps) {
+  return (
+    <div className="mod-file-item">
+      <div className="mod-file-info">
+        <div className="mod-file-label">
+          <span>{fileState.label}</span>
+          {fileState.isCustom && <span className="mod-file-custom">自定义</span>}
+        </div>
+        <div className="mod-file-sub mono">
+          {fileState.filename}，{formatBytes(fileState.size)}
+        </div>
+      </div>
+      <div className="mod-file-actions">
+        <label className={`btn mod-file-upload ${uploading || busy ? 'is-disabled' : ''}`.trim()}>
+          <span>{uploading ? '上传中…' : '替换'}</span>
+          <input
+            type="file"
+            accept={fileState.accept}
+            disabled={uploading || busy}
+            onChange={event => {
+              const picked = event.target.files?.[0]
+              event.target.value = ''
+              if (picked) onReplace(picked)
+            }}
+          />
+        </label>
+        {fileState.isCustom && (
+          <Button disabled={busy || uploading} onClick={onRestore}>
+            恢复默认
+          </Button>
+        )}
+      </div>
+    </div>
+  )
+})
+
+export interface ModuleFilesSectionProps {
   moduleId: string
+  /** The module's replaceable files; the section is left out without any. */
   files: ModuleUiFileState[]
+  /** Reads the modules again after a change. */
   onReload: () => Promise<void>
-}) {
-  const { busy, run, toast } = useShell()
-  const [uploadingKey, setUploadingKey] = useState<string | null>(null)
+}
+
+export const ModuleFilesSection = overridable('ModuleFilesSection', function ModuleFilesSection({ moduleId, files, onReload }: ModuleFilesSectionProps) {
+  const model = useModuleFiles(moduleId, onReload)
 
   if (files.length === 0) return null
-
-  const handleUpload = async (fileState: ModuleUiFileState, file: File) => {
-    setUploadingKey(fileState.key)
-    try {
-      const contentBase64 = arrayBufferToBase64(await file.arrayBuffer())
-      await run(`已替换 ${fileState.label}`, async () => {
-        await api.uploadModuleFile(moduleId, fileState.key, file.name, contentBase64)
-        await onReload()
-      })
-    } catch (error) {
-      toast((error as Error).message, true)
-    } finally {
-      setUploadingKey(null)
-    }
-  }
 
   return (
     <div className="mod-sheet-section">
       <div className="mod-sheet-section-title">固件与文件</div>
       <div className="kv-list">
-        {files.map(fileState => {
-          const uploading = uploadingKey === fileState.key
-          return (
-            <div key={fileState.key} className="mod-file-item">
-              <div className="mod-file-info">
-                <div className="mod-file-label">
-                  <span>{fileState.label}</span>
-                  {fileState.isCustom && <span className="mod-file-custom">自定义</span>}
-                </div>
-                <div className="mod-file-sub mono">
-                  {fileState.filename}，{formatBytes(fileState.size)}
-                </div>
-              </div>
-              <div className="mod-file-actions">
-                <label className={`btn mod-file-upload ${uploading || busy ? 'is-disabled' : ''}`.trim()}>
-                  <span>{uploading ? '上传中…' : '替换'}</span>
-                  <input
-                    type="file"
-                    accept={fileState.accept}
-                    disabled={uploading || busy}
-                    onChange={event => {
-                      const picked = event.target.files?.[0]
-                      event.target.value = ''
-                      if (picked) void handleUpload(fileState, picked)
-                    }}
-                  />
-                </label>
-                {fileState.isCustom && (
-                  <Button
-                    disabled={busy || uploading}
-                    onClick={() => void run(`已恢复默认：${fileState.label}`, async () => {
-                      await api.restoreModuleFile(moduleId, fileState.key)
-                      await onReload()
-                    })}
-                  >
-                    恢复默认
-                  </Button>
-                )}
-              </div>
-            </div>
-          )
-        })}
+        {files.map(fileState => (
+          <ModuleFileRow
+            key={fileState.key}
+            file={fileState}
+            uploading={model.uploadingKey === fileState.key}
+            busy={model.busy}
+            onReplace={picked => void model.replace(fileState, picked)}
+            onRestore={() => model.restore(fileState)}
+          />
+        ))}
       </div>
     </div>
   )
-}
+})

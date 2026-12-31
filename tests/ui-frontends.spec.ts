@@ -62,6 +62,16 @@ describe('workbench frontends in settings', () => {
     ])
   })
 
+  it('marks the version 2 frontend overriding this page as the one in use, and links back to the bundled one', async () => {
+    frontends([simpleUi, workbench])
+    await render(inShell(h(SettingsPage), { frontend: 'example-workbench' }))
+    await waitFor(() => expect(section()).toBe(true))
+    expect(rows()).toEqual([
+      { id: 'simple-ui', text: 'SimpleUIBoardLab 自带切换', href: '/?frontend=simple-ui' },
+      { id: 'example-workbench', text: 'Example workbench由模块提供正在使用', href: null },
+    ])
+  })
+
   it('offers a module frontend even when the bundled one is not listed', async () => {
     frontends([workbench])
     await render(inShell(h(SettingsPage)))

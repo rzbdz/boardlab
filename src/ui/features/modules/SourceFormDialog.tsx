@@ -1,47 +1,19 @@
 /** Add / edit module source Dialog: name, address, token (password) and skip-TLS Switch. */
-import { useState, type FormEvent } from 'react'
 import type { ModuleSource } from '../../../shared/types.ts'
-import { api } from '../../api.ts'
-import { useShell } from '../../app/context.ts'
 import { Button, Dialog, Field, Switch } from '../../components/index.ts'
+import { overridable } from '../../frontend/overridable.tsx'
+import { useSourceForm } from './useSourceForm.ts'
 
-export function SourceFormDialog({
-  source,
-  onClose,
-  onSaved,
-}: {
+export interface SourceFormDialogProps {
+  /** The source to edit; null to add one. */
   source: ModuleSource | null
   onClose: () => void
+  /** Called after the source was saved. */
   onSaved: () => Promise<void>
-}) {
-  const { busy, run } = useShell()
-  const [name, setName] = useState(source?.name ?? '')
-  const [url, setUrl] = useState(source?.url ?? '')
-  const [token, setToken] = useState('')
-  const [insecureTls, setInsecureTls] = useState(source?.insecureTls ?? false)
+}
 
-  const canSubmit = Boolean(name.trim() && url.trim()) && !busy
-
-  const handleSubmit = async (event?: FormEvent) => {
-    event?.preventDefault()
-    if (!canSubmit) return
-    const trimmedName = name.trim()
-    await run(source ? `已保存 ${trimmedName}` : `已添加 ${trimmedName}`, async () => {
-      const saved = await api.saveModuleSource({
-        id: source?.id,
-        name: trimmedName,
-        url: url.trim(),
-        token: token.trim() ? token.trim() : undefined,
-        insecureTls,
-      })
-      try {
-        await api.syncModuleSources(saved.id)
-      } catch {
-        // Keep the saved source even if initial sync fails; the row shows lastError.
-      }
-      await onSaved()
-    })
-  }
+export const SourceFormDialog = overridable('SourceFormDialog', function SourceFormDialog({ source, onClose, onSaved }: SourceFormDialogProps) {
+  const form = useSourceForm(source, onSaved)
 
   return (
     <Dialog
@@ -52,19 +24,25 @@ export function SourceFormDialog({
       actions={(
         <>
           <Button onClick={onClose}>取消</Button>
-          <Button variant="primary" disabled={!canSubmit} onClick={() => void handleSubmit()}>
+          <Button variant="primary" disabled={!form.canSubmit} onClick={() => void form.submit()}>
             {source ? '保存' : '添加来源'}
           </Button>
         </>
       )}
     >
-      <form className="stack-16" onSubmit={event => void handleSubmit(event)}>
+      <form
+        className="stack-16"
+        onSubmit={event => {
+          event.preventDefault()
+          void form.submit()
+        }}
+      >
         <Field label="名称" htmlFor="source-name">
           <input
             id="source-name"
             className="input"
-            value={name}
-            onChange={event => setName(event.target.value)}
+            value={form.name}
+            onChange={event => form.setName(event.target.value)}
             placeholder="例如：团队内部源"
             required
           />
@@ -74,8 +52,8 @@ export function SourceFormDialog({
           <input
             id="source-url"
             className="input mono"
-            value={url}
-            onChange={event => setUrl(event.target.value)}
+            value={form.url}
+            onChange={event => form.setUrl(event.target.value)}
             placeholder="https://example.com/registry.json"
             required
           />
@@ -87,8 +65,8 @@ export function SourceFormDialog({
             className="input"
             type="password"
             autoComplete="off"
-            value={token}
-            onChange={event => setToken(event.target.value)}
+            value={form.token}
+            onChange={event => form.setToken(event.target.value)}
             placeholder={source?.hasToken ? '已保存' : '可选'}
           />
         </Field>
@@ -101,12 +79,12 @@ export function SourceFormDialog({
             </span>
           </div>
           <Switch
-            checked={insecureTls}
+            checked={form.insecureTls}
             label="跳过 TLS 校验"
-            onChange={setInsecureTls}
+            onChange={form.setInsecureTls}
           />
         </div>
       </form>
     </Dialog>
   )
-}
+})
