@@ -11,7 +11,7 @@ const defaults = {
   port: '38128',
   origin: 'http://127.0.0.1:38128',
   basePath: '/boardlab-mainline',
-  frontend: 'modern-workbench',
+  frontend: 'modern',
   node: null,
 }
 

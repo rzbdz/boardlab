@@ -5,11 +5,12 @@ import { DEFAULT_PORT, socketPathFor } from '../shared/client.ts'
 import { openDatabase } from './db.ts'
 import { fastbootTool, listSerialAdapters, listUsb } from './hardware.ts'
 import { serve } from './http.ts'
+import type { BuiltinPageInput } from './frontends.ts'
 import { BoardService } from './service.ts'
 import { createGitUpdateDriver, type UpdateDriver } from './updates.ts'
 
 /** `updateDriver: null` runs without update checks, which read the checkout's git remote. */
-export async function startBoardd(options: { stateDir: string, port?: number, hosts?: string[], origin?: string, basePath?: string, uiDir?: string | null, frontend?: string, modulesDir?: string | null, updateDriver?: UpdateDriver | null }) {
+export async function startBoardd(options: { stateDir: string, port?: number, hosts?: string[], origin?: string, basePath?: string, uiDir?: string | null, builtins?: BuiltinPageInput[], frontend?: string, modulesDir?: string | null, updateDriver?: UpdateDriver | null }) {
   const db = openDatabase(join(options.stateDir, 'boards.sqlite'))
   const socketPath = socketPathFor(options.stateDir)
   const service = new BoardService({
@@ -30,7 +31,7 @@ export async function startBoardd(options: { stateDir: string, port?: number, ho
   const port = options.port ?? DEFAULT_PORT
   const uiDir = options.uiDir === undefined ? null : options.uiDir
   const mcpToken = process.env.BOARDS_MCP_TOKEN?.trim() || undefined
-  const server = await serve(service, { port, hosts: options.hosts, socketPath, origin: options.origin, basePath: options.basePath, frontend: options.frontend, uiDir: uiDir && existsSync(uiDir) ? uiDir : null, mcpToken })
+  const server = await serve(service, { port, hosts: options.hosts, socketPath, origin: options.origin, basePath: options.basePath, frontend: options.frontend, uiDir: uiDir && existsSync(uiDir) ? uiDir : null, builtins: options.builtins?.filter(item => existsSync(join(item.uiDir, 'index.html'))), mcpToken })
   service.modulesManager.setSocketPath(socketPath)
   return {
     service, port, hosts: ['127.0.0.1', ...(options.hosts ?? [])],

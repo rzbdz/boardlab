@@ -1186,6 +1186,26 @@ export class BoardService {
     else this.db.prepare('INSERT INTO settings(key, value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(key, value)
   }
 
+  /** The workbench frontend the person chose in settings, overriding `--frontend` until it is unavailable. */
+  frontendSelection(): string | null {
+    return this.setting('frontend.selected')
+  }
+
+  setFrontendSelection(actor: string, id: string | null): void {
+    const next = id && id.trim() ? id.trim() : null
+    if (next === this.frontendSelection()) return
+    this.setSetting('frontend.selected', next)
+    this.record(actor, null, 'frontend-select', next ?? '', true, next ? `选择前端：${next}` : '恢复默认前端')
+    this.changed(null)
+  }
+
+  /** A disabled or uninstalled module no longer provides the frontend it was chosen for. */
+  private forgetFrontendSelection(id: string): void {
+    if (this.frontendSelection() !== id) return
+    this.setSetting('frontend.selected', null)
+    this.changed(null)
+  }
+
   modules(): ModuleInfo[] {
     return this.modulesManager.list()
   }
@@ -1246,6 +1266,7 @@ export class BoardService {
 
   toggleModule(actor: string, id: string, enabled?: boolean): ModuleInfo {
     const res = this.modulesManager.toggle(id, enabled)
+    if (!res) this.forgetFrontendSelection(id)
     this.hydrateTargets()
     this.record(actor, null, res ? 'module-enable' : 'module-disable', id, true, res ? '已启用模块' : '已禁用模块')
     this.changed(null)
@@ -1771,6 +1792,7 @@ export class BoardService {
   uninstallModule(actor: string, id: string): void {
     try {
       this.modulesManager.uninstall(id)
+      this.forgetFrontendSelection(id)
       const ignored = this.ignoredModuleMap()
       if (ignored[id]) {
         delete ignored[id]

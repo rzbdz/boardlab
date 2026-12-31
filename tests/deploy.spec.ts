@@ -17,7 +17,7 @@ describe('mainline systemd deployment template', () => {
       expect(unit).toContain('--port 38128')
       expect(unit).toContain('--origin https://sw1.example.test')
       expect(unit).toContain('--base-path /boardlab-mainline')
-      expect(unit).toContain('--frontend modern-workbench')
+      expect(unit).toContain('--frontend modern')
       expect(unit).toContain('UMask=0077')
     } finally { rmSync(root, { recursive: true, force: true }) }
   })

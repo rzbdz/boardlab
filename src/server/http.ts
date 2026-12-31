@@ -6,7 +6,7 @@ import { basename, extname, join, resolve, sep } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import { HolderError, isHolder, normalizeHolder } from '../shared/holder.ts'
 import type { BoardEvent } from '../shared/types.ts'
-import { createFrontends } from './frontends.ts'
+import { createFrontends, type BuiltinPageInput } from './frontends.ts'
 import { BoardMcpServer } from './mcp/http-transport.ts'
 import type { BoardMcpServerOptions } from './mcp/types.ts'
 import { BoardError, stripAnsi, type BoardService } from './service.ts'
@@ -36,6 +36,8 @@ export interface ServeOptions {
   basePath?: string
   socketPath: string
   uiDir: string | null
+  /** Bundled pages boardd can serve, e.g. SimpleUI and Modern in the private release. */
+  builtins?: BuiltinPageInput[]
   frontend?: string
   mcpToken?: string
   mcpOptions?: BoardMcpServerOptions
@@ -382,17 +384,16 @@ async function streamModernLogsTail(service: BoardService, query: URLSearchParam
   }
 }
 
-function serveStatic(uiDir: string, pathname: string, response: ServerResponse) {
+function serveStatic(uiDir: string, pathname: string, response: ServerResponse): boolean {
   let decoded: string
-  try { decoded = decodeURIComponent(pathname) } catch { return send(response, 400, { error: 'bad path' }) }
+  try { decoded = decodeURIComponent(pathname) } catch { send(response, 400, { error: 'bad path' }); return true }
   const file = decoded === '/' ? 'index.html' : decoded.replace(/^\/+/, '')
   const root = resolve(uiDir)
   const target = resolve(root, file)
-  if ((target !== root && !target.startsWith(root + sep)) || !existsSync(target) || !statSync(target).isFile()) {
-    return send(response, 404, { error: 'not found' })
-  }
+  if ((target !== root && !target.startsWith(root + sep)) || !existsSync(target) || !statSync(target).isFile()) return false
   response.writeHead(200, { 'Content-Type': MIME[extname(target)] ?? 'application/octet-stream', 'Cache-Control': 'no-store' })
   response.end(readFileSync(target))
+  return true
 }
 
 function serveModuleUi(service: BoardService, modId: string, relPath: string, response: ServerResponse) {
@@ -454,18 +455,14 @@ async function handleBinaryUpload(
 /** The page always listens on loopback; extra hosts (such as a Tailscale address) are opt-in. */
 export async function serve(service: BoardService, options: ServeOptions): Promise<{ http: Server[], unix: Server, mcp: BoardMcpServer, close(): Promise<void> }> {
   const basePath = normalizeBasePath(options.basePath)
-  // The Modern build speaks better-boardlab's wire shapes: the HTTP API reshapes mainline's answers for it. The CLI's
-  // Unix socket keeps mainline's own shapes.
-  const modern = options.frontend === 'modern' || (() => {
-    if (!options.uiDir) return false
-    try {
-      const descriptor = JSON.parse(readFileSync(join(options.uiDir, '..', 'manifest.json'), 'utf8'))
-      return descriptor?.id === 'modern'
-    } catch {
-      return false
-    }
-  })()
-  const api = createApi(service, basePath, { modern })
+  const frontends = createFrontends(service, options.uiDir, options.frontend, { builtins: options.builtins })
+  // The Modern page speaks better-boardlab's wire shapes: the HTTP API reshapes mainline's answers for it. The CLI's
+  // Unix socket keeps mainline's own shapes. Which page is served follows the saved choice, not only startup flags.
+  const modernActive = () => frontends.currentPage()?.id === 'modern'
+  const modernApi = createApi(service, basePath, { modern: true })
+  const plainApi = createApi(service, basePath, { modern: false })
+  const api = (request: IncomingMessage, response: ServerResponse, caller: Caller) =>
+    (modernActive() ? modernApi : plainApi)(request, response, caller)
   const unixApi = createApi(service, '', { modern: false })
   const mcp = new BoardMcpServer(service, service.mcpToolAdapter(), {
     ...options.mcpOptions,
@@ -482,9 +479,7 @@ export async function serve(service: BoardService, options: ServeOptions): Promi
   const behindProxy = Boolean(options.origin || basePath)
   const listenerKind = (host: string): 'loopback' | 'network' => !behindProxy && isLoopbackHost(host) ? 'loopback' : 'network'
 
-  const frontends = createFrontends(service, options.uiDir, options.frontend)
-
-  const handleFor = (listener: 'loopback' | 'network') => (request: IncomingMessage, response: ServerResponse) => {
+  const handleFor = (listener: 'loopback' | 'network') => async (request: IncomingMessage, response: ServerResponse) => {
     // Refuse rebinding hosts and cross-site writes.
     if (!allowed.has(request.headers.host ?? '')) return send(response, 403, { error: '不接受这个地址的访问' })
     const origin = request.headers.origin
@@ -511,12 +506,21 @@ export async function serve(service: BoardService, options: ServeOptions): Promi
     if (request.method === 'GET' && pathname === '/api/frontends') {
       response.setHeader('Cache-Control', 'no-store')
       const listing = frontends.list()
-      if (modern) {
-        const list = listing.frontends.map(item => ({ name: item.id || 'modern', title: item.name }))
-        const current = list.some(item => item.name === 'modern') ? 'modern' : list[0]?.name ?? 'modern'
-        return send(response, 200, { default: current, current, frontends: list })
+      if (modernActive()) {
+        const list = listing.frontends.map(item => ({ name: item.id || 'simple-ui', title: item.name }))
+        const current = frontends.current() ?? list[0]?.name ?? 'modern'
+        return send(response, 200, { default: list.some(item => item.name === current) ? current : list[0]?.name ?? current, current, frontends: list })
       }
       return send(response, 200, listing)
+    }
+    if (request.method === 'POST' && pathname === '/api/frontends') {
+      response.setHeader('Cache-Control', 'no-store')
+      let body: any = {}
+      try { body = await readJson(request) } catch { body = {} }
+      const query = new URL(request.url ?? '/', 'http://boardd').searchParams
+      const name = query.get('name') ?? (typeof body?.name === 'string' ? body.name : null)
+      if (name === null || !frontends.choose(name, holder)) return send(response, 400, { error: '没有这个前端' })
+      return send(response, 200, { ok: true, current: frontends.current() })
     }
     if (pathname === '/api' || pathname.startsWith('/api/')) {
       if (options.extraHandler) {
@@ -529,17 +533,24 @@ export async function serve(service: BoardService, options: ServeOptions): Promi
     }
     if (request.method === 'GET' && pathname === '/') {
       const { searchParams } = new URL(request.url ?? '/', 'http://boardd')
-      // A version 2 frontend is loaded by the bundled page itself, which reads the same query.
-      const selection = searchParams.get('frontend') ?? options.frontend
-      const selected = selection ? frontends.redirect(selection) : null
-      if (selected) {
-        response.writeHead(302, { Location: selected, 'Cache-Control': 'no-store' })
+      const asked = searchParams.get('frontend')
+      // `?frontend=` (empty) or `simple-ui` opens the bundled SimpleUI for this visit; without one the saved choice
+      // or `--frontend` decides. A version 2 frontend is loaded by the bundled page itself, which reads the query.
+      const selection = asked === null ? frontends.current() : asked === '' ? 'simple-ui' : asked
+      const resolved = selection ? frontends.resolve(selection) : null
+      if (resolved?.kind === 'redirect' && resolved.location) {
+        response.writeHead(302, { Location: resolved.location, 'Cache-Control': 'no-store' })
         response.end()
         return
       }
+      const rootDir = resolved?.uiDir ?? frontends.builtinPage()?.uiDir
+      if (rootDir && serveStatic(rootDir, '/', response)) return
     }
-    if (!options.uiDir) return send(response, 404, { error: '网页没有构建' })
-    serveStatic(options.uiDir, pathname, response)
+    const pageDir = frontends.currentPage()?.uiDir
+    const dirs = [...new Set([...(pageDir ? [pageDir] : []), ...frontends.builtinDirs()])]
+    if (!dirs.length) return send(response, 404, { error: '网页没有构建' })
+    for (const dir of dirs) if (serveStatic(dir, pathname, response)) return
+    send(response, 404, { error: 'not found' })
   }
   const unix = createServer((request, response) => {
     const given = request.headers[HOLDER_HEADER]

@@ -127,7 +127,7 @@ describe('Modern BFF', () => {
       // Typing on the console stays out of the history, as the page's interactive input is not a recorded command.
       expect(svc.detail('com260').actions.some(action => action.kind === 'send')).toBe(false)
       // Optional capabilities mainline does not have are absent, not fake successes.
-      for (const path of ['/api/confirm', '/api/yields', '/api/take-over', '/api/feedback', '/api/alerts/channels', '/api/human/resolve', '/api/market/reload', '/api/frontends', '/api/no-such-endpoint']) {
+      for (const path of ['/api/confirm', '/api/yields', '/api/take-over', '/api/feedback', '/api/alerts/channels', '/api/human/resolve', '/api/market/reload', '/api/no-such-endpoint']) {
         expect((await post(path, {})).status, path).toBe(404)
       }
       // Cancel only stops a run that is actually running.

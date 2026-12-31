@@ -79,6 +79,7 @@ async function call<T>(method: 'GET' | 'POST', path: string, body?: unknown): Pr
 
 export const api = {
   frontends: () => call<FrontendsResponse>('GET', '/api/frontends'),
+  chooseFrontend: (id: string) => call<{ ok: boolean, current: string | null }>('POST', `/api/frontends?name=${encodeURIComponent(id)}`),
   state: () => call<State>('GET', '/api/state'),
   board: (name: string) => call<BoardDetail>('GET', `/api/board?name=${encodeURIComponent(name)}`),
   history: (limit?: number) => call<HistoryResponse>('GET', limit ? `/api/history?limit=${limit}` : '/api/history'),

@@ -178,16 +178,21 @@ export async function main(argv: string[]) {
   if (command === 'serve') {
     const { startBoardd } = await import('../server/main.ts')
     const here = dirname(fileURLToPath(import.meta.url))
-    const builtinDirs: Record<string, string[]> = {
-      'modern': [join(here, 'builtin/modern/ui'), join(here, '../../dist/builtin/modern/ui')],
-      'simple-ui': [join(here, 'builtin/simple-ui/ui'), join(here, '../../dist/builtin/simple-ui/ui')],
+    const builtinDirs: Record<string, { name: string, dirs: string[] }> = {
+      'modern': { name: 'Modern', dirs: [join(here, 'builtin/modern/ui'), join(here, '../../dist/builtin/modern/ui')] },
+      'simple-ui': { name: 'SimpleUI', dirs: [join(here, 'builtin/simple-ui/ui'), join(here, '../../dist/builtin/simple-ui/ui')] },
     }
-    const anyBuiltin = (id: string) => builtinDirs[id]?.find(dir => existsSync(join(dir, 'index.html')))
+    const builtins = Object.entries(builtinDirs).flatMap(([id, builtin]) => {
+      const uiDir = builtin.dirs.find(dir => existsSync(join(dir, 'index.html')))
+      return uiDir ? [{ id, name: builtin.name, uiDir }] : []
+    })
     // Private release: Modern is the default frontend; `--frontend` picks a built-in one (`modern`, `simple-ui`) or a
-    // module's workbench (then the built-in page stays as its fallback and the root redirects to the module).
+    // module's workbench (then SimpleUI stays as its fallback and the root redirects to the module). Both bundled pages
+    // are offered so settings can switch between them, and the saved choice overrides `--frontend` until unavailable.
     const requested = flag('frontend') ?? 'modern'
-    const uiDir = anyBuiltin(requested) ?? anyBuiltin('simple-ui') ?? [join(here, 'ui'), join(here, '../../dist/ui')].find(dir => existsSync(join(dir, 'index.html'))) ?? null
-    const boardd = await startBoardd({ ...serveOptions(flags, stateDir, uiDir), frontend: anyBuiltin(requested) ? undefined : flag('frontend') })
+    const uiDir = builtins.find(item => item.id === 'simple-ui')?.uiDir ?? builtins[0]?.uiDir
+      ?? [join(here, 'ui'), join(here, '../../dist/ui')].find(dir => existsSync(join(dir, 'index.html'))) ?? null
+    const boardd = await startBoardd({ ...serveOptions(flags, stateDir, uiDir), frontend: requested, builtins })
     const { normalizeBasePath } = await import('../server/http.ts')
     console.log(serveBanner(boardd.hosts, boardd.port, normalizeBasePath(flag('base-path')), socketPathFor(stateDir), Boolean(uiDir)))
     const stop = async () => { await boardd.close(); process.exit(0) }

@@ -150,11 +150,16 @@ are in `src/shared/types.ts`. It owns everything it shows, including the view mo
 ## Choosing a frontend
 
 - `boards serve --frontend <module-id>` sets the default of that boardd. Installing a module does not select it.
+- `POST /api/frontends?name=<id>` saves the choice for every later visit and restart. **设置 → 工作台外观** (and the
+  Modern page's 外观 section) writes it, and the saved choice wins over `--frontend` until that frontend is disabled,
+  uninstalled or missing; without a saved choice the frontend falls back to the configured default, then to SimpleUI.
 - `?frontend=<module-id>` at the workbench root selects one for that visit; an empty value or `simple-ui` opens
-  BoardLab's own page. **设置 → 工作台外观** offers the same links.
-- `GET /api/frontends` lists the frontends that can be opened and the default.
+  BoardLab's own page.
+- `GET /api/frontends` lists the frontends that can be opened and the default. A module frontend whose title repeats an
+  offered frontend (for example an old copy of the bundled Modern) is left out so the settings show one entry.
 
 BoardLab's own page is bundled under `dist/builtin/simple-ui` and needs no module, no network and no module process.
+The private release also bundles Modern under `dist/builtin/modern`, and offers both bundled pages to settings.
 
 ## Bundled Modern adapter
 

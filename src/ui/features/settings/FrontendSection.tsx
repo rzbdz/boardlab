@@ -1,4 +1,5 @@
 /** 工作台外观: the other workbench frontends this boardd offers, as links that open them. */
+import { api } from '../../api.ts'
 import { GroupedList, Panel, Row, StatusDot } from '../../components/index.ts'
 import { overridable } from '../../frontend/overridable.tsx'
 import type { FrontendOption } from './useFrontends.ts'
@@ -18,7 +19,14 @@ export const FrontendRow = overridable('FrontendRow', function FrontendRow({ fro
       {frontend.current ? (
         <StatusDot tone="mine" label="正在使用" />
       ) : (
-        <a className="btn settings-frontend-link" href={frontend.href}>
+        <a
+          className="btn settings-frontend-link"
+          href={frontend.href}
+          onClick={event => {
+            event.preventDefault()
+            void api.chooseFrontend(frontend.id).then(() => { window.location.reload() }).catch(() => { window.location.assign(frontend.href) })
+          }}
+        >
           切换
         </a>
       )}

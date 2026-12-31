@@ -22,9 +22,13 @@ export interface FrontendChoice extends Frontend {
  * there is nothing to choose: the list has not loaded, could not be read, or holds no frontend besides this one.
  */
 export function frontendChoices(list: Frontend[] | null, active: string | null = null): FrontendChoice[] | null {
-  if (!list || !list.some(frontend => !frontend.builtin)) return null
+  if (!list || !list.length) return null
+  // One bundled page alone is this page: nothing to choose. A module frontend or a second bundled page is a choice.
+  if (list.length === 1 && list[0]!.builtin) return null
   const inUse = active && list.some(frontend => frontend.id === active) ? active : null
-  return list.map(frontend => ({ ...frontend, current: inUse ? frontend.id === inUse : frontend.builtin }))
+  const ownPage = list.find(frontend => frontend.builtin && frontend.id === 'simple-ui') ?? list.find(frontend => frontend.builtin)
+  const currentId = inUse ?? ownPage?.id ?? null
+  return list.map(frontend => ({ ...frontend, current: frontend.id === currentId }))
 }
 
 /** Changes whenever an installed module could add or remove a frontend, so the list is read again only then. */
