@@ -87,6 +87,15 @@ export function localInstallBadge(mod: ModuleInfo): { label: string, title: stri
   return null
 }
 
+/** The source offering the newest version, or the first when several offer the same. */
+export function newestOffer(sources: MarketModuleSourceOffer[]): MarketModuleSourceOffer {
+  let best = sources[0]!
+  for (const source of sources) {
+    if (compareSemver(source.latestVersion, best.latestVersion) > 0) best = source
+  }
+  return best
+}
+
 export function findUpdateOffer(
   mod: ModuleInfo,
   marketById: Map<string, MarketModule>,
@@ -96,7 +105,7 @@ export function findUpdateOffer(
   const current = mod.installedVersion ?? mod.manifest.version
   const bound = mod.sourceId
     ? entry.sources.find(s => s.sourceId === mod.sourceId)
-    : entry.sources[0]
+    : newestOffer(entry.sources)
   if (!bound || compareSemver(bound.latestVersion, current) <= 0) return null
   return bound
 }

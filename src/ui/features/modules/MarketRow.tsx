@@ -15,7 +15,7 @@ export interface MarketRowProps {
   onInstall: () => void
 }
 
-export const MarketRow = overridable('MarketRow', function MarketRow({ item, action, busy, onInstall }: MarketRowProps) {
+export const MarketRow = overridable('MarketRow', function MarketRow({ item, offer, action, busy, onInstall }: MarketRowProps) {
   return (
     <Row className="mod-row" data-market-id={item.id}>
       <span className="module-icon">{moduleIcon(item.category, item)}</span>
@@ -25,6 +25,7 @@ export const MarketRow = overridable('MarketRow', function MarketRow({ item, act
           <span className="mod-row-ver mono">v{item.latestVersion}</span>
         </div>
         <div className="mod-row-desc">{item.description || '暂无说明。'}</div>
+        <div className="mod-row-source">来源：{offer.sourceName}</div>
       </div>
       <div className="mod-row-actions">
         {action === 'install' ? (

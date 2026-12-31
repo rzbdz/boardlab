@@ -3,6 +3,7 @@ import { cleanup, click, fakeDocument, findAll, h, press, render, stubFetch, tex
 import type { MarketModule, ModuleInfo } from '../src/shared/types.ts'
 import { InstalledGrid } from '../src/ui/features/modules/InstalledGrid.tsx'
 import { MarketList } from '../src/ui/features/modules/MarketList.tsx'
+import { marketModuleView } from '../src/ui/features/modules/useMarketList.ts'
 import { moduleCategoryLabel } from '../src/ui/features/modules/moduleHelpers.tsx'
 import { inShell } from './helpers/ui-shell.ts'
 
@@ -148,5 +149,43 @@ describe('installed module cards', () => {
       expect(event.defaultPrevented).toBe(true)
     }
     expect(selected).toEqual(['scan-tools', 'scan-tools'])
+  })
+})
+
+describe('market views and source name', () => {
+  const offer = (sourceId: string, sourceName: string, latestVersion: string) => ({
+    sourceId, sourceName, builtin: false, latestVersion, versions: [],
+  })
+  const item = (sources: MarketModule['sources'], installed: MarketModule['installed']): MarketModule => ({
+    id: 'demo', name: 'demo', category: 'tools', contracts: [], latestVersion: sources[0]!.latestVersion, sources, installed,
+  })
+
+  it('offers an update only when the offer is newer than the installed version', () => {
+    const older = [offer('official', '官方', '0.9.0')]
+    const same = [offer('official', '官方', '1.0.0')]
+    const installed = (version: string) => ({ version, sourceId: 'official', sourceName: '官方', installKind: 'registry' as const, enabled: true })
+    expect(marketModuleView(item(older, installed('1.0.0'))).action).toBe('installed')
+    expect(marketModuleView(item(same, installed('1.0.0-rc.1'))).action).toBe('update')
+    expect(marketModuleView(item(same, installed('1.0.0'))).action).toBe('installed')
+  })
+
+  it('suggests the newest offer when the module was not installed from a source', () => {
+    const sources = [offer('official', '官方', '1.2.0'), offer('team', '团队', '1.10.0'), offer('nightly', '每日', '1.9.0')]
+    const view = marketModuleView(item(sources, { version: '1.0.0', sourceId: null, sourceName: null, installKind: 'local-copy', enabled: true }))
+    expect(view.offer.sourceId).toBe('team')
+    expect(view.action).toBe('update')
+    expect(marketModuleView(item(sources, null)).offer.sourceId).toBe('team')
+  })
+
+  it('keeps the installed module on its own source even when another source offers a newer version', () => {
+    const sources = [offer('official', '官方', '1.0.0'), offer('team', '团队', '2.0.0')]
+    const view = marketModuleView(item(sources, { version: '1.0.0', sourceId: 'official', sourceName: '官方', installKind: 'registry', enabled: true }))
+    expect(view.offer.sourceId).toBe('official')
+    expect(view.action).toBe('installed')
+  })
+
+  it('shows the source name in the row', async () => {
+    await renderMarket()
+    expect(pageText()).toContain('来源：官方')
   })
 })
