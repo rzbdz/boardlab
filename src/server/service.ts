@@ -23,12 +23,11 @@ import type { ConsoleBackend, ConsoleSession } from './console.ts'
 import type { DynamicToolAdapter, McpToolDefinition } from './mcp/types.ts'
 import { listModuleFirmware, resolveModuleFirmware } from './modules/firmware.ts'
 import { ModuleManager } from './modules/manager.ts'
+import type { ModuleRequest } from './modules/request-store.ts'
 import { ExternalBridgeError } from './modules/external-bridge.ts'
+import { BoardError } from './errors.ts'
+export { BoardError } from './errors.ts'
 import { defaultRepoRoot, readBuildInfo, readSourceInfo, reconcileBoardlabUpdate, type CurrentBuildInfo, type SourceBuildInfo, type UpdateCheckResult, type UpdateDriver } from './updates.ts'
-
-export class BoardError extends Error {
-  constructor(readonly code: 'not-found' | 'invalid' | 'locked' | 'forbidden' | 'conflict' | 'hardware', message: string) { super(message) }
-}
 
 export interface Hardware {
   usb(): UsbDevice[]
@@ -123,6 +122,11 @@ export class BoardService {
       socketPath: options.socketPath ?? null,
       onExternalEvent: event => this.emit(event),
       onConsoleBackendReady: () => { void this.handleConsoleBackendReady() },
+      onRequestAudit: ({ action, actor, request }) => {
+        const detail = `${request.moduleId}:${request.id}`
+        if (action === 'answer') this.record(actor, null, 'module-request-answer', detail, true, `已回答：${request.answer ?? ''}`)
+        else this.record(actor, null, 'module-request-cancel', detail, true, '已取消模块请求')
+      },
     })
     const resolveConsole = options.console ?? (() => this.modulesManager.activeConsoleBackend())
     this.resolveConsole = resolveConsole
@@ -1144,6 +1148,18 @@ export class BoardService {
     const mod = this.modulesManager.get(id)
     if (!mod) throw new BoardError('not-found', `没有找到模块：${id}`)
     return mod
+  }
+
+  pendingModuleRequests(actor: string): ModuleRequest[] {
+    return this.modulesManager.requests.pending(actor)
+  }
+
+  answerModuleRequest(actor: string, id: string, answer: string): ModuleRequest {
+    return this.modulesManager.requests.answer(actor, id, answer)
+  }
+
+  cancelModuleRequest(actor: string, id: string): ModuleRequest {
+    return this.modulesManager.requests.cancelAsUser(actor, id)
   }
 
   private passwordKeysFor(mod: ModuleInfo): string[] {

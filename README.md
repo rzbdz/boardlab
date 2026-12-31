@@ -174,6 +174,7 @@ The CLI reaches this instance through its state directory: `boards list --state-
 - **Modules** — Manage installed modules, browse and sync multi-source registries, link local module directories, and configure per-module settings, custom script slots, or replaceable firmware files.
 - **Settings** — Switch between `stable` and `preview` BoardLab update channels, perform lock-safe upgrades, and configure scheduled module-source synchronization.
 - **Identity & Theme** — Use the top-right user menu to set your display name (used to attribute locks and queue entries in that browser) and switch between light, dark, or system appearance.
+- **Pending Module Requests** — When an enabled module declares `module.request-answer@1` and creates a request, a banner at the top of the page shows its prompt and choices. A person answers with a choice or free text, or cancels the request; agents cannot answer.
 
 ### Command-Line Interface
 
@@ -195,6 +196,8 @@ The CLI reaches this instance through its state directory: `boards list --state-
 | `boards slot set <n> --module <id> [...]` | Create or update a module-owned control slot (`boards slot remove <n>` to delete) |
 | `boards scan` / `boards proposals [apply\|reject]` | Probe slots to discover boards; review, apply, or reject proposed inventory changes |
 | `boards module <subcmd>` | `list`, `sources`, `market`, `install`, `link`, `import`, `reload`, or `uninstall` modules |
+| `boards requests [list]` | List pending module requests waiting for a person to answer |
+| `boards requests answer <id> [answer] [--choice <n\|label>]` / `boards requests cancel <id>` | Answer or cancel a pending module request *(human users only)* |
 | `boards updates [--check]` / `boards upgrade` | Check for BoardLab and module updates; upgrade `boardd` when all boards are unlocked |
 | `boards mcp` / `boards mcp config` | Start the MCP `stdio` server bridge; print ready-to-use MCP client configurations |
 | `boards remove <board>` / `boards export` | Remove a registered board; export current board inventory as TOML |
