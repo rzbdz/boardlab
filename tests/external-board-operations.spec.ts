@@ -208,6 +208,27 @@ describe('operations on an external board', () => {
     expect(recorded()).toHaveLength(4)
   }, 20_000)
 
+  it('lets the lease holder act through boardd without a token once boardd holds the module lease', async () => {
+    const { service, take } = await start()
+    const { token } = await service.lock(BOARD, 'user:troy', '调内核')
+    expect(token).toBe('token-1')
+    await take()
+
+    // The page names only its holder; boardd sends the token the module gave it for that lease.
+    await service.reset(BOARD, { holder: 'user:troy' })
+    expect(await take()).toEqual([post('/boards/reset', 'user:troy', { holder: 'user:troy', token: 'token-1' })])
+    // A holder that is not the lease holder gets no token, so the module refuses it.
+    await expect(service.reset(BOARD, { holder: 'user:bob' })).rejects.toMatchObject({ code: 'locked', message: '锁令牌不对' })
+    expect(await take()).toEqual([post('/boards/reset', 'user:bob', { holder: 'user:bob', token: null })])
+
+    await service.unlockTarget(BOARD, { holder: 'user:troy' })
+    expect(await take()).toEqual([post('/boards/unlock', 'user:troy', { holder: 'user:troy', token: 'token-1' })])
+    await waitFor(() => service.board(BOARD).lease === null, 'the lease to end')
+    // The remembered token goes with the lease.
+    await expect(service.reset(BOARD, { holder: 'user:troy' })).rejects.toMatchObject({ code: 'locked', message: '锁令牌不对' })
+    expect(await take()).toEqual([post('/boards/reset', 'user:troy', { holder: 'user:troy', token: null })])
+  }, 20_000)
+
   it('reads the download port, the log and the console from the module and fails with its error', async () => {
     const { service, take } = await start()
 
