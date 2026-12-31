@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs'
 import { basename, isAbsolute } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
 import { compareSemver } from '../shared/semver.ts'
+import { moduleUpdateOffer } from '../shared/market.ts'
 import { HolderError, isHolder, isPerson } from '../shared/holder.ts'
 import type {
   Action, Board, BoardDetail, BoardEvent, BoardMode, BoardlabUpdateInfo, Chip, FastbootStatus, Firmware, Lease,
@@ -279,12 +280,6 @@ export class BoardService {
     if (!held || held.holder !== caller.holder) return caller
     const token = this.externalTokens.get(`${board}\0${caller.holder}`)
     return token ? { ...caller, token } : caller
-  }
-
-  /** Whether the caller of an external board may take its lock by force: the board's own permissions say so. */
-  private externalCanSteal(board: Board): boolean {
-    const remote = board.remote
-    return !remote || (remote.connected && remote.permissions.control && remote.permissions.steal)
   }
 
   private async runExternal<T>(fn: () => Promise<T>): Promise<T> {
@@ -566,7 +561,8 @@ export class BoardService {
     if (!reason.trim()) throw new BoardError('invalid', '抢锁必须写明原因')
     const ext = this.externalOf(target)
     if (ext) {
-      if (!this.externalCanSteal(ext.board)) throw new BoardError('forbidden', '这块板不支持抢锁')
+      const problem = this.externalStealProblem(ext.board)
+      if (problem) throw problem
       if (ext.board.lease?.holder === holder) throw new BoardError('conflict', '你已经持有这把锁')
       const res = await this.runExternal(() => ext.bridge.steal(target, holder, reason, purpose))
       if (res.lease) this.rememberExternalToken(target, res.lease.holder, res.token)
@@ -575,6 +571,15 @@ export class BoardService {
       return res
     }
     return this.steal(target, holder, reason, purpose)
+  }
+
+  /** Why an external board cannot be stolen, or null when its remote permissions allow it. */
+  private externalStealProblem(board: Board): BoardError | null {
+    const remote = board.remote
+    if (!remote) return null
+    if (!remote.connected) return new BoardError('forbidden', '远端节点未连接，不能抢锁')
+    if (!remote.permissions.control || !remote.permissions.steal) return new BoardError('forbidden', '这块板不支持抢锁')
+    return null
   }
 
   private end(lease: Pick<Lease, 'id'>, status: Lease['status'], reason: string) {
@@ -1543,11 +1548,8 @@ export class BoardService {
       const entry = marketById.get(mod.manifest.id)
       if (!entry) continue
       const currentVersion = mod.installedVersion ?? mod.manifest.version
-      const bound = mod.sourceId
-        ? entry.sources.find(s => s.sourceId === mod.sourceId)
-        : entry.sources[0]
+      const bound = moduleUpdateOffer(entry.sources, mod.sourceId, currentVersion)
       if (!bound) continue
-      if (compareSemver(bound.latestVersion, currentVersion) <= 0) continue
       const ignoredVer = ignored[mod.manifest.id]
       const isIgnored = Boolean(ignoredVer && compareSemver(ignoredVer, bound.latestVersion) >= 0)
       items.push({

@@ -226,6 +226,15 @@
   white-space: nowrap;
 }
 
+.mod-row-source {
+  font-size: var(--text-xs);
+  color: var(--fg-3);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .mod-row-error {
   color: var(--danger);
 }

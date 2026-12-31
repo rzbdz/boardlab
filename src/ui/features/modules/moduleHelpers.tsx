@@ -1,6 +1,6 @@
 /** Helpers for the Modules feature: category icons, source labels, update checks and formatting. */
 import type { ReactNode } from 'react'
-import { compareSemver } from '../../../shared/semver.ts'
+import { moduleUpdateOffer, newestOffer } from '../../../shared/market.ts'
 import type { MarketModule, MarketModuleSourceOffer, ModuleInfo, ModuleManifest } from '../../../shared/types.ts'
 import {
   IconCpu,
@@ -87,18 +87,16 @@ export function localInstallBadge(mod: ModuleInfo): { label: string, title: stri
   return null
 }
 
+export { newestOffer }
+
+/** The update an installed module's source offers, by the rule boardd's list of updates uses; null without one. */
 export function findUpdateOffer(
   mod: ModuleInfo,
   marketById: Map<string, MarketModule>,
 ): MarketModuleSourceOffer | null {
   const entry = marketById.get(mod.manifest.id)
   if (!entry) return null
-  const current = mod.installedVersion ?? mod.manifest.version
-  const bound = mod.sourceId
-    ? entry.sources.find(s => s.sourceId === mod.sourceId)
-    : entry.sources[0]
-  if (!bound || compareSemver(bound.latestVersion, current) <= 0) return null
-  return bound
+  return moduleUpdateOffer(entry.sources, mod.sourceId, mod.installedVersion ?? mod.manifest.version)
 }
 
 export function formatBytes(size: number | null): string {

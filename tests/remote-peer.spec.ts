@@ -463,9 +463,9 @@ describe.skipIf(!HAS_REMOTE_PEER_HUB)(
     // Host A's serial-mux gate must now be engaged for k3-s1
     await waitFor(() => nodeA.gates.get('k3-s1') != null, 3000, 'Host A serial gate engaged')
 
-    // Node C tries immediate lock -> 423 locked; tries steal (steal=false) -> 403 forbidden
+    // Node C tries immediate lock -> 423 locked; tries steal (steal=false) -> 403 forbidden before the module call
     await expect(cliC.lock('lab-a-k3-s1', '抢占')).rejects.toThrow(/正被/)
-    await expect(cliC.steal('lab-a-k3-s1', '急用')).rejects.toThrow(/允许抢锁/)
+    await expect(cliC.steal('lab-a-k3-s1', '急用')).rejects.toThrow(/不支持抢锁/)
 
     // Node C joins queue (#1), Node A local user joins queue (#2)
     const qC = await cliC.lock('lab-a-k3-s1', '跑回归', 'join')
