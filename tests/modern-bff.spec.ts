@@ -203,7 +203,7 @@ describe('Modern BFF', () => {
       expect(state).toHaveProperty('slots')
       expect(state).toHaveProperty('updates')
       expect(state).not.toHaveProperty('modules')
-      expect(await json('/api/frontends')).toEqual({ frontends: [] })
+      expect(await json('/api/frontends')).toEqual({ frontends: [], default: null })
       // Writes outside the Modern contract stay 404.
       expect((await fetch(`${base}/api/feedback`, { method: 'POST', body: '{}' })).status).toBe(404)
     } finally { await running.close() }

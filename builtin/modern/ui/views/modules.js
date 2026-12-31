@@ -3,8 +3,8 @@
 // It reads boardd's module API directly (/api/modules, /api/modules/sources, /api/modules/market) and shows only what
 // boardd reports. The page is the operating view (what is installed, what each one is doing, the actions to change
 // that); a module's configuration form, its files, its source URL and the uninstall button live in its 设置 dialog.
-// The market lists one entry per (source, module) offer: the same module from two sources is two entries, each with
-// its own install button.
+// The market arrives from boardd as one module with its source offers (`sources`); this page shows each offer on its
+// own, so the same module from two sources is two entries, each with its own install button.
 import { action, call, notice, open, text } from "boardlab/ui";
 
 const TYPE_LABELS = { active: "运行中", disabled: "已停用", error: "出错", starting: "启动中" };
@@ -28,6 +28,26 @@ const readConfig = async (mod) => {
   }
 };
 
+// boardd lists each module once with a `sources` array of source offers; one entry per (source, module) offer.
+const offersOf = (modules) => modules.flatMap((item) => {
+  const offers = Array.isArray(item.sources) && item.sources.length
+    ? item.sources
+    : [{ sourceId: item.sourceId, sourceName: item.sourceName, builtin: item.builtin, latestVersion: item.latestVersion }];
+  return offers.map((offer) => ({
+    id: item.id,
+    name: item.name,
+    category: item.category,
+    description: item.description,
+    author: item.author,
+    contracts: item.contracts,
+    latestVersion: offer.latestVersion,
+    sourceId: offer.sourceId,
+    sourceName: offer.sourceName,
+    builtin: offer.builtin,
+    installed: item.installed,
+  }));
+});
+
 const load = async ({ refreshMarket = false } = {}) => {
   try {
     const [installed, sourceList, market] = await Promise.all([
@@ -38,7 +58,7 @@ const load = async ({ refreshMarket = false } = {}) => {
     known = {
       modules: installed?.modules ?? [],
       sources: sourceList?.sources ?? [],
-      market: market?.modules ?? [],
+      market: offersOf(market?.modules ?? []),
     };
     problem = null;
   } catch (error) {

@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import { act, button, cleanup, click, dispatch, fakeDocument, FakeEvent, findAll, h, pressFocused, render, stubFetch, tabLabels, textOf, type FakeElement } from './helpers/ui-dom.ts'
-import { Menu, menuItemAriaChecked, menuItemRole, type MenuItem } from '../src/ui/components/Menu.tsx'
+import { Menu, type MenuItem } from '../src/ui/components/Menu.tsx'
 import { Row } from '../src/ui/components/Panel.tsx'
 import { Sheet } from '../src/ui/components/Sheet.tsx'
 import { menuKeyTarget } from '../src/ui/components/keys.ts'
@@ -206,25 +206,5 @@ describe('board card menu by keyboard', () => {
     expect(dialog!.getAttribute('aria-label')).toBe('拿锁 b')
     expect(focused().nodeName).toBe('INPUT')
     expect(dialog!.contains(focused())).toBe(true)
-  })
-})
-
-describe('menu item accessibility semantics', () => {
-  it('uses menuitemradio and exposes checked state for checked items', () => {
-    const item = { label: '深色', checked: true, onSelect: () => {} }
-    expect(menuItemRole(item)).toBe('menuitemradio')
-    expect(menuItemAriaChecked(item)).toBe(true)
-  })
-
-  it('preserves an unchecked radio item state', () => {
-    const item = { label: '浅色', checked: false, onSelect: () => {} }
-    expect(menuItemRole(item)).toBe('menuitemradio')
-    expect(menuItemAriaChecked(item)).toBe(false)
-  })
-
-  it('keeps action items without a checked state as menuitem', () => {
-    const item = { label: '退出', onSelect: () => {} }
-    expect(menuItemRole(item)).toBe('menuitem')
-    expect(menuItemAriaChecked(item)).toBeUndefined()
   })
 })

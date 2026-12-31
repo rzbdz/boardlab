@@ -1,8 +1,9 @@
 /** Confirmation dialog for destructive or hardware-impacting actions. */
 import { Button, Dialog } from '../components/index.ts'
 import type { ConfirmOptions } from './context.ts'
+import { overridable } from '../frontend/overridable.tsx'
 
-export function ConfirmDialog({
+export const ConfirmDialog = overridable('ConfirmDialog', function ConfirmDialog({
   options,
   onClose,
   onConfirm,
@@ -29,4 +30,4 @@ export function ConfirmDialog({
       )}
     />
   )
-}
+})

@@ -1,80 +1,17 @@
-/** Local module install Dialog: path Field, 链接 / 复制 Segmented, inspect preview, inline errors and install. */
-import { useState, type FormEvent } from 'react'
-import type { LocalModulePreview } from '../../../shared/types.ts'
-import { api } from '../../api.ts'
-import { useShell } from '../../app/context.ts'
-import { Button, Dialog, Field, KvList, Segmented, type KvItem } from '../../components/index.ts'
+/** Local module install Dialog: 链接 / 复制, the path with 检查, the module found there, inline errors and install. */
+import { Button, Dialog, Field, KvList, Segmented } from '../../components/index.ts'
+import { overridable } from '../../frontend/overridable.tsx'
+import { useLocalInstall } from './useLocalInstall.ts'
 
-export function LocalInstallDialog({
-  onClose,
-  onInstalled,
-}: {
+export interface LocalInstallDialogProps {
   onClose: () => void
+  /** Called after the module was installed. */
   onInstalled: () => Promise<void>
-}) {
-  const { busy, run } = useShell()
-  const [mode, setMode] = useState<'link' | 'copy'>('link')
-  const [path, setPath] = useState('')
-  const [preview, setPreview] = useState<LocalModulePreview | null>(null)
-  const [checking, setChecking] = useState(false)
-  const [errorText, setErrorText] = useState<string | null>(null)
+}
 
-  const handleInspect = async () => {
-    const trimmed = path.trim()
-    if (!trimmed) {
-      setErrorText('请先填写本机模块路径。')
-      return
-    }
-    setChecking(true)
-    setErrorText(null)
-    setPreview(null)
-    try {
-      setPreview(await api.inspectLocalModule(trimmed))
-    } catch (error) {
-      setErrorText((error as Error).message || '无法读取该路径下的模块清单，请确认目录和 manifest.json 是否存在。')
-    } finally {
-      setChecking(false)
-    }
-  }
-
-  const handleInstall = async (event?: FormEvent) => {
-    event?.preventDefault()
-    const trimmed = path.trim()
-    if (!trimmed) {
-      setErrorText('请先填写本机模块路径。')
-      return
-    }
-    setErrorText(null)
-    const modName = preview?.manifest.name ?? '本地模块'
-    const ok = await run(`已安装 ${modName}`, async () => {
-      try {
-        await api.installModule({ localPath: trimmed, mode })
-        await onInstalled()
-      } catch (error) {
-        setErrorText((error as Error).message || '安装失败，请检查路径权限或模块清单。')
-        throw error
-      }
-    })
-    if (ok) setErrorText(null)
-  }
-
-  const previewItems: KvItem[] = preview
-    ? [
-      { label: '名称', value: preview.manifest.name },
-      { label: '版本', value: `v${preview.manifest.version}`, mono: true },
-      { label: '说明', value: preview.manifest.description || '暂无说明' },
-      {
-        label: '提供能力',
-        value: preview.manifest.contracts.length > 0
-          ? preview.manifest.contracts.join('、')
-          : preview.manifest.category,
-        mono: preview.manifest.contracts.length > 0,
-      },
-      ...(preview.alreadyInstalled
-        ? [{ label: '提示', value: '已安装同名模块，继续安装将覆盖当前版本。', problem: true }]
-        : []),
-    ]
-    : []
+export const LocalInstallDialog = overridable('LocalInstallDialog', function LocalInstallDialog({ onClose, onInstalled }: LocalInstallDialogProps) {
+  const local = useLocalInstall(onInstalled)
+  const { mode, path, busy, checking } = local
 
   return (
     <Dialog
@@ -85,13 +22,19 @@ export function LocalInstallDialog({
       actions={(
         <>
           <Button onClick={onClose}>取消</Button>
-          <Button variant="primary" disabled={!path.trim() || busy || checking} onClick={() => void handleInstall()}>
+          <Button variant="primary" disabled={!path.trim() || busy || checking} onClick={() => void local.install()}>
             安装
           </Button>
         </>
       )}
     >
-      <form className="stack-16" onSubmit={event => void handleInstall(event)}>
+      <form
+        className="stack-16"
+        onSubmit={event => {
+          event.preventDefault()
+          void local.install()
+        }}
+      >
         <Field
           label="安装方式"
           hint={mode === 'link'
@@ -101,10 +44,7 @@ export function LocalInstallDialog({
           <Segmented
             label="本地安装方式"
             value={mode}
-            onChange={next => {
-              setMode(next)
-              setErrorText(null)
-            }}
+            onChange={local.setMode}
             options={[
               { key: 'link', label: '链接' },
               { key: 'copy', label: '复制' },
@@ -119,28 +59,24 @@ export function LocalInstallDialog({
               id="local-mod-path"
               className="input mono"
               value={path}
-              onChange={event => {
-                setPath(event.target.value)
-                setPreview(null)
-                setErrorText(null)
-              }}
+              onChange={event => local.setPath(event.target.value)}
               placeholder={mode === 'link' ? '/path/to/my-module' : '/path/to/my-module.tgz'}
               required
             />
-            <Button disabled={!path.trim() || checking || busy} onClick={() => void handleInspect()}>
+            <Button disabled={!path.trim() || checking || busy} onClick={() => void local.inspect()}>
               {checking ? '检查中…' : '检查'}
             </Button>
           </div>
         </Field>
 
-        {errorText && <p className="mod-inline-error">{errorText}</p>}
+        {local.error && <p className="mod-inline-error">{local.error}</p>}
 
-        {preview && (
+        {local.preview && (
           <div className="mod-local-preview">
-            <KvList items={previewItems} />
+            <KvList items={local.previewItems} />
           </div>
         )}
       </form>
     </Dialog>
   )
-}
+})

@@ -1,21 +1,5 @@
 /* Scan feature styles. */
 
-.scan-page {
-  --scan-accent: #0f766e;
-}
-
-.scan-page > section {
-  animation: scan-enter 180ms ease both;
-}
-
-.scan-page > section:nth-of-type(2) { animation-delay: 35ms; }
-.scan-page > section:nth-of-type(3) { animation-delay: 70ms; }
-
-@keyframes scan-enter {
-  from { opacity: 0; transform: translateY(4px); }
-  to { opacity: 1; transform: translateY(0); }
-}
-
 .scan-page-header {
   margin-bottom: var(--space-1);
 }
@@ -27,19 +11,6 @@
   gap: var(--space-3);
   margin-bottom: var(--space-2);
   flex-wrap: wrap;
-}
-
-.scan-page .section-label {
-  letter-spacing: .1em;
-  text-transform: uppercase;
-}
-
-.scan-page > section > .panel,
-.scan-page .scan-result-section > .panel,
-.scan-page .scan-proposals-section > .panel {
-  overflow: hidden;
-  border-radius: var(--radius-panel);
-  box-shadow: var(--panel-shadow);
 }
 
 .scan-section-head .section-label {
@@ -75,16 +46,6 @@
 .scan-slot-row.is-disabled {
   opacity: 0.65;
   cursor: default;
-}
-
-.scan-slot-row {
-  min-height: 68px;
-  padding-block: var(--space-3);
-}
-
-.scan-slot-row[aria-checked="true"] {
-  background: color-mix(in srgb, var(--scan-accent) 8%, var(--surface));
-  box-shadow: inset 3px 0 0 var(--scan-accent);
 }
 
 .scan-row-meta {
@@ -217,12 +178,6 @@
   font-size: var(--text-sm);
 }
 
-.scan-notice::before {
-  content: '✦';
-  margin-right: var(--space-2);
-  font-size: var(--text-md);
-}
-
 .scan-evidence-wrap {
   padding: var(--space-3) var(--space-5) var(--space-4);
 }
@@ -261,7 +216,6 @@
   color: var(--fg-2);
   max-height: 260px;
   overflow: auto;
-  font-family: var(--mono);
 }
 
 .scan-muted {

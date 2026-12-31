@@ -4,39 +4,9 @@
   max-width: 880px;
 }
 
-.settings-page .settings-panel,
-.settings-page > .panel {
-  border: 1px solid var(--hairline-soft);
-  border-radius: var(--radius-panel);
-  box-shadow: var(--panel-shadow);
-}
-
-.settings-page .settings-panel:hover,
-.settings-page > .panel:hover {
-  transform: translateY(-1px);
-}
-
-.settings-panel {
-  position: relative;
-  overflow: hidden;
-}
-
-.settings-panel::before {
-  content: '';
-  position: absolute;
-  inset: 0 0 auto;
-  height: 3px;
-  background: var(--accent);
-  opacity: .75;
-}
-
-.settings-update-panel::before {
-  background: #f59e0b;
-}
-
 .settings-page > .panel {
   box-shadow: var(--panel-shadow);
-  transition: border-color .14s ease, transform .14s ease;
+  transition: border-color .14s ease;
 }
 
 .settings-page > .panel:hover {
@@ -49,18 +19,6 @@
   justify-content: space-between;
   gap: var(--space-4);
   flex-wrap: wrap;
-}
-
-.settings-channel {
-  margin: 0;
-  padding: 0;
-  border: 0;
-  min-inline-size: 0;
-}
-
-.settings-channel:disabled button {
-  cursor: default;
-  opacity: .65;
 }
 
 .settings-warn {
@@ -79,21 +37,10 @@
 
 .settings-card-title {
   margin: 0;
-  font-size: 18px;
+  font-size: var(--text-md);
   font-weight: 600;
   color: var(--fg);
   line-height: 1.35;
-}
-
-.settings-card-title::before {
-  content: '';
-  display: inline-block;
-  width: 7px;
-  height: 7px;
-  margin: 0 var(--space-2) 3px 0;
-  border-radius: 50%;
-  background: var(--accent);
-  box-shadow: 0 0 0 4px var(--accent-soft);
 }
 
 .settings-card-sub {
@@ -117,16 +64,8 @@
   color: var(--fg-2);
 }
 
-.settings-hint,
 .settings-error {
   font-size: var(--text-xs);
-}
-
-.settings-hint {
-  color: var(--fg-3);
-}
-
-.settings-error {
   color: var(--danger);
 }
 

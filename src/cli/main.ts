@@ -432,8 +432,8 @@ export async function main(argv: string[]) {
         return out(res, () => {
           if (!res.modules.length) return console.log('模块市场暂无可用模块。')
           for (const m of res.modules) {
-            const installedHere = m.installed && m.installed.sourceId === m.sourceId
-            console.log(`${m.id.padEnd(26)} v${m.latestVersion.padEnd(8)} ${m.category.padEnd(10)} 源: ${m.sourceId}${m.installed ? ` [已装 v${m.installed.version}${installedHere ? '' : `，来自 ${m.installed.sourceName ?? m.installed.sourceId ?? '本地'}`}]` : ''}`)
+            const srcs = m.sources.map(s => `${s.sourceId}@${s.latestVersion}`).join(', ')
+            console.log(`${m.id.padEnd(26)} v${m.latestVersion.padEnd(8)} ${m.category.padEnd(10)} 源: ${srcs}${m.installed ? ` [已装 v${m.installed.version}]` : ''}`)
           }
         })
       }

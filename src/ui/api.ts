@@ -1,5 +1,5 @@
 /** Browser access to boardd's loopback API. The page acts as the local user, so it never handles lease tokens. */
-import type { BoardDetail, FastbootStatus, HistoryResponse, LocalModulePreview, LockResult, MarketModule, ModuleConfigState, ModuleInfo, ModuleRequest, ModuleSource, ModuleSyncSettings, ModuleUiFileState, Scan, SendResult, Slot, State, UpdateChannel, UpdatesSummary, UpgradeResult } from '../shared/types.ts'
+import type { BoardDetail, FastbootStatus, FrontendsResponse, HistoryResponse, LocalModulePreview, LockResult, MarketModule, ModuleConfigState, ModuleInfo, ModuleRequest, ModuleSource, ModuleSyncSettings, ModuleUiFileState, Scan, SendResult, Slot, State, UpdateChannel, UpdatesSummary, UpgradeResult } from '../shared/types.ts'
 
 export class ApiError extends Error { constructor(readonly status: number, message: string) { super(message) } }
 
@@ -19,15 +19,6 @@ export function appPath(path: string): string {
   if (typeof document === 'undefined') return path
   const url = new URL(path.replace(/^\/+/, ''), new URL(workbenchRoot(), document.baseURI))
   return `${url.pathname}${url.search}${url.hash}`
-}
-
-export function selectedFrontend(pathname: string): string {
-  const match = pathname.match(/\/api\/modules\/([^/]+)\/ui(?:\/|$)/)
-  return match ? decodeURIComponent(match[1]!) : ''
-}
-
-export function frontendPath(id: string): string {
-  return `${workbenchRoot()}?frontend=${encodeURIComponent(id)}`
 }
 
 const USER_KEY = 'boards.user'
@@ -87,7 +78,7 @@ async function call<T>(method: 'GET' | 'POST', path: string, body?: unknown): Pr
 }
 
 export const api = {
-  frontends: () => call<{ frontends: Array<{ id: string, name: string, builtin: boolean }> }>('GET', '/api/frontends'),
+  frontends: () => call<FrontendsResponse>('GET', '/api/frontends'),
   state: () => call<State>('GET', '/api/state'),
   board: (name: string) => call<BoardDetail>('GET', `/api/board?name=${encodeURIComponent(name)}`),
   history: (limit?: number) => call<HistoryResponse>('GET', limit ? `/api/history?limit=${limit}` : '/api/history'),

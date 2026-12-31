@@ -9,7 +9,7 @@ export interface FeatureDescriptor {
   label: string
   icon: ComponentType<{ size?: number }>
   order: number
-  /** If true, the section is only added to the navigation when a module's manifest.ui.navTabs contributes it. */
+  /** If true, the section is only added to the sidebar when a module's manifest.ui.navTabs contributes it. */
   moduleContributed?: boolean
   /** If true, the section is only added in the offline preview server (`state.previewDebug`). */
   previewOnly?: boolean
@@ -35,6 +35,8 @@ export interface ShellContextValue {
   busy: boolean
   refreshKey: number
   subRoute: string
+  /** The id of the version 2 frontend in use; null or absent for BoardLab's own page. */
+  frontend?: string | null
   run: (label: string | ((result: unknown) => string), fn: () => Promise<unknown>) => Promise<boolean>
   toast: (text: string, error?: boolean) => void
   confirm: (options: ConfirmOptions) => void

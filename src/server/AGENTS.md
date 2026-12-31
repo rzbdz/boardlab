@@ -9,6 +9,7 @@ The daemon behind every client. It owns the boards, slots, locks, queue and hist
 | `main.ts` | `startBoardd`: opens the database, wires local USB/serial enumeration and `fastboot` into `BoardService`, starts HTTP and the socket, syncs discoverable control slots and restores consoles. |
 | `service.ts` | `BoardService`: the domain logic every transport calls (boards, slots, locks, queue, console, boot, scan, modules, updates). Throws `BoardError` with a code the transports map to a status. |
 | `http.ts` | The HTTP API, the server-sent event streams, the static page, the Unix socket, uploads, and `/mcp` through `BoardMcpServer`. Access control lives here. |
+| `frontends.ts` | The workbench frontends boardd offers (`GET /api/frontends`, the redirect of a version 1 page at the root) and the checks that their files stay inside the module's `ui/`. |
 | `db.ts` | SQLite schema and migrations (`node:sqlite`), `transaction`. |
 | `console.ts` | Driver-neutral `ConsoleBackend`, `ConsoleSession` and `ConsoleHello` contracts implemented by `console-backend` modules. |
 | `slots.ts` | Generic module-owned slot parsing and `reset*` / `fastboot*` capability derivation (`slotCapabilities`). |

@@ -168,12 +168,11 @@ The CLI reaches this instance through its state directory: `boards list --state-
 
 `boardd` serves the Web UI at `http://127.0.0.1:38127/`:
 
-- **Boards** — Displays local slots, federated peer tabs, and empty slots in grouped lists. Clicking a board opens a right-hand detail sheet (`Overview`, `Console`, `Logs`, `Connections`) to acquire or queue for the lock, reset, enter download mode, upload images for RAM boot or `fastboot` flashing, and use the live gated serial console. Boards with online serial access use the built-in live console when no enabled module supplies a console view. The Logs tab shows searchable recent serial output.
-- **History** — Folds operations by board lease (from lock acquisition to release, summarizing resets, RAM boots, flashes, and serial inputs underneath) alongside standalone configuration, module, and scan events. Combine search with record type, board, actor, and failure filters, and load earlier records when needed.
-- **Navigation** — The header links to each section. On narrow screens the links get their own row, and any that do not fit appear under **更多**. Hash links support bookmarks and browser Back and Forward.
-- **Module Views** — Active modules can contribute dedicated navigation views, including the multi-board **Console** workbench (`console-serial-mux`), **Scan** (`tools-scan`), and **Remote Peer** federation (`remote-peer`).
-- **Modules** — Manage installed modules, search installed modules and the market by name, description, or contract, browse and sync multi-source registries, link local module directories, and configure per-module settings, custom script slots, or replaceable firmware files.
-- **Settings** — Switch between `stable` and `preview` BoardLab update channels, perform lock-safe upgrades, and configure scheduled module-source synchronization. BoardLab update checks and manual module-source sync have separate controls and report their results independently.
+- **Boards** — Displays local slots, federated peer tabs, and empty slots in grouped lists. Clicking a board opens a right-hand detail sheet (`Overview`, `Console`, `Connections`) to acquire or queue for the lock, reset, enter download mode, upload images for RAM boot or `fastboot` flashing, and use the live gated serial console.
+- **History** — Folds operations by board lease (from lock acquisition to release, summarizing resets, RAM boots, flashes, and serial inputs underneath) alongside standalone configuration, module, and scan events.
+- **Module Views** — Active modules can contribute dedicated sidebar views, including the multi-board **Console** workbench (`console-serial-mux`), **Scan** (`tools-scan`), and **Remote Peer** federation (`remote-peer`).
+- **Modules** — Manage installed modules, browse and sync multi-source registries, link local module directories, and configure per-module settings, custom script slots, or replaceable firmware files.
+- **Settings** — Switch between `stable` and `preview` BoardLab update channels, perform lock-safe upgrades, and configure scheduled module-source synchronization.
 - **Identity & Theme** — Use the top-right user menu to set your display name (used to attribute locks and queue entries in that browser) and switch between light, dark, or system appearance.
 - **Pending Module Requests** — When an enabled module declares `module.request-answer@1` and creates a request, a banner at the top of the page shows who asks (the agent whose call to the module asked, or the module itself), the prompt and the choices. The two requests that expire first are shown, the rest behind a button, and a long prompt is cut to a few lines with 展开. A person answers with a choice or free text, or cancels the request; agents cannot answer.
 
@@ -201,7 +200,7 @@ The CLI reaches this instance through its state directory: `boards list --state-
 | `boards requests answer <id> [answer] [--choice <n\|label>]` / `boards requests cancel <id>` | Answer or cancel a pending module request *(human users only)* |
 | `boards updates [--check]` / `boards upgrade` | Check for BoardLab and module updates; upgrade `boardd` when all boards are unlocked |
 | `boards mcp` / `boards mcp config` | Start the MCP `stdio` server bridge; print ready-to-use MCP client configurations |
-| `boards remove <board>` / `boards export` | Remove a registered board; export current board inventory as TOML |
+| `boards remove <board>` / `boards export` | Remove a registered board, or a board of a module that allows it; export current board inventory as TOML |
 | `boards serve` | Run the `boardd` daemon |
 
 Run `boards help` for full flag details. Pass `--json` to any command for machine-readable output.
@@ -324,7 +323,7 @@ Hardware integrations and optional workbenches run as out-of-process modules sup
 | `tools` | Hardware discovery and workbench utilities (`tools-scan`) |
 | `remote` | Peer-to-peer board federation across BoardLab nodes (`remote-peer`) |
 
-Modules can declare configuration schemas, replaceable asset files, custom actions, top navigation tabs, board console views, and dynamic MCP tools (`mod_*`). Modules claiming the `console-backend` capability or sharing the same `exclusiveGroup` are mutually exclusive; all other modules can run concurrently.
+Modules can declare configuration schemas, replaceable asset files, custom actions, sidebar navigation tabs, board console views, and dynamic MCP tools (`mod_*`). Modules claiming the `console-backend` capability or sharing the same `exclusiveGroup` are mutually exclusive; all other modules can run concurrently.
 
 A module's sidebar page learns the theme, the viewing user and the deployment base path from the host; see [Module host context](docs/modules.md).
 

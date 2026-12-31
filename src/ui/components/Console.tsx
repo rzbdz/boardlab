@@ -1,169 +1,126 @@
 /** Serial Console component: SSE stream, die switcher, follow-scroll, lock-gated input. */
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { appPath } from '../api.ts'
+import type { RefObject } from 'react'
 import { StatusDot } from './Primitives.tsx'
+import { useConsoleStream, type ConsoleDie, type ConsoleStatus, type ConsoleStreamOptions } from './useConsoleStream.ts'
+import { overridable } from '../frontend/overridable.tsx'
 
-export interface ConsoleDie {
-  die: string
-  online: boolean
+export type { ConsoleDie } from './useConsoleStream.ts'
+
+export type ConsoleProps = ConsoleStreamOptions
+
+export interface ConsoleDieSwitcherProps {
+  /** The online dies; the built-in console offers the switcher only when there are several. */
+  dies: ConsoleDie[]
+  activeDie: string | undefined
+  onSelect: (die: string) => void
 }
 
-export function Console({
-  boardName,
-  dies,
-  canSend,
-  onSend,
-  onError,
-}: {
-  boardName: string
-  dies: ConsoleDie[]
+export interface ConsoleBarProps extends ConsoleDieSwitcherProps {
+  status: ConsoleStatus
+  /** The status in words. */
+  statusText: string
+  /** Whether the viewer may type. */
   canSend: boolean
-  onSend: (die: string | undefined, text: string) => Promise<unknown>
-  onError: (message: string) => void
-}) {
-  const onlineDies = dies.filter(d => d.online)
-  const [selectedDie, setSelectedDie] = useState<string | undefined>(onlineDies[0]?.die)
-  const [text, setText] = useState('')
-  const [output, setOutput] = useState('')
-  const [showTime, setShowTime] = useState(true)
-  const [highlight, setHighlight] = useState(true)
-  const [replayed, setReplayed] = useState(false)
-  const [status, setStatus] = useState<'connecting' | 'live' | 'closed' | 'retry'>('connecting')
-  const outputRef = useRef<HTMLPreElement>(null)
-  const sendingRef = useRef(Promise.resolve())
+}
 
-  const activeDie = onlineDies.some(d => d.die === selectedDie) ? selectedDie : onlineDies[0]?.die
+export interface ConsoleOutputProps {
+  /**
+   * Must be attached to the element the output goes into: the stream writes its `textContent` and scroll position
+   * itself, so the element has no React children.
+   */
+  outputRef: RefObject<HTMLPreElement>
+}
 
-  useEffect(() => {
-    if (!onlineDies.length) {
-      setStatus('closed')
-      return
-    }
-    const pre = outputRef.current
-    if (!pre) return
-    setOutput('')
-    setReplayed(false)
-    setStatus('connecting')
+export interface ConsoleInputProps {
+  value: string
+  onChange: (value: string) => void
+  /** Sends the line; Enter in the input must call it. */
+  onSubmit: () => void
+  disabled: boolean
+  placeholder: string
+}
 
-    const append = (chunk: string) => {
-      const stick = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 12
-      setOutput(current => (current + chunk).slice(-200_000))
-      if (stick) requestAnimationFrame(() => { pre.scrollTop = pre.scrollHeight })
-    }
+export const ConsoleDieSwitcher = overridable('ConsoleDieSwitcher', function ConsoleDieSwitcher({ dies, activeDie, onSelect }: ConsoleDieSwitcherProps) {
+  return (
+    <div role="group" aria-label="芯片切换" style={{ display: 'inline-flex', gap: 4 }}>
+      {dies.map(d => (
+        <button
+          key={d.die}
+          type="button"
+          className={`console-die-btn ${activeDie === d.die ? 'active' : ''}`}
+          onClick={() => onSelect(d.die)}
+        >
+          {d.die}
+        </button>
+      ))}
+    </div>
+  )
+})
 
-    const query = activeDie
-      ? `/api/console?board=${encodeURIComponent(boardName)}&die=${encodeURIComponent(activeDie)}`
-      : `/api/console?board=${encodeURIComponent(boardName)}`
-    const source = new EventSource(appPath(query))
-
-    source.addEventListener('history', event => {
-      const lines = JSON.parse((event as MessageEvent).data) as string[]
-      append(lines.length ? `${lines.join('\n')}\n` : '')
-      setReplayed(true)
-      setStatus('live')
-    })
-    source.addEventListener('output', event => {
-      append(JSON.parse((event as MessageEvent).data) as string)
-    })
-    source.addEventListener('closed', () => setStatus('closed'))
-    source.onerror = () => setStatus('retry')
-
-    return () => source.close()
-  }, [boardName, activeDie, onlineDies.length])
-
-  const submit = () => {
-    if (!canSend || !onlineDies.length) return
-    const line = text
-    setText('')
-    sendingRef.current = sendingRef.current
-      .then(() => onSend(activeDie, line))
-      .then(() => {}, error => {
-        onError((error as Error).message)
-        setText(current => current || line)
-      })
-  }
-
-  const statusText = !onlineDies.length
-    ? '没有在线串口'
-    : { connecting: '连接中…', live: '实时串口', closed: '串口已关闭', retry: '连接中断，重试中…' }[status]
-
-  const rail = useMemo(() => [
-    { key: 'rom', label: '启动', hit: /boot rom|rom code|reset/i.test(output) },
-    { key: 'loader', label: '加载器', hit: /u-boot|bootloader|loader/i.test(output) },
-    { key: 'system', label: '系统', hit: /linux|kernel|login|shell/i.test(output) },
-  ], [output])
-
-  const renderLine = (line: string, index: number) => {
-    const stamp = line.match(/^\[([^\]]+)\]\s?(.*)$/)
-    const body = stamp?.[2] ?? line
-    const parts = highlight ? body.split(/(error|failed|panic|warn(?:ing)?|success|ready)/gi) : [body]
-    return (
-      <span className="console-line" key={`${index}-${line.slice(0, 12)}`}>
-        {showTime && <span className="console-time">{stamp?.[1] ?? '—'}</span>}
-        <span className="console-line-text">
-          {parts.map((part, partIndex) => /^(error|failed|panic)$/i.test(part)
-            ? <mark className="console-highlight danger" key={partIndex}>{part}</mark>
-            : /^(warn(?:ing)?|success|ready)$/i.test(part)
-              ? <mark className="console-highlight attention" key={partIndex}>{part}</mark>
-              : <span key={partIndex}>{part}</span>)}
-        </span>
+/** The line above the output: the stream's state, the die switcher and 可输入 / 只读. */
+export const ConsoleBar = overridable('ConsoleBar', function ConsoleBar({ status, statusText, dies, activeDie, onSelect, canSend }: ConsoleBarProps) {
+  return (
+    <div className="console-bar">
+      <span className="console-live" data-testid="console-status">
+        <StatusDot tone={status === 'live' ? 'online' : 'other'} />
+        <span>{statusText}</span>
       </span>
-    )
-  }
+      <div className="console-bar-right">
+        {dies.length > 1 && <ConsoleDieSwitcher dies={dies} activeDie={activeDie} onSelect={onSelect} />}
+        <span>{canSend ? '可输入' : '只读'}</span>
+      </div>
+    </div>
+  )
+})
+
+export const ConsoleOutput = overridable('ConsoleOutput', function ConsoleOutput({ outputRef }: ConsoleOutputProps) {
+  return <pre ref={outputRef} className="console-output" data-testid="console-output" />
+})
+
+export const ConsoleInput = overridable('ConsoleInput', function ConsoleInput({ value, onChange, onSubmit, disabled, placeholder }: ConsoleInputProps) {
+  return (
+    <form
+      className="console-input-row"
+      onSubmit={event => {
+        event.preventDefault()
+        onSubmit()
+      }}
+    >
+      <span className="console-prompt" aria-hidden="true">&gt;</span>
+      <input
+        type="text"
+        className="console-input"
+        value={value}
+        onChange={event => onChange(event.target.value)}
+        disabled={disabled}
+        placeholder={placeholder}
+        aria-label="串口输入"
+      />
+    </form>
+  )
+})
+
+export const Console = overridable('Console', function Console(props: ConsoleProps) {
+  const stream = useConsoleStream(props)
 
   return (
     <div className="console-box">
-      <div className="console-bar">
-        <span className="console-live" data-testid="console-status">
-          <StatusDot tone={status === 'live' ? 'online' : 'other'} />
-          <span>{statusText}</span>
-        </span>
-        <div className="console-bar-right">
-          <span className="console-replay">{replayed ? '已 replay' : '实时'}</span>
-          <button type="button" className={`console-toggle ${showTime ? 'active' : ''}`} onClick={() => setShowTime(value => !value)}>时间</button>
-          <button type="button" className={`console-toggle ${highlight ? 'active' : ''}`} onClick={() => setHighlight(value => !value)}>高亮</button>
-          {onlineDies.length > 1 && (
-            <div role="group" aria-label="芯片切换" className="console-die-switch">
-              {onlineDies.map(d => (
-                <button
-                  key={d.die}
-                  type="button"
-                  className={`console-die-btn ${activeDie === d.die ? 'active' : ''}`}
-                  onClick={() => setSelectedDie(d.die)}
-                >
-                  {d.die}
-                </button>
-              ))}
-            </div>
-          )}
-          <span>{canSend ? '可输入' : '只读'}</span>
-        </div>
-      </div>
-
-      <div className="console-rail" aria-label="启动阶段">
-        {rail.map(stage => <span key={stage.key} className={`console-rail-stage ${stage.hit ? 'hit' : ''}`.trim()}>{stage.label}</span>)}
-      </div>
-
-      <pre ref={outputRef} className="console-output" data-testid="console-output">{output.split('\n').map((line, index) => renderLine(line, index))}</pre>
-
-      <form
-        className="console-input-row"
-        onSubmit={event => {
-          event.preventDefault()
-          submit()
-        }}
-      >
-        <span className="console-prompt" aria-hidden="true">&gt;</span>
-        <input
-          type="text"
-          className="console-input"
-          value={text}
-          onChange={event => setText(event.target.value)}
-          disabled={!canSend || !onlineDies.length}
-          placeholder={!onlineDies.length ? '串口未连上' : canSend ? '输入命令后按回车' : '只读模式，拿锁后可输入'}
-          aria-label="串口输入"
-        />
-      </form>
+      <ConsoleBar
+        status={stream.status}
+        statusText={stream.statusText}
+        dies={stream.onlineDies}
+        activeDie={stream.activeDie}
+        onSelect={stream.selectDie}
+        canSend={props.canSend}
+      />
+      <ConsoleOutput outputRef={stream.outputRef} />
+      <ConsoleInput
+        value={stream.text}
+        onChange={stream.setText}
+        onSubmit={stream.submit}
+        disabled={stream.inputDisabled}
+        placeholder={stream.inputPlaceholder}
+      />
     </div>
   )
-}
+})

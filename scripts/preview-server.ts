@@ -409,6 +409,8 @@ export async function main(argv: string[]): Promise<void> {
       localUser,
       setNow: ms => { clockOffset = ms === null ? 0 : ms - Date.now() },
     })
+    // The example version 2 frontend (tests/fakes/frontend-example): ?frontend=frontend-example or 设置 → 工作台外观.
+    await service.installModule(localUser, { localPath: resolve('tests/fakes/frontend-example'), mode: 'link' })
     if (undeployed) {
       await service.setUpdateChannel(localUser, 'preview')
     } else {

@@ -15,8 +15,11 @@ export function holderOn(board: Board, holder: string, you: string): HolderDispl
   return displayHolder(holder, you, together, { remote: Boolean(board.remote) })
 }
 
+/** The tone of a registered board: never `empty`, so it fits both `SlotGlyph` and `StatusDot`. */
+export type BoardTone = Exclude<SlotTone, 'empty'>
+
 export interface BoardRowMeta {
-  tone: SlotTone
+  tone: BoardTone
   stateLabel: string
   stateTooltip?: string
   secondaryLine: string
@@ -86,7 +89,7 @@ export function boardCardPalette(board: Board): `palette-${1 | 2 | 3 | 4 | 5 | 6
   return `palette-${(hash % 6) + 1}` as `palette-${1 | 2 | 3 | 4 | 5 | 6}`
 }
 
-export interface BoardHostGroup {
+export interface BoardHostCardGroup {
   key: string
   label: string
   boards: Board[]
@@ -97,8 +100,8 @@ export function boardHostLabel(board: Board): string {
 }
 
 /** Group cards by the host shown in the Modern board wall, preserving stable slot order. */
-export function groupBoardsByHost(boards: Board[]): BoardHostGroup[] {
-  const groups = new Map<string, BoardHostGroup>()
+export function groupBoardsByHost(boards: Board[]): BoardHostCardGroup[] {
+  const groups = new Map<string, BoardHostCardGroup>()
   for (const board of boards) {
     const key = boardHostLabel(board)
     const group = groups.get(key) ?? { key, label: key, boards: [] }
@@ -132,7 +135,7 @@ export function getBoardRowMeta(board: Board, slots: Slot[], you: string): Board
   const canBoot = hasDownloadPort && (!remote || (remote.connected && remote.permissions.ramBoot))
   const problem = boardProblem(board)
 
-  let tone: SlotTone
+  let tone: BoardTone
   let stateLabel: string
   let stateTooltip: string | undefined
 

@@ -71,3 +71,19 @@ export function createLogRequests(fetchLog: (die: string) => Promise<{ lines: st
 export function staleLogNotice(error: string): string {
   return `刷新失败：${error.replace(/[。.]+$/, '')}。下面是之前读到的日志。`
 }
+
+/** What the log tab shows instead of lines: no readable port, loading, an error, or nothing (matching). */
+export type BoardLogStatus =
+  | { kind: 'no-port' }
+  | { kind: 'loading' }
+  | { kind: 'error', error: string }
+  | { kind: 'empty' }
+  | { kind: 'no-match' }
+
+/** The message in place of the lines, or null when there are lines to show. */
+export function boardLogStatus(die: string | undefined, view: LogView, matching: number): BoardLogStatus | null {
+  if (die === undefined) return { kind: 'no-port' }
+  if (!view.lines) return view.error ? { kind: 'error', error: view.error } : { kind: 'loading' }
+  if (matching === 0) return view.lines.length ? { kind: 'no-match' } : { kind: 'empty' }
+  return null
+}

@@ -1,94 +1,165 @@
-# Frontend contract
+# Frontends
 
-Boardd owns the data model. Frontends read board, lease, and module data through
-the existing HTTP API. The wire types live in `src/shared/types.ts`. Use
-`GET /api/state` for a snapshot, `GET /api/modules` for module declarations,
-and `GET /api/events` for change notifications. Console history and output
-use `GET /api/console`. Board operations use the existing HTTP endpoints and
-remain subject to boardd's lease checks.
+A module can change how the web page looks and works. There are two ways, chosen by `ui.frontend.version` in the
+module's manifest:
 
-Each frontend owns its view model. It can derive groups, filters, statuses and
-available actions from the wire data, and keep navigation and selection in
-browser state. The presentation layer renders that view model and owns the
-layout, CSS, and components. Both layers live in the frontend package.
+| Version | What the module ships | Use it when |
+| --- | --- | --- |
+| `2` | Only the components and styles it changes. BoardLab provides everything else. | The page should look or behave differently in some places, up to all of them. |
+| `1` | A complete page with its own code for everything. | The page shares nothing with BoardLab's own. |
 
-An installed module can declare a complete workbench in its manifest:
+Prefer version 2. A frontend that copies `src/ui` to change a part of it misses every later fix; the official hub does
+not accept such modules.
+
+Boardd owns the data and checks every operation, whatever the page looks like. A frontend runs on boardd's origin and
+can call the same API as the bundled page, so install and select frontend code only from publishers you trust. A
+frontend never receives lease tokens.
+
+## Overriding parts of the page (version 2)
 
 ```json
 {
+  "id": "my-look",
+  "category": "frontend",
   "ui": {
-    "title": "Example workbench",
-    "frontend": { "version": 1, "entry": "index.html" }
+    "title": "My look",
+    "frontend": { "version": 2, "entry": "frontend.js", "styles": ["frontend.css"] }
   }
 }
 ```
 
-Put the entry and its assets in the module's `ui/` directory and use relative
-asset links. The declaration version covers the host entry contract. The
-frontend uses boardd's HTTP API directly, without importing the bundled UI.
+`entry` is a JavaScript module and `styles` an optional list of style sheets, both relative to the module's `ui/`
+directory. The entry exports a frontend:
 
-Start boardd with `boards serve --frontend <module-id>` to select an enabled
-module. Selection applies to that boardd instance. The root redirects to the
-module entry via the existing module UI route. When the selection is omitted,
-disabled or unavailable, boardd serves the bundled UI. The HTTP API and MCP
-routes keep their existing meaning. Installing a module does not select it.
+```tsx
+import { builtin, defineFrontend, Button, StatusDot, TopBar, useShell, type BoardCardProps } from 'boardlab/ui'
 
-A browser can select a frontend at the workbench root with
-`?frontend=<module-id>`. An empty value opens SimpleUI. The Settings page
-reads the bundled and available module frontends from `GET /api/frontends`. The selection is
-a link and applies to that navigation; it does not change the daemon
-default or another user's session. A frontend module can offer the same
-links in its own settings.
+function BoardCard({ board, meta, onOpen }: BoardCardProps) {
+  return (
+    <article className="my-card" onClick={() => onOpen()}>
+      <h3>{board.name}</h3>
+      <StatusDot tone={meta.tone} label={meta.stateLabel} />
+      <Button onClick={event => { event.stopPropagation(); onOpen('console') }}>打开</Button>
+    </article>
+  )
+}
 
-A selected frontend runs on the boardd origin and can call the same API as the
-bundled UI. Install and select frontend code from publishers you trust.
+const DefaultTopBar = builtin(TopBar)
 
-SimpleUI is bundled under `dist/builtin/simple-ui`. Its descriptor records
-the frontend entry and the release ships all browser assets alongside it.
-The bundled frontend needs no module process, marketplace connection, or
-first-start install.
+export default defineFrontend({
+  components: {
+    BoardCard,
+    TopBar: props => <><DefaultTopBar {...props} /><MyBanner /></>,
+  },
+})
+```
 
-## Modern frontend adapter
+### What can be overridden
 
-The bundled Modern frontend (`dist/builtin/modern`, selected with
-`--frontend modern`) was built against the better-boardlab wire shapes. Boardd
-answers those shapes through an adapter in `src/server/modern-bff.ts` and
-`src/server/modern-compat.ts`. The adapter is a translation of mainline's own
-data and follows the same rules as the rest of boardd:
+Every component of the page, by its name: the pages (`BoardsPage`, `ScanPage`, `ModulesPage`, `HistoryPage`,
+`SettingsPage`), the frame around them (`Shell`, `Sidebar`, `TopBar`), the parts of each page (`BoardCard`,
+`HistoryEntryRow`, `ModuleCard`, …), every dialog and sheet, the shared building blocks (`Button`, `Menu`, `Dialog`, …)
+and the icons. `src/ui/frontend/components.ts` lists them all, and their types are the contract. An override is used
+everywhere the page uses the component, and gets the same props.
 
-- **Boardd is the source of truth.** State, boards, history, modules, module
-  sources, the module market, updates and logs come from boardd's service and
-  HTTP routes. The adapter renames fields and fills enums; it does not add
-  entities, pages or capabilities.
-- **Module code is the only source of module UI.** `state.modules` lists the
-  modules boardd has loaded (`GET /api/modules`) plus the two view parts the
-  Modern bundle carries itself (its appearance and version settings). A module
-  that is not installed contributes nothing: no module entry, no state part, no
-  page, no endpoint.
-- **Missing capabilities are absent.** An endpoint for a capability mainline
-  does not implement (for example the alerts bus, the human-requests module's
-  own asks, chat, image markets or JTAG) answers `404`. It never answers an
-  empty shape or a fake success, and no write is accepted without doing the
-  work. Module requests (`GET /api/modules/requests` and its `answer` and
-  `cancel` writes) are mainline's own routes, so the Modern page reads them
-  through the same API and shows who asks (`ModuleRequest.requester`), the
-  two requests that expire first and the rest behind a button; the history
-  titles for `module-request-answer` and `module-request-cancel` match
-  mainline's page.
-- **The API index says what is served.** `GET /api` lists mainline's routes
-  together with the Modern reads and writes the adapter answers, and nothing
-  else. The bundled Modern page asks the index before a call an older boardd
-  would answer `404` to (the notification bus, boot marks, boot records, the
-  file store, the release source) and leaves that part out where it is not
-  served; on a boardd that has them the same page uses them as before.
-- **Writes go through mainline's own operations.** Console input uses the
-  lease-checked `send`; cancel stops the run store's running run; update
-  actions call mainline's update service. Everything else is either mainline's
-  own route or not there.
-- **The module page is the frontend's own.** Modern's module page
-  (`/api/module-markets` → `views/modules.js`) is a page part of the Modern
-  frontend, listed under its own id. It reads boardd's module API
-  (`/api/modules`, `/api/modules/sources`, `/api/modules/market`) and presents
-  installed modules, the market and its sources in the page's own element
-  language. Adding a source installs nothing; installed modules are loaded by
-  boardd. It does not ship page parts for modules that are not installed.
+- `Button` imported from `boardlab/ui` is the component in use, which may be an override. `builtin(Button)` is
+  BoardLab's own, for an override that only wraps it.
+- `boardlab/ui` also exports what the pages are built from: `useShell()` (live state, modules, the current user, `run`,
+  `toast`, `confirm`, `navigate`), `api`, a hook with the data and operations of each page, sheet and dialog, and the
+  functions that derive what is shown (`getBoardRowMeta`, `buildHistoryEntries`, `buildBoardMenu`, …). Use them instead of
+  writing them again.
+- `Shell` frames the page before boardd's state is known, so it gets everything through its props and must not call
+  `useShell()`. Components inside a page can.
+- Override the smallest part that does the job. An override of a whole page has to follow every later change of that
+  page itself.
+
+### A whole page with another layout
+
+Each page of BoardLab is only layout: a hook gives it the data and the operations, and it places the parts. An override
+of a page does the same:
+
+```tsx
+import { BoardCard, BoardPromptDialog, BoardSheet, matchesBoardFilter, useBoardsPage } from 'boardlab/ui'
+
+function BoardsPage() {
+  const page = useBoardsPage()
+  const free = page.boards.map(page.card).filter(card => matchesBoardFilter(card.meta, 'free'))
+  return (
+    <section className="my-boards">
+      <h1>{page.summary}</h1>
+      {free.map(card => <BoardCard key={card.board.name} {...card} />)}
+      {page.sheet && (
+        <BoardSheet {...page.sheet} onTabChange={page.setSheetTab} onClose={page.closeSheet} onPrompt={page.openPrompt} />
+      )}
+      {page.prompt && <BoardPromptDialog prompt={page.prompt} onClose={page.closePrompt} />}
+    </section>
+  )
+}
+```
+
+The hooks are `useBoardsPage`, `useBoardSheet`, `useBoardLogs`, `useScanPage`, `useProposals`, `useModulesPage`,
+`useModuleSheet`, `useHistoryPage`, `useBoardlabUpdate`, `useModuleSync`, `useFrontends` and more; `sdk.ts` lists them, and
+each documents what it returns. Every page of BoardLab is a working example of its hook.
+
+### Styles
+
+The style sheets load after BoardLab's own. The custom properties in `src/ui/styles/tokens.css` are part of the
+contract: set them for `:root` and `[data-theme="dark"]` to change colours, spacing, radii and type everywhere. The class
+names inside BoardLab's components are not part of it and may change; give your own components your own class names.
+
+### Building
+
+`react`, `react-dom`, `react-dom/client`, `react/jsx-runtime` and `boardlab/ui` are provided by the page. Leave them out of the bundle, so
+that the page and the module share one React:
+
+```sh
+esbuild src/frontend.tsx --bundle --format=esm --jsx=automatic --outfile=ui/frontend.js \
+  --external:react --external:react-dom --external:react/jsx-runtime --external:boardlab/ui
+```
+
+For the types, add BoardLab as a development dependency at a fixed commit (`"boardlab":
+"github:troy-mitchell/boardlab#<commit>"`). `tests/fakes/frontend-example/` is a small complete module without a build
+step.
+
+### When something is wrong
+
+The page always comes up:
+
+- A module that is disabled, missing or fails to load leaves the built-in page, with a notice that says why.
+- An override that throws while rendering is replaced by BoardLab's own component, and the error goes to the browser
+  console.
+- A name BoardLab does not have is ignored with a warning in the console.
+
+### Compatibility
+
+Within version 2, components and exports are only added, and props only gain optional fields or, for data the page
+passes in, further fields. Removing or renaming one, or asking more of an override, needs a new version. Every new
+component of the page must be overridable; a test enforces it.
+
+## A complete page of its own (version 1)
+
+```json
+{ "ui": { "title": "Example workbench", "frontend": { "version": 1, "entry": "index.html" } } }
+```
+
+Put the entry and its assets in the module's `ui/` directory and use relative links. The root redirects to the entry.
+The page reads boards, leases and modules through the HTTP API: `GET /api/state` for a snapshot, `GET /api/modules` for
+module declarations, `GET /api/events` for changes and `GET /api/console` for console history and output. The wire types
+are in `src/shared/types.ts`. It owns everything it shows, including the view model, and does not use `boardlab/ui`.
+
+## Choosing a frontend
+
+- `boards serve --frontend <module-id>` sets the default of that boardd. Installing a module does not select it.
+- `?frontend=<module-id>` at the workbench root selects one for that visit; an empty value or `simple-ui` opens
+  BoardLab's own page. **设置 → 工作台外观** offers the same links.
+- `GET /api/frontends` lists the frontends that can be opened and the default.
+
+BoardLab's own page is bundled under `dist/builtin/simple-ui` and needs no module, no network and no module process.
+
+## Bundled Modern adapter
+
+The private release also bundles Modern (`dist/builtin/modern`, selected with `--frontend modern`) as a version 1
+frontend. Because it was built against better-boardlab wire shapes, boardd answers those shapes through
+`src/server/modern-bff.ts` and `src/server/modern-compat.ts` while a Modern frontend is served: state, boards, history,
+logs, update checks, the module page part and `GET /api/frontends` are translated from boardd own data, and capabilities
+mainline does not have answer 404 and are left out of the API index.

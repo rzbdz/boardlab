@@ -79,7 +79,7 @@ describe('history page filters', () => {
 
   const rows = () => findAll(fakeDocument.body, element => element.getAttribute('data-entry-id') !== null).map(row => row.getAttribute('data-entry-id'))
   const filterButton = () => findAll(fakeDocument.body, element => element.nodeName === 'BUTTON' && element.getAttribute('class')?.includes('hist-filter-btn') === true)[0]!
-  const menuItems = () => findAll(fakeDocument.body, element => ['menuitem', 'menuitemradio'].includes(element.getAttribute('role') ?? ''))
+  const menuItems = () => findAll(fakeDocument.body, element => element.getAttribute('role') === 'menuitem')
   const label = (item: FakeElement) => textOf(item.childNodes[0]!)
   const choose = async (name: string) => {
     await click(filterButton())

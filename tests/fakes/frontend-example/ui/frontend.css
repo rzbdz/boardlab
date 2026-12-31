@@ -1,0 +1,136 @@
+/* The example frontend's own look. BoardLab's tokens are the contract; the class names here are this module's own. */
+
+:root {
+  --accent: #7C3AED;
+  --accent-hover: #6D28D9;
+  --accent-soft: #F3EEFF;
+  --surface-active: #F3EEFF;
+}
+
+[data-theme="dark"] {
+  --accent: #A78BFA;
+  --accent-hover: #C4B5FD;
+  --accent-soft: rgba(167, 139, 250, 0.16);
+  --surface-active: rgba(167, 139, 250, 0.14);
+}
+
+.example-shell {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--canvas);
+}
+
+.example-nav {
+  position: sticky;
+  top: var(--topbar-h);
+  z-index: 14;
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-2) var(--space-6);
+  overflow-x: auto;
+  background: var(--surface);
+  border-bottom: 1px solid var(--hairline);
+}
+
+.example-brand {
+  margin-right: var(--space-4);
+  font-size: var(--text-md);
+  font-weight: 600;
+  color: var(--accent);
+}
+
+.example-nav-item {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  height: 34px;
+  padding: 0 var(--space-3);
+  border: none;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--fg-2);
+  font: inherit;
+  font-size: var(--text-sm);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.example-nav-item:hover {
+  background: var(--surface-hover);
+  color: var(--fg);
+}
+
+.example-nav-item.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.example-nav-count {
+  min-width: 18px;
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+  color: var(--accent-fg);
+  font-size: var(--text-xs);
+  text-align: center;
+}
+
+.example-density {
+  margin-left: auto;
+  height: 30px;
+  padding: 0 var(--space-3);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  color: var(--fg-2);
+  font: inherit;
+  font-size: var(--text-xs);
+  cursor: pointer;
+}
+
+.example-offline {
+  margin: 0;
+  padding: var(--space-2) var(--space-6);
+  background: var(--warn-soft);
+  color: var(--warn);
+  font-size: var(--text-sm);
+}
+
+.example-main {
+  width: 100%;
+  max-width: var(--content-max);
+  margin: 0 auto;
+  padding: var(--space-6) var(--space-8) var(--space-16);
+}
+
+.example-compact .example-main {
+  max-width: none;
+  padding: var(--space-3) var(--space-4) var(--space-8);
+}
+
+.example-button {
+  border-radius: var(--radius-pill);
+}
+
+.example-history-head {
+  margin-bottom: var(--space-4);
+  padding: var(--space-4) var(--space-6);
+  border-radius: var(--radius-panel);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.example-history-head h2 {
+  margin: 0;
+  font-size: var(--text-lg);
+}
+
+.example-history-head p {
+  margin: var(--space-1) 0 0;
+  color: var(--fg-2);
+  font-size: var(--text-sm);
+}

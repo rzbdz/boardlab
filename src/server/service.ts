@@ -1535,18 +1535,17 @@ export class BoardService {
   private computeModuleUpdates(): ModuleUpdateItem[] {
     const installed = this.modulesManager.list()
     const market = this.modulesManager.listCachedMarket()
-    const offersById = new Map<string, typeof market>()
-    for (const offer of market) offersById.set(offer.id, [...(offersById.get(offer.id) ?? []), offer])
+    const marketById = new Map(market.map(m => [m.id, m]))
     const ignored = this.ignoredModuleMap()
     const items: ModuleUpdateItem[] = []
 
     for (const mod of installed) {
-      const offers = offersById.get(mod.manifest.id) ?? []
-      if (!offers.length) continue
+      const entry = marketById.get(mod.manifest.id)
+      if (!entry) continue
       const currentVersion = mod.installedVersion ?? mod.manifest.version
       const bound = mod.sourceId
-        ? offers.find(s => s.sourceId === mod.sourceId)
-        : offers.reduce<MarketModule | undefined>((best, offer) => (!best || compareSemver(offer.latestVersion, best.latestVersion) > 0 ? offer : best), undefined)
+        ? entry.sources.find(s => s.sourceId === mod.sourceId)
+        : entry.sources[0]
       if (!bound) continue
       if (compareSemver(bound.latestVersion, currentVersion) <= 0) continue
       const ignoredVer = ignored[mod.manifest.id]

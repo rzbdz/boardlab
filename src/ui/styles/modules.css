@@ -1,15 +1,4 @@
-@import './module-dialogs.css';
-@import './module-parity.css';
-
-/* Modules Feature: 2-column installed cards, market & sources rows, sheet sections and dialogs. */
-
-.modules-page {
-  --module-accent: #7c3aed;
-}
-
-.modules-page .page-title {
-  letter-spacing: -.045em;
-}
+/* Modules Feature: installed card grid, market & sources rows and sheet sections. Dialogs are in modules-dialogs.css. */
 
 .mod-head-actions {
   display: inline-flex;
@@ -20,15 +9,6 @@
 
 .mod-tabs-bar {
   margin-bottom: var(--space-5);
-  padding: var(--space-2);
-  border: 1px solid var(--hairline);
-  border-radius: var(--radius-panel);
-  background: var(--surface-subtle);
-}
-
-.mod-tabs-bar .segmented {
-  width: fit-content;
-  max-width: 100%;
 }
 
 .mod-toolbar {
@@ -36,11 +16,6 @@
   align-items: center;
   gap: var(--space-3);
   flex-wrap: wrap;
-}
-
-.mod-toolbar .search-wrap {
-  flex: 1 1 280px;
-  max-width: 420px;
 }
 
 .mod-cat-tabs {
@@ -73,9 +48,9 @@
 }
 
 .mod-cat-tab.active {
-  background: color-mix(in srgb, var(--module-accent) 12%, var(--surface));
+  background: var(--accent-soft);
   border-color: transparent;
-  color: var(--module-accent);
+  color: var(--accent);
 }
 
 .mod-cat-count {
@@ -85,7 +60,7 @@
 }
 
 .mod-cat-tab.active .mod-cat-count {
-  color: var(--module-accent);
+  color: var(--accent);
   opacity: 0.85;
 }
 
@@ -100,7 +75,7 @@
 
 .module-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--card-min-w)), 1fr));
   gap: var(--space-4);
 }
 
@@ -115,24 +90,11 @@
   flex-direction: column;
   gap: var(--space-3);
   cursor: pointer;
-  transition: border-color 0.14s ease, background 0.14s ease;
-  position: relative;
-  isolation: isolate;
-}
-
-.module-card::before {
-  content: '';
-  position: absolute;
-  inset: 0 0 auto;
-  height: 3px;
-  border-radius: var(--radius-panel) var(--radius-panel) 0 0;
-  background: var(--module-accent);
-  opacity: .72;
-  z-index: -1;
+  transition: border-color 0.14s ease, background 0.14s ease, transform 0.14s ease, box-shadow 0.14s ease;
 }
 
 .module-card:hover {
-  border-color: color-mix(in srgb, var(--module-accent) 42%, var(--hairline));
+  border-color: var(--border-strong);
   box-shadow: var(--sheet-shadow);
   transform: translateY(-2px);
 }
@@ -161,7 +123,7 @@
   height: 36px;
   border-radius: var(--radius-control);
   background: var(--accent-soft);
-  color: var(--module-accent);
+  color: var(--accent);
   display: grid;
   place-items: center;
   flex: none;
@@ -290,23 +252,11 @@
 }
 
 .mod-row {
-  transition: background .14s ease, transform .14s ease;
+  transition: background .14s ease;
 }
 
 .mod-row:hover {
   background: var(--surface-hover);
-}
-
-.mod-row:focus-within {
-  background: var(--surface-active);
-}
-
-.mod-row .module-icon {
-  border: 1px solid color-mix(in srgb, var(--module-accent) 20%, transparent);
-}
-
-.modules-page .panel {
-  border-radius: var(--radius-panel);
 }
 
 /* ---------- Module Sheet Sections ---------- */

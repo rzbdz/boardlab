@@ -3,11 +3,12 @@ import {
   act, button, cleanup, click, dispatch, fakeDocument, FakeEvent, findAll, h, loadFrame, openPageAt, pressFocused, pressInFrame,
   render, stubFetch, textOf, typeInto, waitFor, type FakeElement,
 } from './helpers/ui-dom.ts'
-import type { State } from '../src/shared/types.ts'
+import type { MarketModule, State } from '../src/shared/types.ts'
 import { App } from '../src/ui/app/App.tsx'
 import { Dialog } from '../src/ui/components/Dialog.tsx'
 import { Sheet } from '../src/ui/components/Sheet.tsx'
 import { BoardsPage } from '../src/ui/features/boards/BoardsPage.tsx'
+import { SourcePickerDialog } from '../src/ui/features/modules/SourcePickerDialog.tsx'
 import { moduleInfo, testBoard, YOU } from './helpers/ui-boards.ts'
 import { inShell, testState } from './helpers/ui-shell.ts'
 
@@ -238,7 +239,52 @@ describe('focus after a dialog closes', () => {
   })
 })
 
+const VERSIONS = ['1.2.0', '1.1.0', '1.0.0'].map(version => ({ version, downloadUrl: `https://example.test/${version}.tgz` }))
+const PICKED: MarketModule = {
+  id: 'picked', name: 'Picked', category: 'tools', contracts: [], latestVersion: '1.2.0', installed: null,
+  sources: [
+    { sourceId: 'official', sourceName: '官方', builtin: true, latestVersion: '1.2.0', versions: VERSIONS },
+    { sourceId: 'lab', sourceName: '实验室', builtin: false, latestVersion: '1.0.0', versions: VERSIONS.slice(2) },
+  ],
+}
+
 describe('Escape with overlays inside overlays', () => {
+  async function picker() {
+    const closed = { count: 0 }
+    await render(h(SourcePickerDialog, { module: PICKED, onClose: () => { closed.count += 1 }, onInstall: async () => {} }))
+    return closed
+  }
+
+  it('closes the version menu of the source picker first, then the picker', async () => {
+    const closed = await picker()
+    expect(focused()).toBe(dialog('选择来源：Picked'))
+    const versions = button('v1.2.0')
+    await activate(versions)
+    expect(menus()).toHaveLength(1)
+    expect(focused().getAttribute('role')).toBe('menuitem')
+
+    await pressFocused('Escape')
+    expect(menus()).toEqual([])
+    expect(closed.count).toBe(0)
+    expect(focused()).toBe(versions)
+
+    await pressFocused('Escape')
+    expect(closed.count).toBe(1)
+  })
+
+  it('leaves an Escape that cancels an input method composition to the input', async () => {
+    const closed = await picker()
+    await activate(button('v1.2.0'))
+    await pressComposing('Escape')
+    expect(menus()).toHaveLength(1)
+    await pressFocused('Escape')
+    expect(menus()).toEqual([])
+    await pressComposing('Escape')
+    expect(closed.count).toBe(0)
+    await pressFocused('Escape')
+    expect(closed.count).toBe(1)
+  })
+
   it('closes the dialog opened last, whatever the callbacks of earlier renders', async () => {
     const log: string[] = []
     const make = (name: string, round: number) => h(Dialog, { title: name, onClose: () => log.push(`${name}${round}`), actions: null })

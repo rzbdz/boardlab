@@ -329,6 +329,12 @@ export class ExternalBoardBridge {
     return res.output ?? ''
   }
 
+  /** Ask the module to drop one of its boards (for example a shared serial port that should no longer be exposed). */
+  async remove(board: string, holder: string): Promise<void> {
+    await this.callJson('POST', '/boards/remove', { board, holder }, { holder, timeoutMs: 30_000 })
+    await this.syncBoards()
+  }
+
   async flash(
     board: string,
     caller: { holder: string, token?: string | null },
@@ -342,12 +348,6 @@ export class ExternalBoardBridge {
     }, { holder: caller.holder, timeoutMs: 600_000 })
     await this.syncBoards()
     return res.output ?? ''
-  }
-
-  /** Ask the module to drop one of its boards (for example a shared serial port that should no longer be exposed). */
-  async remove(board: string, holder: string): Promise<void> {
-    await this.callJson('POST', '/boards/remove', { board, holder }, { holder, timeoutMs: 30_000 })
-    await this.syncBoards()
   }
 
   /** Open a read-only live console stream over the module IPC socket, wrapped as a ConsoleSession. */

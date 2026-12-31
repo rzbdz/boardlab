@@ -14,7 +14,7 @@ export const installedDiscovery: ModuleDiscovery<ModuleInfo> = {
 
 export const marketDiscovery: ModuleDiscovery<MarketModule> = {
   categoryOf: item => item.category || 'other',
-  haystack: item => `${item.name} ${item.id} ${item.description ?? ''} ${item.author ?? ''} ${item.sourceName} ${item.contracts.join(' ')}`,
+  haystack: item => `${item.name} ${item.id} ${item.description ?? ''} ${item.author ?? ''} ${item.contracts.join(' ')}`,
 }
 
 export interface CategoryCount {

@@ -1,6 +1,6 @@
 /**
  * Module Marketplace: manages official & custom registry sources, caches registry indexes,
- * lists one offer per (source, module) and handles archive/local verification.
+ * aggregates multi-source packages by module ID, and handles archive/local verification.
  */
 import { execFileSync } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url'
 import type {
   LocalModulePreview,
   MarketModule,
+  MarketModuleSourceOffer,
   ModuleInfo,
   ModuleManifest,
   ModuleSource,
@@ -49,6 +50,21 @@ export interface SourceRow {
   created_at: string
 }
 
+export const MAX_FRONTEND_STYLES = 8
+
+/** A relative path inside the module's ui directory with one of `extensions`: plain names, no dot segments. */
+function relativeUiPath(value: unknown, extensions: string): boolean {
+  return typeof value === 'string' && new RegExp(`^(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+(?:\\.[A-Za-z0-9_-]+)*\\.(?:${extensions})$`).test(value)
+}
+
+function validFrontend(frontend: { version?: unknown, entry?: unknown, styles?: unknown } | null): boolean {
+  if (frontend?.version === 1) return relativeUiPath(frontend.entry, 'html')
+  if (frontend?.version !== 2 || !relativeUiPath(frontend.entry, 'js|mjs')) return false
+  const styles = frontend.styles
+  return styles === undefined
+    || (Array.isArray(styles) && styles.length <= MAX_FRONTEND_STYLES && styles.every(style => relativeUiPath(style, 'css')))
+}
+
 export function validateManifest(manifest: unknown, where: string): ModuleManifest {
   if (!manifest || typeof manifest !== 'object') throw new Error(`${where}: manifest.json 格式无效`)
   const m = manifest as Record<string, unknown>
@@ -60,11 +76,10 @@ export function validateManifest(manifest: unknown, where: string): ModuleManife
   if (!Array.isArray(m.contracts) || !m.contracts.every(c => typeof c === 'string')) {
     throw new Error(`${where}: manifest.json 的 contracts 必须是字符串数组`)
   }
-  const frontend = (m.ui as { frontend?: { version?: unknown, entry?: unknown } } | null | undefined)?.frontend
-  if (frontend !== undefined && (
-    frontend?.version !== 1 || typeof frontend.entry !== 'string'
-    || !/^(?:[A-Za-z0-9_-]+\/)*[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*\.html$/.test(frontend.entry)
-  )) throw new Error(`${where}: manifest.json 的 ui.frontend 需要版本 1 和相对 HTML 路径`)
+  const frontend = (m.ui as { frontend?: { version?: unknown, entry?: unknown, styles?: unknown } } | null | undefined)?.frontend
+  if (frontend !== undefined && !validFrontend(frontend)) {
+    throw new Error(`${where}: manifest.json 的 ui.frontend 需要版本 1 和相对 HTML 路径，或版本 2、相对 .js 或 .mjs 入口和至多 ${MAX_FRONTEND_STYLES} 个相对 .css 样式表`)
+  }
   if (m.exclusiveGroup !== undefined) {
     if (typeof m.exclusiveGroup !== 'string' || !/^[a-z0-9][a-z0-9_.:-]{0,63}$/i.test(m.exclusiveGroup.trim())) {
       throw new Error(`${where}: manifest.json 的 exclusiveGroup 格式不合法`)
@@ -410,14 +425,14 @@ export class ModuleMarketplace {
     return this.listCachedMarket(installed)
   }
 
-  /**
-   * List cached registry indexes without performing any network calls: one entry per `(sourceId, module id)` offer.
-   * Offers of the same module from different sources stay apart, each carrying its own source and latest version.
-   */
+  /** Synchronously aggregate cached registry indexes without performing any network calls. */
   listCachedMarket(installed: ModuleInfo[]): MarketModule[] {
     const sources = this.listSources().filter(s => s.enabled)
     const installedById = new Map(installed.map(m => [m.manifest.id, m]))
-    const list: MarketModule[] = []
+    const aggregated = new Map<string, {
+      entry: RegistryModuleEntry
+      offers: MarketModuleSourceOffer[]
+    }>()
 
     for (const s of sources) {
       const doc = this.readCache(s.id)
@@ -425,36 +440,49 @@ export class ModuleMarketplace {
       for (const entry of doc.modules) {
         const sorted = sortVersionsDesc(entry.versions)
         if (!sorted.length) continue
-        const inst = installedById.get(entry.id)
-        list.push({
-          id: entry.id,
-          name: entry.name,
-          category: entry.category,
-          description: entry.description,
-          author: entry.author,
-          contracts: entry.contracts,
-          latestVersion: sorted[0]!.version,
+        const offer: MarketModuleSourceOffer = {
           sourceId: s.id,
           sourceName: s.name,
           builtin: s.builtin,
+          latestVersion: sorted[0]!.version,
           versions: sorted,
-          installed: inst ? {
-            version: inst.installedVersion ?? inst.manifest.version,
-            sourceId: inst.sourceId ?? null,
-            sourceName: inst.sourceName ?? this.sourceName(inst.sourceId),
-            installKind: inst.installKind ?? 'legacy',
-            enabled: inst.enabled,
-          } : null,
-        })
+        }
+        const existing = aggregated.get(entry.id)
+        if (!existing) {
+          aggregated.set(entry.id, { entry, offers: [offer] })
+        } else {
+          existing.offers.push(offer)
+          // Prefer builtin source metadata if available
+          if (s.builtin) existing.entry = entry
+        }
       }
     }
 
-    return list.sort((a, b) =>
-      a.category.localeCompare(b.category)
-      || a.name.localeCompare(b.name)
-      || Number(b.builtin) - Number(a.builtin)
-      || a.sourceName.localeCompare(b.sourceName)
-      || a.id.localeCompare(b.id))
+    const list: MarketModule[] = []
+    for (const { entry, offers } of aggregated.values()) {
+      offers.sort((a, b) => Number(b.builtin) - Number(a.builtin) || a.sourceName.localeCompare(b.sourceName))
+      const latestVersion = offers.reduce((best, o) => compareSemver(o.latestVersion, best) > 0 ? o.latestVersion : best, offers[0]!.latestVersion)
+      const inst = installedById.get(entry.id)
+      list.push({
+        id: entry.id,
+        name: entry.name,
+        category: entry.category,
+        description: entry.description,
+        author: entry.author,
+        contracts: entry.contracts,
+        latestVersion,
+        sources: offers,
+        installed: inst ? {
+          version: inst.installedVersion ?? inst.manifest.version,
+          sourceId: inst.sourceId ?? null,
+          sourceName: inst.sourceName ?? this.sourceName(inst.sourceId),
+          installKind: inst.installKind ?? 'legacy',
+          enabled: inst.enabled,
+        } : null,
+      })
+    }
+
+    return list.sort((a, b) => a.category.localeCompare(b.category) || a.name.localeCompare(b.name))
   }
 
   /** Download, verify sha256, and extract a package from a specific source into a staging directory. */

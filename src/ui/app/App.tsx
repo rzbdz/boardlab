@@ -1,72 +1,29 @@
-/** BoardLab Web Shell: layout, routing, theme, live SSE state, toasts, confirm & identity dialogs. */
-import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from 'react'
+/** BoardLab Web Shell: state, live SSE updates, routing, theme, toasts, confirm & identity dialogs. The frame is `Shell`. */
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ModuleInfo, Scan, State } from '../../shared/types.ts'
 import { api, appPath } from '../api.ts'
-import {
-  EmptyState,
-  Button,
-  IconCpu,
-  IconGlobe,
-  IconHistory,
-  IconModules,
-  IconRadar,
-  IconSettings,
-  IconTerminal,
-  Panel,
-  Toasts,
-  displayHolder,
-  inChinese,
-  type ToastItem,
-} from '../components/index.ts'
-import { BoardsPage, boardsFeature } from '../features/boards/index.ts'
-import { DebugPage, debugFeature } from '../features/debug/index.ts'
-import { HistoryPage, historyFeature } from '../features/history/index.ts'
-import { ModulesPage, modulesFeature } from '../features/modules/index.ts'
-import { ScanPage, scanFeature } from '../features/scan/index.ts'
-import { SettingsPage, settingsFeature } from '../features/settings/index.ts'
+import { Toasts, displayHolder, inChinese, type ToastItem } from '../components/index.ts'
+import { leaveIfGone, type ActiveFrontend } from '../frontend/active.ts'
 import { ConfirmDialog } from './ConfirmDialog.tsx'
-import { ShellContext, type ConfirmOptions, type FeatureDescriptor, type SectionId } from './context.ts'
+import { ShellContext, type ConfirmOptions, type SectionId } from './context.ts'
 import { IdentityDialog } from './IdentityDialog.tsx'
 import { ModuleRequestBanner } from './ModuleRequestBanner.tsx'
 import { ModuleTabPage } from './ModuleTabPage.tsx'
-import { type NavItem } from './SectionNav.tsx'
-import { parseHash, sectionHash } from './navigation.ts'
+import { buildNavigation, PAGES, parseHash } from './navigation.tsx'
+import { Shell } from './Shell.tsx'
 import { useTheme } from './theme.ts'
-import { TopBar } from './TopBar.tsx'
 import { modulesFailureNotice, refreshFailureNotice, type RefreshHealth } from './refreshError.ts'
 
-const FEATURES: FeatureDescriptor[] = [boardsFeature, scanFeature, modulesFeature, historyFeature, settingsFeature, debugFeature]
-
-const PAGES: Record<SectionId, ComponentType> = {
-  boards: BoardsPage,
-  history: HistoryPage,
-  scan: ScanPage,
-  modules: ModulesPage,
-  settings: SettingsPage,
-  debug: DebugPage,
-}
-
-function navIcon(name?: string, fallback?: ComponentType<{ size?: number }>): ReactNode {
-  switch (name) {
-    case 'radar': return <IconRadar size={17} />
-    case 'globe': return <IconGlobe size={17} />
-    case 'cpu': return <IconCpu size={17} />
-    case 'history': return <IconHistory size={17} />
-    case 'modules': return <IconModules size={17} />
-    case 'settings': return <IconSettings size={17} />
-    case 'terminal': return <IconTerminal size={17} />
-    default: {
-      const Icon = fallback ?? IconModules
-      return <Icon size={17} />
-    }
-  }
-}
-
-export function App() {
+export function App({ frontend = null, notice = null }: {
+  /** The version 2 frontend in use, null for BoardLab's own page. */
+  frontend?: ActiveFrontend | null
+  /** Why the page did not open the frontend asked for, shown once as a toast. */
+  notice?: string | null
+}) {
   const { pref: themePref, resolved: resolvedTheme, setPref: setThemePref } = useTheme()
   const [state, setState] = useState<State | null>(null)
   const [modules, setModules] = useState<ModuleInfo[]>([])
-  const [route, setRoute] = useState(() => parseHash(location.hash))
+  const [route, setRoute] = useState(parseHash)
   const [connected, setConnected] = useState(true)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -98,6 +55,7 @@ export function App() {
       healthRef.current = { loaded: true, failing: false }
       setState(next)
       if (Array.isArray(mods)) {
+        if (leaveIfGone(frontend, mods)) return
         modulesHealthRef.current = { loaded: true, failing: false }
         setModules(mods)
         setModulesError(null)
@@ -118,7 +76,11 @@ export function App() {
       if (notice.toast) toast(notice.toast, true)
     }
     setRefreshKey(key => key + 1)
-  }, [toast])
+  }, [frontend, toast])
+
+  useEffect(() => {
+    if (notice) toast(notice, true)
+  }, [notice, toast])
 
   const retry = useCallback(async () => {
     setRetrying(true)
@@ -174,20 +136,15 @@ export function App() {
   }, [refresh, toast])
 
   useEffect(() => {
-    const syncRoute = () => setRoute(parseHash(location.hash))
-    window.addEventListener('hashchange', syncRoute)
-    window.addEventListener('popstate', syncRoute)
-    return () => {
-      window.removeEventListener('hashchange', syncRoute)
-      window.removeEventListener('popstate', syncRoute)
-    }
+    const onHash = () => setRoute(parseHash())
+    window.addEventListener('hashchange', onHash)
+    return () => window.removeEventListener('hashchange', onHash)
   }, [])
 
   const navigate = useCallback((section: SectionId, sub = '') => {
-    const nextHash = sectionHash(section, sub)
-    if (location.hash === nextHash) return
-    history.pushState(null, '', nextHash)
-    setRoute(parseHash(location.hash))
+    const nextHash = sub ? `#${section}/${sub}` : `#${section}`
+    setRoute({ section, subRoute: sub })
+    if (location.hash !== nextHash) history.replaceState(null, '', nextHash)
   }, [])
 
   const run = useCallback(async (label: string | ((result: unknown) => string), fn: () => Promise<unknown>): Promise<boolean> => {
@@ -205,106 +162,35 @@ export function App() {
     }
   }, [refresh, toast])
 
-  const { navItems, moduleTabs } = useMemo(() => {
-    const hasSlots = (state?.slots.length ?? 0) > 0
-    const entries: Array<NavItem & { order: number }> = []
-    const customTabs = new Map<string, { moduleId: string, entry: string, label: string, subtitle?: string, layout?: 'default' | 'full' }>()
-
-    for (const feature of FEATURES) {
-      if (feature.moduleContributed) continue
-      if (feature.previewOnly && !state?.previewDebug) continue
-      const Icon = feature.icon
-      entries.push({
-        id: feature.id,
-        label: feature.label,
-        icon: <Icon size={17} />,
-        badge: state && feature.badge ? feature.badge(state) : null,
-        order: feature.order,
-      })
-    }
-
-    for (const mod of modules) {
-      if (!mod.enabled) continue
-      for (const nt of mod.manifest.ui?.navTabs ?? []) {
-        if (nt.when === 'hasSlots' && !hasSlots) continue
-        const feature = FEATURES.find(f => f.id === nt.key)
-        if (feature) {
-          if (feature.previewOnly) continue
-          if (entries.some(e => e.id === feature.id)) continue
-          entries.push({
-            id: feature.id,
-            label: nt.label || feature.label,
-            icon: navIcon(nt.icon, feature.icon),
-            badge: state && feature.badge ? feature.badge(state) : null,
-            order: nt.order ?? feature.order,
-          })
-        } else if (nt.entry && !entries.some(e => e.id === nt.key)) {
-          entries.push({
-            id: nt.key,
-            label: nt.label || mod.manifest.name,
-            icon: navIcon(nt.icon),
-            badge: null,
-            order: nt.order ?? 25,
-          })
-          customTabs.set(nt.key, {
-            moduleId: mod.manifest.id,
-            entry: nt.entry,
-            label: nt.label || mod.manifest.name,
-            subtitle: nt.subtitle,
-            layout: nt.layout,
-          })
-        }
-      }
-    }
-
-    return {
-      navItems: entries.sort((a, b) => a.order - b.order),
-      moduleTabs: customTabs,
-    }
-  }, [modules, state])
+  const { items: sidebarItems, moduleTabs } = useMemo(() => buildNavigation(state, modules), [modules, state])
 
   useEffect(() => {
-    if (state && !navItems.some(item => item.id === route.section)) {
-      const fallback = sectionHash('boards')
-      history.replaceState(null, '', fallback)
-      setRoute(parseHash(fallback))
+    if (state && !sidebarItems.some(item => item.id === route.section)) {
+      navigate('boards')
     }
-  }, [state, navItems, route.section])
+  }, [state, sidebarItems, route.section, navigate])
 
   const activeModuleTab = moduleTabs.get(route.section) ?? null
-  const ActivePage = Object.hasOwn(PAGES, route.section) ? PAGES[route.section] : BoardsPage
+  const ActivePage = PAGES[route.section] ?? PAGES.boards!
 
   return (
-    <div className="shell">
-      <TopBar
+    <>
+      <Shell
+        nav={sidebarItems.map(item => ({ ...item, active: item.id === route.section }))}
+        onNavigate={id => navigate(id)}
         connected={connected}
-        you={state?.you ?? ''}
+        loaded={state !== null}
+        loadError={loadError}
+        retrying={retrying}
+        onRetry={() => void retry()}
+        user={state?.you ?? ''}
+        onOpenIdentity={() => setIdentityOpen(true)}
         themePref={themePref}
         resolvedTheme={resolvedTheme}
         onThemePref={setThemePref}
-        onOpenIdentity={() => setIdentityOpen(true)}
-        items={navItems}
-        activeId={route.section}
-        onNavigate={id => navigate(id)}
-      />
-
-      {!connected && <p className="conn-banner">与 boardd 的连接中断，正在重试…</p>}
-      {connected && state && state.boards.length > 0 && (
-        <p className="modern-notice">选择一块板子开始工作，单步操作会自动拿锁，长期操作建议先点击拿锁。</p>
-      )}
-
-      <main className={`main ${activeModuleTab?.layout === 'full' ? 'main-full' : ''}`.trim()}>
-        {!state ? (
-          <Panel>
-            <EmptyState
-              title={loadError ? '工作台暂时不可用' : undefined}
-              description={loadError ?? '加载中…'}
-              action={loadError
-                ? <Button variant="primary" disabled={retrying} onClick={() => void retry()}>{retrying ? '正在重试…' : '重试'}</Button>
-                : undefined}
-            />
-          </Panel>
-        ) : (
+        layout={activeModuleTab?.layout === 'full' ? 'full' : 'default'}
+      >
+        {state && (
           <ShellContext.Provider
             value={{
               state,
@@ -315,6 +201,7 @@ export function App() {
               busy,
               refreshKey,
               subRoute: route.subRoute,
+              frontend: frontend?.id ?? null,
               run,
               toast,
               confirm: setConfirmOpts,
@@ -340,7 +227,7 @@ export function App() {
             )}
           </ShellContext.Provider>
         )}
-      </main>
+      </Shell>
 
       {confirmOpts && (
         <ConfirmDialog
@@ -365,6 +252,6 @@ export function App() {
       )}
 
       <Toasts items={toasts} />
-    </div>
+    </>
   )
 }
