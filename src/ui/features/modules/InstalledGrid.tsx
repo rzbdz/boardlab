@@ -7,8 +7,9 @@ import { Button, EmptyState, isOwnActivationKey, Panel, Switch } from '../../com
 import { findConflictingEnabledModules, findUpdateOffer, localInstallBadge, moduleIcon } from './moduleHelpers.tsx'
 import { installedDiscovery } from './moduleDiscovery.ts'
 import { ModuleFilterBar, NoMatches, useModuleFilter } from './ModuleFilter.tsx'
+import { overridable } from '../../frontend/overridable.tsx'
 
-export function InstalledGrid({
+export const InstalledGrid = overridable('InstalledGrid', function InstalledGrid({
   modules,
   market,
   updateById,
@@ -151,4 +152,4 @@ export function InstalledGrid({
       )}
     </div>
   )
-}
+})

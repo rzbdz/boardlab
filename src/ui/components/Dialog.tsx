@@ -5,8 +5,9 @@ import { IconButton } from './Button.tsx'
 import { IconX } from './icons.tsx'
 import { useEscape } from './useEscape.ts'
 import { useReturnFocus } from './useReturnFocus.ts'
+import { overridable } from '../frontend/overridable.tsx'
 
-export function Dialog({
+export const Dialog = overridable('Dialog', function Dialog({
   title,
   description,
   size = 'sm',
@@ -50,4 +51,4 @@ export function Dialog({
     </div>,
     document.body,
   )
-}
+})

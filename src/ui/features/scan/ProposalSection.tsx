@@ -4,6 +4,7 @@ import type { Proposal } from '../../../shared/types.ts'
 import { api } from '../../api.ts'
 import { useShell } from '../../app/context.ts'
 import { Button, Field, GroupedList, Panel, Row, SlotGlyph, shortenLinks } from '../../components/index.ts'
+import { overridable } from '../../frontend/overridable.tsx'
 
 const KIND_LABEL: Record<Proposal['kind'], string> = {
   'new-board': '新板',
@@ -20,7 +21,7 @@ const defaultProposalName = (item: Proposal) => (
 
 const isNewBoard = (item: Proposal) => item.kind === 'new-board'
 
-export function ProposalSection({ proposals }: { proposals: Proposal[] }) {
+export const ProposalSection = overridable('ProposalSection', function ProposalSection({ proposals }: { proposals: Proposal[] }) {
   const { busy, run } = useShell()
   const [names, setNames] = useState<Record<string, string>>({})
 
@@ -109,4 +110,4 @@ export function ProposalSection({ proposals }: { proposals: Proposal[] }) {
       </Panel>
     </section>
   )
-}
+})

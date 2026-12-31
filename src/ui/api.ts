@@ -1,5 +1,5 @@
 /** Browser access to boardd's loopback API. The page acts as the local user, so it never handles lease tokens. */
-import type { BoardDetail, FastbootStatus, HistoryResponse, LocalModulePreview, LockResult, MarketModule, ModuleConfigState, ModuleInfo, ModuleRequest, ModuleSource, ModuleSyncSettings, ModuleUiFileState, Scan, SendResult, Slot, State, UpdateChannel, UpdatesSummary, UpgradeResult } from '../shared/types.ts'
+import type { BoardDetail, FastbootStatus, FrontendsResponse, HistoryResponse, LocalModulePreview, LockResult, MarketModule, ModuleConfigState, ModuleInfo, ModuleRequest, ModuleSource, ModuleSyncSettings, ModuleUiFileState, Scan, SendResult, Slot, State, UpdateChannel, UpdatesSummary, UpgradeResult } from '../shared/types.ts'
 
 export class ApiError extends Error { constructor(readonly status: number, message: string) { super(message) } }
 
@@ -78,7 +78,7 @@ async function call<T>(method: 'GET' | 'POST', path: string, body?: unknown): Pr
 }
 
 export const api = {
-  frontends: () => call<{ frontends: Array<{ id: string, name: string, builtin: boolean }> }>('GET', '/api/frontends'),
+  frontends: () => call<FrontendsResponse>('GET', '/api/frontends'),
   state: () => call<State>('GET', '/api/state'),
   board: (name: string) => call<BoardDetail>('GET', `/api/board?name=${encodeURIComponent(name)}`),
   history: (limit?: number) => call<HistoryResponse>('GET', limit ? `/api/history?limit=${limit}` : '/api/history'),

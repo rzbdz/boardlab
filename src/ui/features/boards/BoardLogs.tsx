@@ -4,6 +4,7 @@ import { api } from '../../api.ts'
 import { Button, SearchField, Segmented } from '../../components/index.ts'
 import { createLogRequests, EMPTY_LOG_VIEW, pickLogDie, readableLogChips, staleLogNotice, type LogView } from './boardLog.ts'
 import { filterLogLines } from './logLines.ts'
+import { overridable } from '../../frontend/overridable.tsx'
 
 function useBoardLog(boardName: string, die: string | undefined) {
   const [view, setView] = useState<LogView>(EMPTY_LOG_VIEW)
@@ -16,7 +17,7 @@ function useBoardLog(boardName: string, die: string | undefined) {
   return { view, reload: () => { if (die !== undefined) void requests.load(die) } }
 }
 
-export function BoardLogs({ board }: { board: Board }) {
+export const BoardLogs = overridable('BoardLogs', function BoardLogs({ board }: { board: Board }) {
   const chips = readableLogChips(board)
   const [chosen, setChosen] = useState(chips[0]?.die)
   const die = pickLogDie(chips, chosen)
@@ -60,4 +61,4 @@ export function BoardLogs({ board }: { board: Board }) {
             )}
     </div>
   )
-}
+})

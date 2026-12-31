@@ -1,15 +1,19 @@
 # Web UI (`src/ui/`)
 
-The web page boardd serves: React 18, bundled by `scripts/build.mjs` into `dist/builtin/simple-ui/ui/`. It talks to boardd only through `api.ts` and the server-sent event streams, and it never handles lease tokens.
+The web page boardd serves: React 18, bundled by `scripts/build.mjs` into `dist/builtin/simple-ui/ui/`. It talks to boardd only through `api.ts` and the server-sent event streams, and it never handles lease tokens. A version 2 frontend module overrides any of its components by name ([docs/frontend.md](../../docs/frontend.md)).
 
 ## Layers
 
 ```
-main.tsx            mounts <App/>, nothing else
-app/                the shell: layout, sidebar, top bar, routing, theme, identity, toasts, confirm, live state,
-                    and the frame for module-contributed sidebar tabs (ModuleTabPage)
+main.tsx            loads the selected frontend (frontend/loadFrontend.ts), then mounts <App/>; nothing else
+app/                the shell: App (state, live events, routing, theme, identity, toasts, confirm), navigation.tsx
+                    (sections and module tabs), Shell (the overridable frame: sidebar, top bar, connection banner,
+                    main area), and the frame for module-contributed sidebar tabs (ModuleTabPage)
 components/         shared, feature-agnostic building blocks
 features/<name>/    one folder per section: boards, history, scan, modules, settings, debug (preview only)
+frontend/           overrides: overridable.tsx (the mechanism), components.ts (every overridable component),
+                    sdk.ts (the public module `boardlab/ui`), define.ts and props.ts (its types), loadFrontend.ts
+                    (selection and loading before the first render), active.ts (the frontend in use, leaving it)
 api.ts              the only place that calls boardd
 styles/             tokens.css, base.css, components.css, overlays.css, one file per feature (split by component past the size limit)
 ```
@@ -19,9 +23,25 @@ Allowed imports, and only these:
 - `app/` may import `components/`, each feature's `index.ts`, and `api.ts`.
 - `features/<x>/` may import `components/`, `api.ts`, `app/context.ts` (the read-only context the shell provides: live state, current user, `run`, `toast`, `confirm`, `navigate`) and its own files. A feature never imports another feature.
 - `components/` imports nothing from `app/` or `features/`; components get their data through props.
+- `frontend/overridable.tsx` imports only React, and every layer may import it. `app/` may also import `frontend/active.ts`.
+- `frontend/components.ts` and `frontend/sdk.ts` may import anything public in `src/ui`; nothing in `src/ui` imports them, so they create no cycles. `frontend/loadFrontend.ts` imports `api.ts`, `active.ts`, `define.ts` and `overridable.tsx` only.
 - `src/ui` imports types from `src/shared/types.ts` only, never from `src/server/`. `components/format.ts` alone imports `src/shared/holder.ts`; features show holders through `displayHolder` (and `holderOn` for one board's lease and queue).
 
 What the shell may know: the list of sections, taken from each feature's `index.ts` (`id`, `label`, `icon`, `order`, an optional `badge`, `previewOnly`), and the sidebar tabs modules contribute through `manifest.ui.navTabs`, which it renders in `ModuleTabPage`. The shell never knows what is inside a feature.
+
+## Overridable components
+
+Every component is created with `overridable` under its export name, which is unique across the page, and is exported from `frontend/components.ts` (and so from `boardlab/ui`):
+
+```tsx
+export const Panel = overridable('Panel', function Panel({ padded = false, children }: PanelProps) { … })
+```
+
+- A new component is wrapped and exported in the same change; `tests/ui-overridable-coverage.spec.ts` fails otherwise. The test keeps the list of exceptions: `App` (the host), the boundary inside `overridable.tsx` and, until it is wrapped, `app/ModuleRequestBanner.tsx`.
+- Its props are part of version 2 of the contract: add optional fields only. Add a `<Name>Props` alias to `frontend/props.ts` for a component without a props type of its own.
+- Split a large component into smaller overridable ones rather than giving it switches: an override of the small part survives later changes of the rest. Keep the logic a module would otherwise copy in pure functions next to the feature and export them from `sdk.ts`.
+- `Shell` gets everything through props (`ShellProps`) and renders the frame; it sits outside `ShellContext`, so it never calls `useShell`. Pages are looked up in `app/navigation.tsx` through their overridable components.
+- Never compare a component by identity (`element.type === Row`): with an override it is another function.
 
 ## Shared components
 

@@ -3,6 +3,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent
 import { createPortal } from 'react-dom'
 import { menuKeyTarget } from './keys.ts'
 import { useEscape } from './useEscape.ts'
+import { overridable } from '../frontend/overridable.tsx'
 
 export type MenuItem =
   | { kind?: 'item', label: string, onSelect: () => void, danger?: boolean, checked?: boolean, disabled?: boolean, title?: string }
@@ -17,7 +18,7 @@ function describeTrigger(el: HTMLElement, open: boolean, menuId: string): void {
   else el.removeAttribute('aria-controls')
 }
 
-export function Menu({
+export const Menu = overridable('Menu', function Menu({
   items,
   trigger,
   align = 'end',
@@ -147,4 +148,4 @@ export function Menu({
       )}
     </>
   )
-}
+})

@@ -17,6 +17,7 @@ import {
   type SegmentedOption,
 } from '../../components/index.ts'
 import { FrontendSection } from './FrontendSection.tsx'
+import { overridable } from '../../frontend/overridable.tsx'
 
 const CHANNEL_OPTIONS: Array<SegmentedOption<UpdateChannel>> = [
   { key: 'stable', label: '稳定版 (Tag)' },
@@ -58,7 +59,7 @@ function formatRemoteStatus(info: BoardlabUpdateInfo): { text: string, problem?:
   }
 }
 
-export function SettingsPage() {
+export const SettingsPage = overridable('SettingsPage', function SettingsPage() {
   const { state, busy, run, confirm } = useShell()
   const syncCfg = state.moduleSync
   const boardlab = state.updates.boardlab
@@ -313,4 +314,4 @@ export function SettingsPage() {
       </Panel>
     </div>
   )
-}
+})

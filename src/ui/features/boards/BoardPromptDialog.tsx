@@ -5,13 +5,14 @@ import { api } from '../../api.ts'
 import { useShell } from '../../app/context.ts'
 import { Button, Dialog, Field, inChinese } from '../../components/index.ts'
 import { holderOn } from './boardState.ts'
+import { overridable } from '../../frontend/overridable.tsx'
 
 export type BoardPrompt =
   | { kind: 'lock', board: Board }
   | { kind: 'queue', board: Board }
   | { kind: 'steal', board: Board }
 
-export function BoardPromptDialog({
+export const BoardPromptDialog = overridable('BoardPromptDialog', function BoardPromptDialog({
   prompt,
   onClose,
 }: {
@@ -105,4 +106,4 @@ export function BoardPromptDialog({
       </form>
     </Dialog>
   )
-}
+})

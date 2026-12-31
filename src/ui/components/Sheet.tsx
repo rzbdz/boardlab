@@ -7,8 +7,9 @@ import { Menu, type MenuItem } from './Menu.tsx'
 import { Segmented, type SegmentedOption } from './Segmented.tsx'
 import { useEscape } from './useEscape.ts'
 import { useReturnFocus } from './useReturnFocus.ts'
+import { overridable } from '../frontend/overridable.tsx'
 
-export function Sheet<T extends string = string>({
+export const Sheet = overridable('Sheet', function Sheet<T extends string = string>({
   title,
   subtitle,
   menuItems,
@@ -84,4 +85,4 @@ export function Sheet<T extends string = string>({
     </>,
     document.body,
   )
-}
+})

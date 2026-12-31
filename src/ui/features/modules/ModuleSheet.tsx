@@ -12,8 +12,9 @@ import {
 } from './moduleHelpers.tsx'
 import { ManualSlotsSection } from './ManualSlotsSection.tsx'
 import { ModuleRunError } from './ModuleRunError.tsx'
+import { overridable } from '../../frontend/overridable.tsx'
 
-export function ModuleSheet({
+export const ModuleSheet = overridable('ModuleSheet', function ModuleSheet({
   module,
   updateOffer,
   updateIgnored = false,
@@ -385,4 +386,4 @@ export function ModuleSheet({
       </div>
     </Sheet>
   )
-}
+})

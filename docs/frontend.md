@@ -67,6 +67,8 @@ everywhere the page uses the component, and gets the same props.
 - `boardlab/ui` also exports what the pages are built from: `useShell()` (live state, modules, the current user, `run`,
   `toast`, `confirm`, `navigate`), `api`, and the functions that derive what is shown (`getBoardRowMeta`,
   `buildHistoryEntries`, `buildBoardMenu`, …). Use them instead of writing them again.
+- `Shell` frames the page before boardd's state is known, so it gets everything through its props and must not call
+  `useShell()`. Components inside a page can.
 - Override the smallest part that does the job. An override of a whole page has to follow every later change of that
   page itself.
 
@@ -78,7 +80,7 @@ names inside BoardLab's components are not part of it and may change; give your 
 
 ### Building
 
-`react`, `react-dom`, `react/jsx-runtime` and `boardlab/ui` are provided by the page. Leave them out of the bundle, so
+`react`, `react-dom`, `react-dom/client`, `react/jsx-runtime` and `boardlab/ui` are provided by the page. Leave them out of the bundle, so
 that the page and the module share one React:
 
 ```sh

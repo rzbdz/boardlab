@@ -1,3 +1,4 @@
+import { overridable } from '../frontend/overridable.tsx'
 /** Toast notification stack. */
 
 export interface ToastItem {
@@ -6,7 +7,7 @@ export interface ToastItem {
   error: boolean
 }
 
-export function Toasts({ items }: { items: ToastItem[] }) {
+export const Toasts = overridable('Toasts', function Toasts({ items }: { items: ToastItem[] }) {
   if (!items.length) return null
   return (
     <div className="toast-wrap" role="status" aria-live="polite">
@@ -17,4 +18,4 @@ export function Toasts({ items }: { items: ToastItem[] }) {
       ))}
     </div>
   )
-}
+})

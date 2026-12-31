@@ -4,10 +4,11 @@ import type { Slot } from '../../../shared/types.ts'
 import { api } from '../../api.ts'
 import { useShell } from '../../app/context.ts'
 import { Button, Field } from '../../components/index.ts'
+import { overridable } from '../../frontend/overridable.tsx'
 
 const BLANK_SLOT = { slot: '', label: '', resetScript: '', fastbootScript: '' }
 
-export function ManualSlotsSection({ moduleId, enabled }: { moduleId: string, enabled: boolean }) {
+export const ManualSlotsSection = overridable('ManualSlotsSection', function ManualSlotsSection({ moduleId, enabled }: { moduleId: string, enabled: boolean }) {
   const { state, busy, run, confirm } = useShell()
   const [form, setForm] = useState(BLANK_SLOT)
   const [editing, setEditing] = useState<number | null>(null)
@@ -174,4 +175,4 @@ export function ManualSlotsSection({ moduleId, enabled }: { moduleId: string, en
       </form>
     </div>
   )
-}
+})

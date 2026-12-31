@@ -12,6 +12,7 @@ import { ModuleSheet } from './ModuleSheet.tsx'
 import { SourceFormDialog } from './SourceFormDialog.tsx'
 import { SourcePickerDialog } from './SourcePickerDialog.tsx'
 import { SourcesList } from './SourcesList.tsx'
+import { overridable } from '../../frontend/overridable.tsx'
 
 type ModulesTab = 'installed' | 'market' | 'sources'
 
@@ -20,7 +21,7 @@ function parseTab(subRoute: string): ModulesTab {
   return 'installed'
 }
 
-export function ModulesPage() {
+export const ModulesPage = overridable('ModulesPage', function ModulesPage() {
   const { state, modules, modulesError, busy, refreshKey, subRoute, run, toast, navigate, refresh } = useShell()
   const activeTab = parseTab(subRoute)
 
@@ -249,4 +250,4 @@ export function ModulesPage() {
       )}
     </div>
   )
-}
+})

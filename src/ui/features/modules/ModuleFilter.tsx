@@ -3,6 +3,7 @@ import { useMemo, useState } from 'react'
 import { Button, EmptyState, Panel, SearchField } from '../../components/index.ts'
 import { moduleCategoryLabel } from './moduleHelpers.tsx'
 import { categoryTabs, filterModules, type CategoryCount, type ModuleDiscovery } from './moduleDiscovery.ts'
+import { overridable } from '../../frontend/overridable.tsx'
 
 export interface ModuleFilter<T> {
   query: string
@@ -32,7 +33,7 @@ export function useModuleFilter<T>(discovery: ModuleDiscovery<T>, items: T[]): M
   }
 }
 
-export function ModuleFilterBar<T>({ filter, searchLabel, tabsLabel, placeholder, showTabs = true }: {
+export const ModuleFilterBar = overridable('ModuleFilterBar', function ModuleFilterBar<T>({ filter, searchLabel, tabsLabel, placeholder, showTabs = true }: {
   filter: ModuleFilter<T>
   searchLabel: string
   tabsLabel: string
@@ -63,9 +64,9 @@ export function ModuleFilterBar<T>({ filter, searchLabel, tabsLabel, placeholder
       )}
     </>
   )
-}
+})
 
-export function NoMatches({ title, onReset }: { title: string, onReset: () => void }) {
+export const NoMatches = overridable('NoMatches', function NoMatches({ title, onReset }: { title: string, onReset: () => void }) {
   return (
     <Panel>
       <EmptyState
@@ -75,4 +76,4 @@ export function NoMatches({ title, onReset }: { title: string, onReset: () => vo
       />
     </Panel>
   )
-}
+})

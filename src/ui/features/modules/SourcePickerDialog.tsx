@@ -3,8 +3,9 @@ import { useState } from 'react'
 import type { MarketModule } from '../../../shared/types.ts'
 import { Button, Dialog, IconChevronDown, Menu, formatFriendlyDateTime, type MenuItem } from '../../components/index.ts'
 import { normalizeChineseParens } from './moduleHelpers.tsx'
+import { overridable } from '../../frontend/overridable.tsx'
 
-export function SourcePickerDialog({
+export const SourcePickerDialog = overridable('SourcePickerDialog', function SourcePickerDialog({
   module,
   onClose,
   onInstall,
@@ -96,4 +97,4 @@ export function SourcePickerDialog({
       </div>
     </Dialog>
   )
-}
+})

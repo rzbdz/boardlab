@@ -2,8 +2,9 @@
 import { useEffect, useRef, useState } from 'react'
 import { appPath, workbenchRoot } from '../api.ts'
 import { moduleContext } from './moduleContext.ts'
+import { overridable } from '../frontend/overridable.tsx'
 
-export function ModuleTabPage({
+export const ModuleTabPage = overridable('ModuleTabPage', function ModuleTabPage({
   moduleId,
   entry,
   label,
@@ -92,4 +93,4 @@ export function ModuleTabPage({
       />
     </div>
   )
-}
+})

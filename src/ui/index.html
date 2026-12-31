@@ -5,6 +5,18 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
   <title>BoardLab — 开发板实验台</title>
+  <!-- Frontend modules share the page's React and components through these names (docs/frontend.md). -->
+  <script type="importmap">
+    {
+      "imports": {
+        "react": "./vendor/react.js",
+        "react-dom": "./vendor/react-dom.js",
+        "react-dom/client": "./vendor/react-dom-client.js",
+        "react/jsx-runtime": "./vendor/react-jsx-runtime.js",
+        "boardlab/ui": "./sdk.js"
+      }
+    }
+  </script>
   <script>
     (function () {
       try {

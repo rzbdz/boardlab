@@ -4,8 +4,9 @@ import type { Board } from '../../../shared/types.ts'
 import { api } from '../../api.ts'
 import { useShell } from '../../app/context.ts'
 import { Button, Dialog, Field, Segmented, StatusDot, type SegmentedOption } from '../../components/index.ts'
+import { overridable } from '../../frontend/overridable.tsx'
 
-export function BoardFlashDialog({
+export const BoardFlashDialog = overridable('BoardFlashDialog', function BoardFlashDialog({
   board,
   onClose,
 }: {
@@ -145,4 +146,4 @@ export function BoardFlashDialog({
       </div>
     </Dialog>
   )
-}
+})

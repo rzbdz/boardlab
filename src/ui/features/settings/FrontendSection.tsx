@@ -4,9 +4,10 @@ import { api, workbenchRoot } from '../../api.ts'
 import { useShell } from '../../app/context.ts'
 import { GroupedList, Panel, Row, StatusDot } from '../../components/index.ts'
 import { frontendChoices, frontendsKey, type Frontend } from './frontends.ts'
+import { overridable } from '../../frontend/overridable.tsx'
 
-export function FrontendSection() {
-  const { modules } = useShell()
+export const FrontendSection = overridable('FrontendSection', function FrontendSection() {
+  const { modules, frontend: active } = useShell()
   const key = frontendsKey(modules)
   const [list, setList] = useState<Frontend[] | null>(null)
 
@@ -20,7 +21,7 @@ export function FrontendSection() {
     return () => { active = false }
   }, [key])
 
-  const choices = frontendChoices(list)
+  const choices = frontendChoices(list, active ?? null)
   if (!choices) return null
 
   return (
@@ -50,4 +51,4 @@ export function FrontendSection() {
       </div>
     </Panel>
   )
-}
+})

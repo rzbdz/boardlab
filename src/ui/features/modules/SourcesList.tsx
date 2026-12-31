@@ -15,8 +15,9 @@ import {
   type MenuItem,
 } from '../../components/index.ts'
 import { middleTruncate, normalizeChineseParens } from './moduleHelpers.tsx'
+import { overridable } from '../../frontend/overridable.tsx'
 
-export function SourcesList({
+export const SourcesList = overridable('SourcesList', function SourcesList({
   sources,
   onAdd,
   onEdit,
@@ -154,4 +155,4 @@ export function SourcesList({
       </GroupedList>
     </Panel>
   )
-}
+})

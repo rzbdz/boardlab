@@ -2,8 +2,9 @@
 import { api } from '../../api.ts'
 import { useShell } from '../../app/context.ts'
 import { Button, KvList, Panel, type KvItem } from '../../components/index.ts'
+import { overridable } from '../../frontend/overridable.tsx'
 
-export function DebugPage() {
+export const DebugPage = overridable('DebugPage', function DebugPage() {
   const { state, modules, busy, run, navigate } = useShell()
   const b = state.updates.boardlab
   const lockedBoards = state.boards.filter(item => item.lease !== null)
@@ -135,4 +136,4 @@ export function DebugPage() {
       </Panel>
     </div>
   )
-}
+})

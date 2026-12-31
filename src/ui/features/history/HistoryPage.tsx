@@ -15,12 +15,13 @@ import { HistoryEntryRow } from './HistoryEntryRow.tsx'
 import { buildHistoryEntries, groupHistoryByDay, type HistoryEntry } from './historyModel.ts'
 import { HistoryLoader, initialHistoryLoadState } from './historyRecovery.ts'
 import { filterHistory, historyBoards } from './historyFilters.ts'
+import { overridable } from '../../frontend/overridable.tsx'
 
 const PAGE_STEP = 50
 
 const KIND_LABELS: Array<[HistoryEntry['kind'], string]> = [['lease', '使用板子'], ['action', '其他操作'], ['scan', '扫描']]
 
-export function HistoryPage() {
+export const HistoryPage = overridable('HistoryPage', function HistoryPage() {
   const { you, refreshKey } = useShell()
   const [{ data, error: loadError, loadingMore, retrying }, setLoadState] = useState(() => initialHistoryLoadState(PAGE_STEP))
   const [query, setQuery] = useState('')
@@ -239,4 +240,4 @@ export function HistoryPage() {
       )}
     </div>
   )
-}
+})

@@ -17,8 +17,9 @@ import {
 } from '../../components/index.ts'
 import { ProposalSection } from './ProposalSection.tsx'
 import { ScanResultSection } from './ScanResultSection.tsx'
+import { overridable } from '../../frontend/overridable.tsx'
 
-export function ScanPage() {
+export const ScanPage = overridable('ScanPage', function ScanPage() {
   const { state, you, busy, run, confirm, navigate } = useShell()
   const [selected, setSelected] = useState<number[]>(() =>
     state.slots
@@ -197,4 +198,4 @@ export function ScanPage() {
       <ScanResultSection scan={scan} />
     </div>
   )
-}
+})

@@ -4,8 +4,9 @@ import type { LocalModulePreview } from '../../../shared/types.ts'
 import { api } from '../../api.ts'
 import { useShell } from '../../app/context.ts'
 import { Button, Dialog, Field, KvList, Segmented, type KvItem } from '../../components/index.ts'
+import { overridable } from '../../frontend/overridable.tsx'
 
-export function LocalInstallDialog({
+export const LocalInstallDialog = overridable('LocalInstallDialog', function LocalInstallDialog({
   onClose,
   onInstalled,
 }: {
@@ -143,4 +144,4 @@ export function LocalInstallDialog({
       </form>
     </Dialog>
   )
-}
+})

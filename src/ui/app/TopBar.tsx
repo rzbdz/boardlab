@@ -1,8 +1,9 @@
 /** Slim top status bar: mobile menu, boardd online dot, light/dark switch, user menu. */
 import { Avatar, IconMenu, IconMoon, IconSun, Menu, StatusDot, shortHolder } from '../components/index.ts'
 import type { ResolvedTheme, ThemePref } from './theme.ts'
+import { overridable } from '../frontend/overridable.tsx'
 
-export function TopBar({
+export const TopBar = overridable('TopBar', function TopBar({
   connected,
   you,
   themePref,
@@ -99,4 +100,4 @@ export function TopBar({
       </div>
     </header>
   )
-}
+})

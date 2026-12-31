@@ -1,8 +1,9 @@
 /** Single expandable history entry row: time gutter, avatar, 2-line summary, duration, steps and tech disclosure. */
 import { Avatar, Disclosure, IconChevronDown, IconChevronRight, IconModules, IconRadar, KvList } from '../../components/index.ts'
 import type { HistoryEntry } from './historyModel.ts'
+import { overridable } from '../../frontend/overridable.tsx'
 
-function EntryAvatar({ entry }: { entry: HistoryEntry }) {
+export const EntryAvatar = overridable('EntryAvatar', function EntryAvatar({ entry }: { entry: HistoryEntry }) {
   if (entry.avatarKind === 'scan') {
     return (
       <span className="hist-avatar-icon" aria-hidden="true">
@@ -18,9 +19,9 @@ function EntryAvatar({ entry }: { entry: HistoryEntry }) {
     )
   }
   return <Avatar name={entry.avatarName} size="md" agent={entry.avatarKind === 'agent'} />
-}
+})
 
-export function HistoryEntryRow({
+export const HistoryEntryRow = overridable('HistoryEntryRow', function HistoryEntryRow({
   entry,
   expanded,
   onToggle,
@@ -89,4 +90,4 @@ export function HistoryEntryRow({
       )}
     </div>
   )
-}
+})

@@ -6,8 +6,9 @@ import { Button, EmptyState, GroupedList, Panel, Row } from '../../components/in
 import { moduleIcon } from './moduleHelpers.tsx'
 import { marketDiscovery } from './moduleDiscovery.ts'
 import { ModuleFilterBar, NoMatches, useModuleFilter } from './ModuleFilter.tsx'
+import { overridable } from '../../frontend/overridable.tsx'
 
-export function MarketList({
+export const MarketList = overridable('MarketList', function MarketList({
   market,
   loading,
   onPickSource,
@@ -105,4 +106,4 @@ export function MarketList({
       )}
     </div>
   )
-}
+})

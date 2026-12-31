@@ -203,12 +203,18 @@ class MemoryStorage {
 
 const ORIGIN = 'http://boardd.test'
 export const fakeDocument = new FakeDocument(`${ORIGIN}/`)
-const fakeLocation = { origin: ORIGIN, hash: '', pathname: '/', search: '', get href() { return `${ORIGIN}${this.pathname}${this.search}${this.hash}` } }
+/** `replaced` records the addresses `location.replace` was asked to open; the page stays where it is. */
+export const fakeLocation = {
+  origin: ORIGIN, hash: '', pathname: '/', search: '', replaced: [] as string[],
+  get href() { return `${ORIGIN}${this.pathname}${this.search}${this.hash}` },
+  replace(url: string) { this.replaced.push(url) },
+}
 const fakeWindow = Object.assign(new FakeEventTarget(), {
   document: fakeDocument,
   location: fakeLocation,
   history: { replaceState: (_state: unknown, _title: string, url: string) => { fakeLocation.hash = url.startsWith('#') ? url : '' } },
   localStorage: new MemoryStorage(),
+  sessionStorage: new MemoryStorage(),
   matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
   HTMLIFrameElement: class {},
   innerWidth: 1280,
@@ -226,16 +232,20 @@ for (const [name, value] of Object.entries({
   location: fakeWindow.location,
   history: fakeWindow.history,
   localStorage: fakeWindow.localStorage,
+  sessionStorage: fakeWindow.sessionStorage,
   EventSource: FakeEventSource,
   KeyboardEvent: FakeKeyboardEvent,
   MutationObserver: class { observe() {} disconnect() {} },
   IS_REACT_ACT_ENVIRONMENT: true,
 })) Object.defineProperty(globalThis, name, { value, configurable: true, writable: true })
 
-/** Points the page at `path` on boardd, as if it had been opened there, for appPath and workbenchRoot. */
+/** Points the page at `path` on boardd, query included, as if it had been opened there, for appPath and workbenchRoot. */
 export function openPageAt(path: string): void {
-  fakeDocument.baseURI = new URL(path, ORIGIN).href
+  const url = new URL(path, ORIGIN)
+  fakeDocument.baseURI = url.href
+  fakeLocation.search = url.search
   fakeLocation.hash = ''
+  fakeLocation.replaced.length = 0
 }
 
 export interface FetchCall { url: string, method: string, headers: Record<string, string> }
@@ -283,6 +293,7 @@ export async function cleanup(): Promise<void> {
   FakeEventSource.opened.length = 0
   fakeDocument.focused = null
   fakeWindow.localStorage.clear()
+  fakeWindow.sessionStorage.clear()
   openPageAt('/')
 }
 

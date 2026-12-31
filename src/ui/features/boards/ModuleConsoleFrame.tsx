@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Board } from '../../../shared/types.ts'
 import { appPath, identity } from '../../api.ts'
+import { overridable } from '../../frontend/overridable.tsx'
 
 function readDocumentTheme(): 'light' | 'dark' {
   return document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light'
@@ -28,7 +29,7 @@ function forwardUnhandledEscape(win: Window): (() => void) | null {
   }
 }
 
-export function ModuleConsoleFrame({
+export const ModuleConsoleFrame = overridable('ModuleConsoleFrame', function ModuleConsoleFrame({
   moduleId,
   entry,
   label,
@@ -126,4 +127,4 @@ export function ModuleConsoleFrame({
       />
     </div>
   )
-}
+})

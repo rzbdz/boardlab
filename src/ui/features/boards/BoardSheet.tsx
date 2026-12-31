@@ -21,8 +21,9 @@ import type { BoardPrompt } from './BoardPromptDialog.tsx'
 import { BOARD_MODE_LABEL, boardControlLabel, getBoardRowMeta, holderOn } from './boardState.ts'
 import { ModuleConsoleFrame } from './ModuleConsoleFrame.tsx'
 import { BoardLogs } from './BoardLogs.tsx'
+import { overridable } from '../../frontend/overridable.tsx'
 
-export function BoardSheet({
+export const BoardSheet = overridable('BoardSheet', function BoardSheet({
   board,
   tab,
   onTabChange,
@@ -204,4 +205,4 @@ export function BoardSheet({
       {effectiveTab === 'logs' && <BoardLogs key={board.name} board={board} />}
     </Sheet>
   )
-}
+})

@@ -2,6 +2,7 @@
 import type { ReactNode } from 'react'
 import { IconCpu } from '../components/index.ts'
 import type { SectionId } from './context.ts'
+import { overridable } from '../frontend/overridable.tsx'
 
 export interface SidebarItem {
   id: SectionId
@@ -10,7 +11,7 @@ export interface SidebarItem {
   badge: number | null
 }
 
-export function Sidebar({
+export const Sidebar = overridable('Sidebar', function Sidebar({
   items,
   activeId,
   mobileOpen,
@@ -62,4 +63,4 @@ export function Sidebar({
       </aside>
     </>
   )
-}
+})

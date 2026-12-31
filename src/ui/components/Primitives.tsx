@@ -1,16 +1,17 @@
 /** Shared visual primitives: SlotGlyph, StatusDot, Avatar, Switch, Disclosure, KvList, EmptyState. */
 import { useState, type ReactNode } from 'react'
 import { IconChevronRight } from './icons.tsx'
+import { overridable } from '../frontend/overridable.tsx'
 
 export type SlotTone = 'free' | 'mine' | 'other' | 'problem' | 'empty'
 
-export function SlotGlyph({ label, tone }: { label: string | number, tone: SlotTone }) {
+export const SlotGlyph = overridable('SlotGlyph', function SlotGlyph({ label, tone }: { label: string | number, tone: SlotTone }) {
   return <div className={`slot-glyph ${tone}`}>{label}</div>
-}
+})
 
 export type DotTone = 'free' | 'mine' | 'other' | 'problem' | 'online' | 'offline'
 
-export function StatusDot({ tone, label, title, className = '' }: {
+export const StatusDot = overridable('StatusDot', function StatusDot({ tone, label, title, className = '' }: {
   tone: DotTone
   label?: ReactNode
   title?: string
@@ -25,18 +26,18 @@ export function StatusDot({ tone, label, title, className = '' }: {
       <span>{label}</span>
     </span>
   )
-}
+})
 
-export function Avatar({ name, size = 'sm', agent = false }: { name: string, size?: 'sm' | 'md', agent?: boolean }) {
+export const Avatar = overridable('Avatar', function Avatar({ name, size = 'sm', agent = false }: { name: string, size?: 'sm' | 'md', agent?: boolean }) {
   const letter = (name.trim()[0] ?? '?').toUpperCase()
   return (
     <span className={`avatar ${size === 'md' ? 'avatar-md' : ''} ${agent ? 'avatar-agent' : ''}`.trim()}>
       {letter}
     </span>
   )
-}
+})
 
-export function Switch({ checked, onChange, label, disabled = false }: {
+export const Switch = overridable('Switch', function Switch({ checked, onChange, label, disabled = false }: {
   checked: boolean
   onChange: (next: boolean) => void
   label: string
@@ -56,9 +57,9 @@ export function Switch({ checked, onChange, label, disabled = false }: {
       }}
     />
   )
-}
+})
 
-export function Disclosure({ summary, count, defaultOpen = false, onToggle, children }: {
+export const Disclosure = overridable('Disclosure', function Disclosure({ summary, count, defaultOpen = false, onToggle, children }: {
   summary: string
   count?: number
   defaultOpen?: boolean
@@ -84,7 +85,7 @@ export function Disclosure({ summary, count, defaultOpen = false, onToggle, chil
       <div className="disclosure-body">{children}</div>
     </details>
   )
-}
+})
 
 export interface KvItem {
   label: string
@@ -94,7 +95,7 @@ export interface KvItem {
   title?: string
 }
 
-export function KvList({ items }: { items: KvItem[] }) {
+export const KvList = overridable('KvList', function KvList({ items }: { items: KvItem[] }) {
   return (
     <div className="kv-list">
       {items.map((item, index) => (
@@ -110,9 +111,9 @@ export function KvList({ items }: { items: KvItem[] }) {
       ))}
     </div>
   )
-}
+})
 
-export function EmptyState({ title, description, action }: {
+export const EmptyState = overridable('EmptyState', function EmptyState({ title, description, action }: {
   title?: string
   description: string
   action?: ReactNode
@@ -124,4 +125,4 @@ export function EmptyState({ title, description, action }: {
       {action}
     </div>
   )
-}
+})

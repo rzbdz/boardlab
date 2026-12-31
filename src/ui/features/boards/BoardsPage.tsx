@@ -22,8 +22,9 @@ import { boardCardAction, buildBoardMenu } from './boardMenu.ts'
 import { BoardPromptDialog, type BoardPrompt } from './BoardPromptDialog.tsx'
 import { BoardSheet } from './BoardSheet.tsx'
 import { getBoardRowMeta, groupBoards, holderOn } from './boardState.ts'
+import { overridable } from '../../frontend/overridable.tsx'
 
-export function BoardsPage() {
+export const BoardsPage = overridable('BoardsPage', function BoardsPage() {
   const { state, modules, you, busy, subRoute, run, confirm, navigate } = useShell()
   const [sheet, setSheet] = useState<{ boardName: string, tab: BoardSheetTab } | null>(null)
   const [prompt, setPrompt] = useState<BoardPrompt | null>(null)
@@ -263,4 +264,4 @@ export function BoardsPage() {
       )}
     </div>
   )
-}
+})

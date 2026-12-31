@@ -1,8 +1,9 @@
 /** Field (label + input/control + hint) and SearchField. */
 import type { InputHTMLAttributes, ReactNode } from 'react'
 import { IconSearch } from './icons.tsx'
+import { overridable } from '../frontend/overridable.tsx'
 
-export function Field({ label, hint, htmlFor, children }: {
+export const Field = overridable('Field', function Field({ label, hint, htmlFor, children }: {
   label?: string
   hint?: string
   htmlFor?: string
@@ -15,9 +16,9 @@ export function Field({ label, hint, htmlFor, children }: {
       {hint && <span className="field-hint">{hint}</span>}
     </div>
   )
-}
+})
 
-export function SearchField({
+export const SearchField = overridable('SearchField', function SearchField({
   value,
   onChange,
   placeholder = '搜索…',
@@ -43,4 +44,4 @@ export function SearchField({
       />
     </div>
   )
-}
+})

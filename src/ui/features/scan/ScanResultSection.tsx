@@ -16,6 +16,7 @@ import {
   shortLink,
   shortenLinks,
 } from '../../components/index.ts'
+import { overridable } from '../../frontend/overridable.tsx'
 
 interface EvidenceItem {
   slot: number | null
@@ -40,7 +41,7 @@ function summarizeRow(row: ScanRow): { title: string, meta: string, hasFlag: boo
   return { title, meta, hasFlag: row.flags.length > 0 }
 }
 
-export function ScanResultSection({ scan }: { scan: Scan | null }) {
+export const ScanResultSection = overridable('ScanResultSection', function ScanResultSection({ scan }: { scan: Scan | null }) {
   const [evidence, setEvidence] = useState<EvidenceItem[] | null>(null)
   const [loadingEvidence, setLoadingEvidence] = useState(false)
 
@@ -161,4 +162,4 @@ export function ScanResultSection({ scan }: { scan: Scan | null }) {
       </Panel>
     </section>
   )
-}
+})

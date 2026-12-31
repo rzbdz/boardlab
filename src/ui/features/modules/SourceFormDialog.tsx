@@ -4,8 +4,9 @@ import type { ModuleSource } from '../../../shared/types.ts'
 import { api } from '../../api.ts'
 import { useShell } from '../../app/context.ts'
 import { Button, Dialog, Field, Switch } from '../../components/index.ts'
+import { overridable } from '../../frontend/overridable.tsx'
 
-export function SourceFormDialog({
+export const SourceFormDialog = overridable('SourceFormDialog', function SourceFormDialog({
   source,
   onClose,
   onSaved,
@@ -109,4 +110,4 @@ export function SourceFormDialog({
       </form>
     </Dialog>
   )
-}
+})

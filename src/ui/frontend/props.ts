@@ -1,0 +1,55 @@
+/** The props of each overridable component by name, for typing an override: `function BoardSheet(props: BoardSheetProps)`. */
+import type { PropsOf } from './define.ts'
+
+// Icons all take `IconProps`; Button, IconButton, Panel, Row and Shell export their own props types.
+export type AvatarProps = PropsOf<'Avatar'>
+export type BoardFlashDialogProps = PropsOf<'BoardFlashDialog'>
+export type BoardLogsProps = PropsOf<'BoardLogs'>
+export type BoardPromptDialogProps = PropsOf<'BoardPromptDialog'>
+export type BoardSheetProps = PropsOf<'BoardSheet'>
+export type BoardsPageProps = PropsOf<'BoardsPage'>
+export type ConfirmDialogProps = PropsOf<'ConfirmDialog'>
+export type ConsoleProps = PropsOf<'Console'>
+export type DebugPageProps = PropsOf<'DebugPage'>
+export type DialogProps = PropsOf<'Dialog'>
+export type DisclosureProps = PropsOf<'Disclosure'>
+export type EmptyStateProps = PropsOf<'EmptyState'>
+export type EntryAvatarProps = PropsOf<'EntryAvatar'>
+export type FieldProps = PropsOf<'Field'>
+export type FrontendSectionProps = PropsOf<'FrontendSection'>
+export type GroupedListProps = PropsOf<'GroupedList'>
+export type HistoryEntryRowProps = PropsOf<'HistoryEntryRow'>
+export type HistoryPageProps = PropsOf<'HistoryPage'>
+export type IdentityDialogProps = PropsOf<'IdentityDialog'>
+export type InstalledGridProps = PropsOf<'InstalledGrid'>
+export type KvListProps = PropsOf<'KvList'>
+export type LocalInstallDialogProps = PropsOf<'LocalInstallDialog'>
+export type ManualSlotsSectionProps = PropsOf<'ManualSlotsSection'>
+export type MarketListProps = PropsOf<'MarketList'>
+export type MenuProps = PropsOf<'Menu'>
+export type ModuleConsoleFrameProps = PropsOf<'ModuleConsoleFrame'>
+export type ModuleFilesSectionProps = PropsOf<'ModuleFilesSection'>
+export type ModuleFilterBarProps = PropsOf<'ModuleFilterBar'>
+export type ModuleRunErrorProps = PropsOf<'ModuleRunError'>
+export type ModuleSheetProps = PropsOf<'ModuleSheet'>
+export type ModulesPageProps = PropsOf<'ModulesPage'>
+export type ModuleTabPageProps = PropsOf<'ModuleTabPage'>
+export type NoMatchesProps = PropsOf<'NoMatches'>
+export type ProposalSectionProps = PropsOf<'ProposalSection'>
+export type ScanPageProps = PropsOf<'ScanPage'>
+export type ScanResultSectionProps = PropsOf<'ScanResultSection'>
+export type SearchFieldProps = PropsOf<'SearchField'>
+export type SegmentedProps = PropsOf<'Segmented'>
+export type SettingsPageProps = PropsOf<'SettingsPage'>
+export type SheetProps = PropsOf<'Sheet'>
+export type ShellStatusProps = PropsOf<'ShellStatus'>
+export type SidebarProps = PropsOf<'Sidebar'>
+export type SlotGlyphProps = PropsOf<'SlotGlyph'>
+export type SourceFormDialogProps = PropsOf<'SourceFormDialog'>
+export type SourcePickerDialogProps = PropsOf<'SourcePickerDialog'>
+export type SourcesListProps = PropsOf<'SourcesList'>
+export type StatusDotProps = PropsOf<'StatusDot'>
+export type SvgProps = PropsOf<'Svg'>
+export type SwitchProps = PropsOf<'Switch'>
+export type ToastsProps = PropsOf<'Toasts'>
+export type TopBarProps = PropsOf<'TopBar'>

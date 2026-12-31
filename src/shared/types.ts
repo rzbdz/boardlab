@@ -311,6 +311,25 @@ export interface ModuleMcpTool {
   requiresLock?: boolean
 }
 
+/** A workbench frontend boardd offers in `GET /api/frontends`. */
+export interface FrontendListing {
+  id: string
+  name: string
+  /** The page boardd bundles. */
+  builtin: boolean
+  version: 1 | 2
+  /** Version 2: the entry module, relative to the workbench root and with `?v=<module version>`. */
+  entry?: string
+  /** Version 2: the style sheets, like `entry`. */
+  styles?: string[]
+}
+
+export interface FrontendsResponse {
+  frontends: FrontendListing[]
+  /** The frontend `boards serve --frontend` selects, whether or not it can be opened; null without one. */
+  default: string | null
+}
+
 export interface ModuleManifest {
   id: string
   name: string
@@ -332,8 +351,11 @@ export interface ModuleManifest {
     description?: string
     editMode?: boolean
     navTabs?: ModuleUiNavTab[]
-    /** Full workbench entry relative to the module's ui directory. */
-    frontend?: { version: 1, entry: string }
+    /**
+     * A workbench frontend (docs/frontend.md), paths relative to the module's ui directory: version 1 a page of its own
+     * with an HTML entry, version 2 a JavaScript module overriding parts of the bundled page, with optional style sheets.
+     */
+    frontend?: { version: 1, entry: string } | { version: 2, entry: string, styles?: string[] }
     consoleView?: ModuleUiConsoleView
     files?: ModuleUiFile[]
     fields?: Array<{

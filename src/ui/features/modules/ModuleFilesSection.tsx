@@ -5,8 +5,9 @@ import { api } from '../../api.ts'
 import { useShell } from '../../app/context.ts'
 import { Button } from '../../components/index.ts'
 import { arrayBufferToBase64, formatBytes } from './moduleHelpers.tsx'
+import { overridable } from '../../frontend/overridable.tsx'
 
-export function ModuleFilesSection({
+export const ModuleFilesSection = overridable('ModuleFilesSection', function ModuleFilesSection({
   moduleId,
   files,
   onReload,
@@ -84,4 +85,4 @@ export function ModuleFilesSection({
       </div>
     </div>
   )
-}
+})

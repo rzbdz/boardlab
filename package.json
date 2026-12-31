@@ -9,7 +9,8 @@
   "bin": { "boards": "dist/cli.js" },
   "exports": {
     "./client": { "types": "./src/shared/client.ts", "default": "./dist/client.js" },
-    "./types": { "types": "./src/shared/types.ts" }
+    "./types": { "types": "./src/shared/types.ts" },
+    "./ui": { "types": "./src/ui/frontend/sdk.ts", "default": "./dist/builtin/simple-ui/ui/sdk.js" }
   },
   "scripts": {
     "build": "node scripts/build.mjs",

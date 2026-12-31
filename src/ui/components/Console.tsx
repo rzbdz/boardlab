@@ -2,13 +2,14 @@
 import { useEffect, useRef, useState } from 'react'
 import { appPath } from '../api.ts'
 import { StatusDot } from './Primitives.tsx'
+import { overridable } from '../frontend/overridable.tsx'
 
 export interface ConsoleDie {
   die: string
   online: boolean
 }
 
-export function Console({
+export const Console = overridable('Console', function Console({
   boardName,
   dies,
   canSend,
@@ -129,4 +130,4 @@ export function Console({
       </form>
     </div>
   )
-}
+})

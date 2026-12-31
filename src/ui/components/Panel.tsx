@@ -1,27 +1,28 @@
 /** Panel, GroupedList and Row building blocks. */
 import type { HTMLAttributes, KeyboardEvent, ReactNode } from 'react'
 import { isOwnActivationKey } from './keys.ts'
+import { overridable } from '../frontend/overridable.tsx'
 
 export interface PanelProps extends HTMLAttributes<HTMLDivElement> {
   padded?: boolean
   children: ReactNode
 }
 
-export function Panel({ padded = false, className = '', children, ...rest }: PanelProps) {
+export const Panel = overridable('Panel', function Panel({ padded = false, className = '', children, ...rest }: PanelProps) {
   return (
     <div className={`panel ${padded ? 'panel-pad' : ''} ${className}`.trim()} {...rest}>
       {children}
     </div>
   )
-}
+})
 
-export function GroupedList({ children, className = '', ...rest }: HTMLAttributes<HTMLDivElement>) {
+export const GroupedList = overridable('GroupedList', function GroupedList({ children, className = '', ...rest }: HTMLAttributes<HTMLDivElement>) {
   return (
     <div className={`grouped-list ${className}`.trim()} {...rest}>
       {children}
     </div>
   )
-}
+})
 
 export interface RowProps extends HTMLAttributes<HTMLDivElement> {
   interactive?: boolean
@@ -29,7 +30,7 @@ export interface RowProps extends HTMLAttributes<HTMLDivElement> {
   children: ReactNode
 }
 
-export function Row({ interactive = false, onActivate, className = '', onClick, onKeyDown, children, ...rest }: RowProps) {
+export const Row = overridable('Row', function Row({ interactive = false, onActivate, className = '', onClick, onKeyDown, children, ...rest }: RowProps) {
   const clickable = interactive || !!onActivate
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     onKeyDown?.(event)
@@ -53,4 +54,4 @@ export function Row({ interactive = false, onActivate, className = '', onClick, 
       {children}
     </div>
   )
-}
+})

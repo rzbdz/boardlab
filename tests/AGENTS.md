@@ -17,10 +17,12 @@ Vitest suites (`*.spec.ts`), run with `pnpm test`. They run against fake hardwar
 | `mcp.spec.ts`, `mcp-safety.spec.ts` | The MCP server; see [`src/server/mcp/AGENTS.md`](../src/server/mcp/AGENTS.md). |
 | `updates.spec.ts` | Self-update on temporary git repositories. |
 | `ui-*.spec.ts`, `frontend-module.spec.ts` | The web page: pure functions, and the real components mounted in Node, clicked and read as a person sees them; frontends that modules offer. |
+| `ui-overridable*.spec.ts`, `ui-frontend-loader.spec.ts`, `ui-overrides-app.spec.ts` | Version 2 frontends: the override mechanism, that every component is overridable and exported, loading and its failures, and overrides inside the mounted page. |
+| `fakes/frontend-example/` | A complete version 2 frontend module without a build step; `pnpm run preview` installs it as 示例外观. |
 | `fakes/bench.ts` | `Bench`: fake `lab.power@1` providers, `ConsoleBackend`, serial ports, USB devices and fastboot wired per slot, with `press` and `emit` to drive them. |
 | `fakes/mux-framing.ts` | Length-prefixed JSON framing helper for fake serial daemon sockets in console module tests. |
 | `helpers/mcp-env.ts` | A full fake environment and `/mcp` request helpers. |
-| `helpers/ui-dom.ts` | Just enough of a browser for react-dom to mount components in Node, with `render`, `click`, `press`, `pressFocused`, `typeInto`, `stubFetch`, a fake `EventSource`, focus (`document.activeElement`, no focus events) and iframes whose `contentWindow` takes listeners (`loadFrame`, `pressInFrame`). Import it before any component. It has no layout and no default actions (Tab does not move the focus): check sizes, focus order and themes in `pnpm run preview`. |
+| `helpers/ui-dom.ts` | Just enough of a browser for react-dom to mount components in Node, with `render`, `click`, `press`, `pressFocused`, `typeInto`, `stubFetch`, a fake `EventSource`, focus (`document.activeElement`, no focus events) and iframes whose `contentWindow` takes listeners (`loadFrame`, `pressInFrame`), `sessionStorage`, and `location.replace`, which only records the address in `fakeLocation.replaced`; `openPageAt` takes a query too. Import it before any component. It has no layout and no default actions (Tab does not move the focus): check sizes, focus order and themes in `pnpm run preview`. |
 | `helpers/ui-shell.ts`, `helpers/ui-boards.ts` | A test `State` with the shell context around a component, and boards and modules for it. |
 | `helpers/ports.ts` | `freePort()`: a port the system hands out, for a test boardd's HTTP listener. |
 | `helpers/hub.ts` | `HUB_DIR` (`BOARDS_TEST_HUB` or the sibling `boardlab-hub` checkout) and `hubModule()`, for tests that need the real module sources. |

@@ -35,6 +35,8 @@ export interface ShellContextValue {
   busy: boolean
   refreshKey: number
   subRoute: string
+  /** The id of the version 2 frontend in use; null or absent for BoardLab's own page. */
+  frontend?: string | null
   run: (label: string | ((result: unknown) => string), fn: () => Promise<unknown>) => Promise<boolean>
   toast: (text: string, error?: boolean) => void
   confirm: (options: ConfirmOptions) => void

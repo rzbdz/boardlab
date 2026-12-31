@@ -2,8 +2,9 @@
 import { useState } from 'react'
 import { identity, NAME_PATTERN } from '../api.ts'
 import { Button, Dialog, Field } from '../components/index.ts'
+import { overridable } from '../frontend/overridable.tsx'
 
-export function IdentityDialog({
+export const IdentityDialog = overridable('IdentityDialog', function IdentityDialog({
   onClose,
   onSaved,
 }: {
@@ -56,4 +57,4 @@ export function IdentityDialog({
       </form>
     </Dialog>
   )
-}
+})
