@@ -9,9 +9,10 @@ mkdirSync(dataDir, { recursive: true })
 const socket = `${dataDir}/external.sock`
 const BOARD = 'ext-s1'
 const LINES = ['boot 1', 'boot 2']
-// The protocol's permissions; `--no-steal` serves a board that refuses being stolen, `--disconnected` a lab whose peer
-// is offline.
+// The protocol's permissions; `--no-steal` serves a board that refuses being stolen, `--no-permissions` one without
+// `permissions` (a module that predates them, and accepts a steal), `--disconnected` a lab whose peer is offline.
 const STEAL = !process.argv.includes('--no-steal')
+const PERMISSIONS = !process.argv.includes('--no-permissions')
 const CONNECTED = !process.argv.includes('--disconnected')
 
 const calls = []
@@ -27,7 +28,7 @@ const board = () => ({
   waiters: waiters.map(holder => ({ id: `wait-${holder}`, holder, purpose: '排队', queuedAt: '2026-01-01T00:00:00.000Z' })),
   remote: {
     peerLabel: 'Fake Lab', remoteSlot: 1, connected: CONNECTED, canReset: true, canFastboot: true,
-    permissions: { consoleRead: true, control: true, ramBoot: true, flash: true, steal: STEAL },
+    ...PERMISSIONS && { permissions: { consoleRead: true, control: true, ramBoot: true, flash: true, steal: STEAL } },
   },
 })
 
