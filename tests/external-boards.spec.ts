@@ -158,6 +158,16 @@ describe('parseExternalBoard: repairs', () => {
     ])
   })
 
+  it('drops the module wrapper a lab puts around its holders, keeping holders it does not recognize as they came', () => {
+    const board = parseExternalBoard({
+      name: 'b',
+      lease: { holder: 'boardlab:user:panjunzhong', purpose: '前端', startedAt: 't' },
+      waiters: [{ holder: 'boardlab:agent:bob/cli' }, { holder: 'boardlab:not a holder' }, { holder: 'user:ann' }],
+    })!
+    expect(board.lease!.holder).toBe('user:panjunzhong')
+    expect(board.waiters.map(waiter => waiter.holder)).toEqual(['agent:bob/cli', 'boardlab:not a holder', 'user:ann'])
+  })
+
   it('completes a lease that sends only its holder', () => {
     expect(parseExternalBoard({ name: 'b', lease: { holder: 'user:troy' } })!.lease).toEqual({
       id: '', board: 'b', holder: 'user:troy', purpose: '', startedAt: '', status: 'held', endedAt: null, endReason: null,
