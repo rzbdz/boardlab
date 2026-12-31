@@ -174,7 +174,7 @@ The CLI reaches this instance through its state directory: `boards list --state-
 - **Modules** — Manage installed modules, browse and sync multi-source registries, link local module directories, and configure per-module settings, custom script slots, or replaceable firmware files.
 - **Settings** — Switch between `stable` and `preview` BoardLab update channels, perform lock-safe upgrades, and configure scheduled module-source synchronization.
 - **Identity & Theme** — Use the top-right user menu to set your display name (used to attribute locks and queue entries in that browser) and switch between light, dark, or system appearance.
-- **Pending Module Requests** — When an enabled module declares `module.request-answer@1` and creates a request, a banner at the top of the page shows its prompt and choices. A person answers with a choice or free text, or cancels the request; agents cannot answer.
+- **Pending Module Requests** — When an enabled module declares `module.request-answer@1` and creates a request, a banner at the top of the page shows who asks (the agent whose call to the module asked, or the module itself), the prompt and the choices. The two requests that expire first are shown, the rest behind a button, and a long prompt is cut to a few lines with 展开. A person answers with a choice or free text, or cancels the request; agents cannot answer.
 
 ### Command-Line Interface
 

@@ -4,8 +4,34 @@
 .request-banners {
   display: flex;
   flex-direction: column;
-  gap: var(--space-3);
+  align-items: flex-start;
+  gap: var(--space-2);
   margin-bottom: var(--space-5);
+}
+
+.request-banners-list {
+  align-self: stretch;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+/* A bounded list must scroll, not squeeze its requests. */
+.request-banners-list > .request-banner {
+  flex-shrink: 0;
+}
+
+/* Expanded, many requests scroll here instead of pushing the page down. */
+.request-banners-list.is-expanded {
+  max-height: 50vh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-radius: var(--radius-panel);
+}
+
+.request-banners-list.is-expanded:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .request-banner {
@@ -36,6 +62,35 @@
   color: var(--fg);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  line-clamp: 4;
+  overflow: hidden;
+}
+
+.request-banner-prompt.is-open {
+  display: block;
+  -webkit-line-clamp: unset;
+  line-clamp: none;
+  overflow: visible;
+}
+
+.request-banner-asker {
+  color: var(--fg-2);
+  font-weight: 500;
+}
+
+.request-banner-more {
+  align-self: flex-start;
+  height: auto;
+  padding: 0;
+  font-size: var(--text-xs);
+}
+
+.request-banner-more:hover:not(:disabled) {
+  background: transparent;
+  text-decoration: underline;
 }
 
 .request-banner-actions {
