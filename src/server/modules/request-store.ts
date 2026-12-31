@@ -32,6 +32,10 @@ export const MODULE_REQUEST_LIMITS = {
   maxTimeoutMs: 24 * 60 * 60 * 1000,
 } as const
 
+const ENDED_TEXT: Record<string, string> = { answered: '已被回答', cancelled: '已被取消', expired: '已过期' }
+
+const endedError = (status: string) => new BoardError('conflict', `请求${ENDED_TEXT[status] ?? '已结束'}，不能再回答或取消`)
+
 const asRequest = (row: RequestRow): ModuleRequest => ({
   id: row.id, moduleId: row.module_id, prompt: row.prompt, choices: JSON.parse(row.choices) as string[],
   status: row.status, answer: row.answer, createdAt: row.created_at, expiresAt: row.expires_at,
@@ -114,7 +118,7 @@ export class ModuleRequestStore {
     const outcome = transaction(this.db, () => {
       const row = this.db.prepare('SELECT * FROM module_requests WHERE id=?').get(id) as unknown as RequestRow | undefined
       if (!row) throw new BoardError('not-found', '请求不存在')
-      if (row.status !== 'pending') throw new BoardError('conflict', `请求状态不是待处理：${row.status}`)
+      if (row.status !== 'pending') throw endedError(row.status)
       const updatedAt = new Date(now).toISOString()
       if (Date.parse(row.expires_at) <= now) {
         this.db.prepare("UPDATE module_requests SET status='expired', updated_at=? WHERE id=? AND status='pending'").run(updatedAt, id)
@@ -125,8 +129,9 @@ export class ModuleRequestStore {
       if (choices.length && !choices.includes(answer)) throw new BoardError('invalid', '回答不在可选项中')
       this.db.prepare("UPDATE module_requests SET status='answered', answer=?, answered_by=?, updated_at=? WHERE id=? AND status='pending'")
         .run(answer, actor, updatedAt, id)
+      const request = this.row(id)
       this.prune(row.module_id)
-      return { expired: false as const, request: asRequest(this.db.prepare('SELECT * FROM module_requests WHERE id=?').get(id) as unknown as RequestRow) }
+      return { expired: false as const, request }
     })
     if (outcome.expired) throw new BoardError('conflict', '请求已过期')
     return outcome.request
@@ -136,12 +141,13 @@ export class ModuleRequestStore {
     return transaction(this.db, () => {
       const row = this.db.prepare('SELECT * FROM module_requests WHERE id=? AND module_id=?').get(id, moduleId) as unknown as RequestRow | undefined
       if (!row) return null
-      if (row.status !== 'pending') throw new BoardError('conflict', `请求状态不是待处理：${row.status}`)
+      if (row.status !== 'pending') throw endedError(row.status)
       const status = Date.parse(row.expires_at) <= now ? 'expired' : 'cancelled'
       this.db.prepare('UPDATE module_requests SET status=?, cancelled_by=?, updated_at=? WHERE id=? AND status=\'pending\'')
         .run(status, status === 'cancelled' ? moduleId : null, new Date(now).toISOString(), id)
+      const request = this.row(id)
       this.prune(moduleId)
-      return asRequest(this.db.prepare('SELECT * FROM module_requests WHERE id=?').get(id) as unknown as RequestRow)
+      return request
     })
   }
 
@@ -149,7 +155,7 @@ export class ModuleRequestStore {
     const outcome = transaction(this.db, () => {
       const row = this.db.prepare('SELECT * FROM module_requests WHERE id=?').get(id) as unknown as RequestRow | undefined
       if (!row) throw new BoardError('not-found', '请求不存在')
-      if (row.status !== 'pending') throw new BoardError('conflict', `请求状态不是待处理：${row.status}`)
+      if (row.status !== 'pending') throw endedError(row.status)
       const updatedAt = new Date(now).toISOString()
       if (Date.parse(row.expires_at) <= now) {
         this.db.prepare("UPDATE module_requests SET status='expired', updated_at=? WHERE id=? AND status='pending'").run(updatedAt, id)
@@ -158,8 +164,9 @@ export class ModuleRequestStore {
       }
       this.db.prepare("UPDATE module_requests SET status='cancelled', cancelled_by=?, updated_at=? WHERE id=? AND status='pending'")
         .run(actor, updatedAt, id)
+      const request = this.row(id)
       this.prune(row.module_id)
-      return { expired: false as const, request: asRequest(this.db.prepare('SELECT * FROM module_requests WHERE id=?').get(id) as unknown as RequestRow) }
+      return { expired: false as const, request }
     })
     if (outcome.expired) throw new BoardError('conflict', '请求已过期')
     return outcome.request
@@ -171,8 +178,9 @@ export class ModuleRequestStore {
       const rows = this.db.prepare("SELECT id, module_id FROM module_requests WHERE status='pending' AND expires_at<=?").all(at) as Array<{ id: string, module_id: string }>
       if (!rows.length) return []
       this.db.prepare("UPDATE module_requests SET status='expired', updated_at=? WHERE status='pending' AND expires_at<=?").run(at, at)
+      const ended = rows.map(row => this.row(row.id))
       for (const moduleId of new Set(rows.map(row => row.module_id))) this.prune(moduleId)
-      return rows.map(row => asRequest(this.db.prepare('SELECT * FROM module_requests WHERE id=?').get(row.id) as unknown as RequestRow))
+      return ended
     })
   }
 
@@ -183,8 +191,9 @@ export class ModuleRequestStore {
       const rows = this.db.prepare("SELECT id FROM module_requests WHERE module_id=? AND status='pending'").all(moduleId) as Array<{ id: string }>
       if (!rows.length) return []
       this.db.prepare("UPDATE module_requests SET status='cancelled', cancelled_by=?, updated_at=? WHERE module_id=? AND status='pending'").run(moduleId, at, moduleId)
+      const ended = rows.map(row => this.row(row.id))
       this.prune(moduleId)
-      return rows.map(row => asRequest(this.db.prepare('SELECT * FROM module_requests WHERE id=?').get(row.id) as unknown as RequestRow))
+      return ended
     })
   }
 
@@ -197,7 +206,14 @@ export class ModuleRequestStore {
     })
   }
 
-  /** Keeps only the newest ended requests for a module so the table stays bounded. */
+  private row(id: string): ModuleRequest {
+    return asRequest(this.db.prepare('SELECT * FROM module_requests WHERE id=?').get(id) as unknown as RequestRow)
+  }
+
+  /**
+   * Keeps only the newest ended requests for a module so the table stays bounded. Callers read the rows they
+   * return first: after the clock was set back, a request that just ended can rank below older ones and go here.
+   */
   private prune(moduleId: string): void {
     this.db.prepare(`DELETE FROM module_requests WHERE module_id=? AND status!='pending' AND id NOT IN (
       SELECT id FROM module_requests WHERE module_id=? AND status!='pending'

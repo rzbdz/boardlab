@@ -1,13 +1,15 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { spawn } from 'node:child_process'
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { printRequests } from '../src/cli/requests.ts'
 import { openDatabase } from '../src/server/db.ts'
 import { serve } from '../src/server/http.ts'
 import { Registry } from '../src/kernel/registry.ts'
 import { ModuleManager } from '../src/server/modules/manager.ts'
 import { ModuleRequestStore } from '../src/server/modules/request-store.ts'
+import { ModuleRequestBroker } from '../src/server/modules/requests.ts'
 import type { ModuleManifest } from '../src/server/modules/types.ts'
 import { BoardError, BoardService } from '../src/server/service.ts'
 import { BoardsClient } from '../src/shared/client.ts'
@@ -68,8 +70,8 @@ describe('module request store', () => {
       expect(() => store.answer(request.id, 'maybe', 'user:alice', 100_500)).toThrow(/回答不在可选项中/)
       expect(store.read('human', request.id)?.status).toBe('pending')
       expect(store.answer(request.id, 'yes', 'user:alice', 100_500)).toMatchObject({ status: 'answered', answer: 'yes' })
-      expect(() => store.answer(request.id, 'no', 'user:alice', 100_600)).toThrow(/请求状态不是待处理/)
-      expect(() => store.cancelByUser(request.id, 'user:alice', 100_600)).toThrow(/请求状态不是待处理/)
+      expect(() => store.answer(request.id, 'no', 'user:alice', 100_600)).toThrow('请求已被回答，不能再回答或取消')
+      expect(() => store.cancelByUser(request.id, 'user:alice', 100_600)).toThrow('请求已被回答，不能再回答或取消')
 
       const expired = store.create('human', { prompt: 'Expire', timeoutMs: 1000 }, 200_000)
       expect(() => store.answer(expired.id, 'yes', 'user:alice', 201_000)).toThrow(/请求已过期/)
@@ -113,6 +115,33 @@ describe('module request store', () => {
 
       for (let index = 0; index < 32; index += 1) store.create('quota', { prompt: `Ask ${index}` }, 200_000 + index)
       reject(() => store.create('quota', { prompt: 'Too many' }, 300_000), /待回答的模块请求过多/)
+    } finally {
+      db.close()
+    }
+  })
+
+  it('returns requests that end while 64 newer-looking ended requests exist, after the clock was set back', () => {
+    const db = openDatabase(join(directory, 'clock.sqlite'))
+    const store = new ModuleRequestStore(db)
+    try {
+      // These requests ended while the clock was an hour ahead, so a request ending now ranks below all of them.
+      const ahead = 10_000_000
+      for (let index = 0; index < 64; index += 1) {
+        const old = store.create('human', { prompt: `Old ${index}`, timeoutMs: 60_000 }, ahead + index)
+        store.answer(old.id, 'done', 'user:alice', ahead + index + 1)
+      }
+      const now = 1_000_000
+      const expiring = store.create('human', { prompt: 'Expires', timeoutMs: 1000 }, now - 5000)
+      expect(store.expire(now)).toMatchObject([{ id: expiring.id, status: 'expired' }])
+      const answered = store.create('human', { prompt: 'Answer me' }, now)
+      expect(store.answer(answered.id, 'yes', 'user:alice', now)).toMatchObject({ id: answered.id, status: 'answered', answer: 'yes' })
+      const byModule = store.create('human', { prompt: 'Module cancels' }, now)
+      expect(store.cancel(byModule.id, 'human', now)).toMatchObject({ id: byModule.id, status: 'cancelled', cancelledBy: 'human' })
+      const byUser = store.create('human', { prompt: 'Person cancels' }, now)
+      expect(store.cancelByUser(byUser.id, 'user:alice', now)).toMatchObject({ id: byUser.id, status: 'cancelled', cancelledBy: 'user:alice' })
+      const disabled = store.create('human', { prompt: 'Module disabled' }, now)
+      expect(store.cancelPending('human', now)).toMatchObject([{ id: disabled.id, status: 'cancelled' }])
+      expect(Number((db.prepare("SELECT COUNT(*) AS count FROM module_requests WHERE status!='pending'").get() as { count: number }).count)).toBe(64)
     } finally {
       db.close()
     }
@@ -268,6 +297,30 @@ function installRequestFixture(): string {
 }
 
 describe('module request lifecycle', () => {
+  it('keeps the expiry timer and boardd running when expiring fails, and logs the failure once', () => {
+    vi.useFakeTimers()
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const db = openDatabase(join(directory, 'timer.sqlite'))
+    const notified: string[] = []
+    const broker = new ModuleRequestBroker(db, { notify: (_, request) => notified.push(`${request.id}:${request.status}`), changed: () => {}, audit: () => {} })
+    try {
+      const request = broker.store.create('human', { prompt: 'Expire later', timeoutMs: 1000 })
+      const expire = broker.store.expire.bind(broker.store)
+      broker.store.expire = () => { throw new Error('database is locked') }
+      broker.start()
+      expect(() => vi.advanceTimersByTime(3000)).not.toThrow()
+      expect(errors.mock.calls.map(call => String(call[0]))).toEqual(['Failed to expire module requests: database is locked'])
+
+      broker.store.expire = expire
+      vi.advanceTimersByTime(1000)
+      expect(notified).toEqual([`${request.id}:expired`])
+    } finally {
+      broker.stop()
+      errors.mockRestore()
+      vi.useRealTimers()
+      db.close()
+    }
+  })
   it('cancels pending requests when the module is disabled and deletes them when it is uninstalled', async () => {
     const modules = installRequestFixture()
     writeFileSync(join(modules, 'misc', 'request-fixture', 'manifest.json'), JSON.stringify({
@@ -361,6 +414,28 @@ function cli(args: string[], stateDir: string): Promise<{ status: number | null,
     child.on('close', status => done({ status, stdout, stderr }))
   })
 }
+
+describe('module request CLI list', () => {
+  it('prints each line of a multi-line prompt indented under its request', () => {
+    const lines: string[] = []
+    const log = vi.spyOn(console, 'log').mockImplementation((text: unknown) => { lines.push(String(text)) })
+    try {
+      printRequests([{
+        id: 'r1', moduleId: 'human', prompt: 'Unplug the power.\nWait 5 s.\r\nPlug it back in.', choices: ['done', 'cannot'], status: 'pending', answer: null,
+        createdAt: '2026-12-30T00:00:00.000Z', expiresAt: '2026-12-30T00:05:00.000Z', answeredBy: null, cancelledBy: null, updatedAt: '2026-12-30T00:00:00.000Z',
+      }])
+    } finally {
+      log.mockRestore()
+    }
+    expect(lines.join('\n').split('\n')).toEqual([
+      'r1  human  到期 2026-12-30T00:05:00.000Z',
+      '  Unplug the power.',
+      '  Wait 5 s.',
+      '  Plug it back in.',
+      '  可选：1. done；2. cannot',
+    ])
+  })
+})
 
 describe('module request person surfaces', () => {
   it('lists, answers and cancels requests over HTTP and the CLI, rejecting agents', async () => {

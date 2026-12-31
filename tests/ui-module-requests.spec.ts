@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { act, button, cleanup, click, dispatch, FakeEvent, fakeDocument, findAll, h, press, render, stubFetch, typeInto, waitFor, type FakeElement } from './helpers/ui-dom.ts'
 import type { ModuleRequest } from '../src/shared/types.ts'
 import { ModuleRequestBanner } from '../src/ui/app/ModuleRequestBanner.tsx'
+import { moduleInfo } from './helpers/ui-boards.ts'
 import { inShell } from './helpers/ui-shell.ts'
 
 afterEach(cleanup)
@@ -60,6 +61,16 @@ describe('module request banner', () => {
     await waitFor(() => expect(answers).toEqual([{ id: 'r1', answer: 'done' }]))
     await click(button('取消请求'))
     await waitFor(() => expect(cancels).toEqual([{ id: 'r1' }]))
+  })
+
+  it('names the asking module by its name, with its id as the title, and falls back to the id', async () => {
+    boardd([pending(), pending({ id: 'r2', moduleId: 'gone', prompt: 'From a module the page does not know', choices: [] })])
+    const human = moduleInfo('human')
+    human.manifest.name = '人工请求'
+    await render(inShell(h(ModuleRequestBanner), { modules: [human] }))
+    await waitFor(() => expect(button('done')).toBeDefined())
+    const names = findAll(fakeDocument.body, element => element.getAttribute('class') === 'request-banner-meta' && element.hasAttribute('title'))
+    expect(names.map(element => [element.textContent, element.getAttribute('title')])).toEqual([['人工请求', 'human'], ['gone', 'gone']])
   })
 
   it('answers free text with Enter only when not composing and not busy', async () => {

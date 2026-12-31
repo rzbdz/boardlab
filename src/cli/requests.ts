@@ -5,8 +5,10 @@ import type { ModuleRequest } from '../shared/types.ts'
 export function printRequests(requests: ModuleRequest[]) {
   if (!requests.length) return console.log('没有待回答的模块请求')
   for (const request of requests) {
-    const choices = request.choices.length ? `（可选：${request.choices.map((choice, index) => `${index + 1}. ${choice}`).join('；')}）` : '（填写回答）'
-    console.log(`${request.id}  ${request.moduleId}  ${request.prompt}${choices}  到期 ${request.expiresAt}`)
+    const choices = request.choices.length ? `可选：${request.choices.map((choice, index) => `${index + 1}. ${choice}`).join('；')}` : '填写回答'
+    // The prompt can span several lines; indent each under its request so the next request still stands out.
+    const prompt = request.prompt.split(/\r?\n/).map(line => `  ${line}`).join('\n')
+    console.log(`${request.id}  ${request.moduleId}  到期 ${request.expiresAt}\n${prompt}\n  ${choices}`)
   }
 }
 

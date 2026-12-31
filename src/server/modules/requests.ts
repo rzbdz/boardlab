@@ -21,6 +21,7 @@ export interface ModuleRequestCallbacks {
 export class ModuleRequestBroker {
   readonly store: ModuleRequestStore
   private expiryTimer: NodeJS.Timeout | null = null
+  private expiryError: string | null = null
 
   constructor(db: DatabaseSync, private readonly callbacks: ModuleRequestCallbacks) {
     this.store = new ModuleRequestStore(db)
@@ -29,7 +30,17 @@ export class ModuleRequestBroker {
   /** Starts the timer that expires pending requests whose deadline passed. */
   start(): void {
     if (this.expiryTimer) return
-    this.expiryTimer = setInterval(() => this.expire(), 1000)
+    // A failing expiry must not end boardd: the timer runs outside any request, so an error here would be uncaught.
+    this.expiryTimer = setInterval(() => {
+      try {
+        this.expire()
+        this.expiryError = null
+      } catch (error) {
+        const message = (error as Error).message
+        if (message !== this.expiryError) console.error(`Failed to expire module requests: ${message}`)
+        this.expiryError = message
+      }
+    }, 1000)
     this.expiryTimer.unref()
   }
 
