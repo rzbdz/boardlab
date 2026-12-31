@@ -9,6 +9,47 @@ import { useEscape } from './useEscape.ts'
 import { useReturnFocus } from './useReturnFocus.ts'
 import { overridable } from '../frontend/overridable.tsx'
 
+export interface SheetHeaderProps {
+  title: string
+  subtitle?: string
+  /** The items of the header's `⋯` menu; none means no menu. */
+  menuItems?: MenuItem[]
+  /** Closes the sheet; Escape and a click on the scrim close it as well, whatever the header shows. */
+  onClose: () => void
+}
+
+export const SheetHeader = overridable('SheetHeader', function SheetHeader({ title, subtitle, menuItems, onClose }: SheetHeaderProps) {
+  return (
+    <header className="sheet-header">
+      <div>
+        <h2 className="sheet-title">{title}</h2>
+        {subtitle && <p className="sheet-sub">{subtitle}</p>}
+      </div>
+      <div className="sheet-head-actions">
+        {menuItems && menuItems.length > 0 && (
+          <Menu
+            items={menuItems}
+            trigger={({ toggle, ref }) => (
+              <button
+                ref={ref}
+                type="button"
+                className="icon-btn"
+                aria-label="更多操作"
+                onClick={toggle}
+              >
+                <IconMore size={17} />
+              </button>
+            )}
+          />
+        )}
+        <IconButton label="关闭" onClick={onClose}>
+          <IconX size={17} />
+        </IconButton>
+      </div>
+    </header>
+  )
+})
+
 export const Sheet = overridable('Sheet', function Sheet<T extends string = string>({
   title,
   subtitle,
@@ -38,33 +79,7 @@ export const Sheet = overridable('Sheet', function Sheet<T extends string = stri
     <>
       <div className="sheet-scrim" onClick={onClose} aria-hidden="true" />
       <aside ref={panelRef} tabIndex={-1} className="sheet" role="dialog" aria-modal="true" aria-label={title}>
-        <header className="sheet-header">
-          <div>
-            <h2 className="sheet-title">{title}</h2>
-            {subtitle && <p className="sheet-sub">{subtitle}</p>}
-          </div>
-          <div className="sheet-head-actions">
-            {menuItems && menuItems.length > 0 && (
-              <Menu
-                items={menuItems}
-                trigger={({ toggle, ref }) => (
-                  <button
-                    ref={ref}
-                    type="button"
-                    className="icon-btn"
-                    aria-label="更多操作"
-                    onClick={toggle}
-                  >
-                    <IconMore size={17} />
-                  </button>
-                )}
-              />
-            )}
-            <IconButton label="关闭" onClick={onClose}>
-              <IconX size={17} />
-            </IconButton>
-          </div>
-        </header>
+        <SheetHeader title={title} subtitle={subtitle} menuItems={menuItems} onClose={onClose} />
 
         {tabs && activeTab && onTabChange && (
           <div className="sheet-tabs">

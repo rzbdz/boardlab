@@ -59,6 +59,25 @@ export const Switch = overridable('Switch', function Switch({ checked, onChange,
   )
 })
 
+export interface DisclosureSummaryProps {
+  summary: string
+  count?: number
+}
+
+/**
+ * What the closed disclosure shows, inside its `<summary>`: the host keeps the element, so opening and closing by
+ * click and keyboard work whatever this shows. Interactive elements here would take those away.
+ */
+export const DisclosureSummary = overridable('DisclosureSummary', function DisclosureSummary({ summary, count }: DisclosureSummaryProps) {
+  return (
+    <>
+      <IconChevronRight size={14} className="disclosure-chevron" />
+      <span>{summary}</span>
+      {count !== undefined && <span className="disclosure-count">{count}</span>}
+    </>
+  )
+})
+
 export const Disclosure = overridable('Disclosure', function Disclosure({ summary, count, defaultOpen = false, onToggle, children }: {
   summary: string
   count?: number
@@ -78,9 +97,7 @@ export const Disclosure = overridable('Disclosure', function Disclosure({ summar
       }}
     >
       <summary>
-        <IconChevronRight size={14} className="disclosure-chevron" />
-        <span>{summary}</span>
-        {count !== undefined && <span className="disclosure-count">{count}</span>}
+        <DisclosureSummary summary={summary} count={count} />
       </summary>
       <div className="disclosure-body">{children}</div>
     </details>

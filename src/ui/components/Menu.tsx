@@ -10,6 +10,46 @@ export type MenuItem =
   | { kind: 'separator' }
   | { kind: 'section', label: string }
 
+/** An item that does something when chosen. */
+export type MenuAction = Extract<MenuItem, { onSelect: () => void }>
+
+export interface MenuOptionProps {
+  item: MenuAction
+  /**
+   * Must be attached to the element that takes the focus, which must keep `role="menuitem"`, stay focusable and be
+   * disabled with `item.disabled`: the menu moves the focus between items with the arrow keys, Home and End through it.
+   */
+  itemRef: (el: HTMLButtonElement | null) => void
+  /** Closes the menu, gives the focus back to the trigger and runs `item.onSelect`; call it instead of `item.onSelect`. */
+  onChoose: () => void
+}
+
+export interface MenuSectionLabelProps {
+  label: string
+}
+
+export const MenuOption = overridable('MenuOption', function MenuOption({ item, itemRef, onChoose }: MenuOptionProps) {
+  return (
+    <button
+      ref={itemRef}
+      type="button"
+      role="menuitem"
+      className={`menu-item ${item.danger ? 'danger' : ''}`.trim()}
+      disabled={item.disabled}
+      title={item.title}
+      onClick={onChoose}
+    >
+      <span>{item.label}</span>
+      {item.checked && <span className="menu-check">✓</span>}
+    </button>
+  )
+})
+
+/** The heading of a group of items, such as 按类型. */
+export const MenuSectionLabel = overridable('MenuSectionLabel', function MenuSectionLabel({ label }: MenuSectionLabelProps) {
+  return <div className="menu-section">{label}</div>
+})
+
 /** The trigger announces the menu it opens; set here so every caller's trigger gets it. */
 function describeTrigger(el: HTMLElement, open: boolean, menuId: string): void {
   el.setAttribute('aria-haspopup', 'menu')
@@ -123,24 +163,17 @@ export const Menu = overridable('Menu', function Menu({
         >
           {items.map((item, index) => {
             if (item.kind === 'separator') return <div key={`sep-${index}`} className="menu-sep" role="separator" />
-            if (item.kind === 'section') return <div key={`sec-${index}`} className="menu-section">{item.label}</div>
+            if (item.kind === 'section') return <MenuSectionLabel key={`sec-${index}`} label={item.label} />
             return (
-              <button
+              <MenuOption
                 key={`${item.label}-${index}`}
-                ref={el => { itemRefs.current[index] = el }}
-                type="button"
-                role="menuitem"
-                className={`menu-item ${item.danger ? 'danger' : ''}`.trim()}
-                disabled={item.disabled}
-                title={item.title}
-                onClick={() => {
+                item={item}
+                itemRef={el => { itemRefs.current[index] = el }}
+                onChoose={() => {
                   closeToTrigger()
                   item.onSelect()
                 }}
-              >
-                <span>{item.label}</span>
-                {item.checked && <span className="menu-check">✓</span>}
-              </button>
+              />
             )
           })}
         </div>,
