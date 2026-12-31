@@ -1899,10 +1899,24 @@ export class BoardService {
     this.changed(input.name)
   }
 
-  removeBoard(actor: string, name: string) {
+  async removeBoard(actor: string, name: string) {
     const board = this.board(name)
-    if (board.remote) throw new BoardError('invalid', `${name} 来自远端模块 ${board.remote.moduleId}，请在对应模块中断开或移除远端连接`)
     if (board.lease) throw new BoardError('locked', `${name} 正被 ${board.lease.holder} 使用`)
+    if (board.remote) {
+      const ext = this.externalOf(name)
+      if (!ext) throw new BoardError('not-found', `没有这块板：${name}`)
+      try {
+        await this.runExternal(() => ext.bridge.remove(name, actor))
+      } catch (err) {
+        if (err instanceof BoardError && err.code === 'not-found') {
+          throw new BoardError('invalid', `模块 ${board.remote.moduleId} 不支持移除板子`)
+        }
+        throw err
+      }
+      this.record(actor, name, 'remove', `远端 ${board.remote.peerLabel || board.remote.moduleId}`, true)
+      this.changed(name)
+      return
+    }
     this.db.prepare('DELETE FROM boards WHERE name=?').run(name)
     this.kernel.registry.removeTarget(name)
     this.record(actor, name, 'remove', null, true)

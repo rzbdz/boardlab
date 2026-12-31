@@ -200,7 +200,7 @@ The CLI reaches this instance through its state directory: `boards list --state-
 | `boards requests answer <id> [answer] [--choice <n\|label>]` / `boards requests cancel <id>` | Answer or cancel a pending module request *(human users only)* |
 | `boards updates [--check]` / `boards upgrade` | Check for BoardLab and module updates; upgrade `boardd` when all boards are unlocked |
 | `boards mcp` / `boards mcp config` | Start the MCP `stdio` server bridge; print ready-to-use MCP client configurations |
-| `boards remove <board>` / `boards export` | Remove a registered board; export current board inventory as TOML |
+| `boards remove <board>` / `boards export` | Remove a registered board, or a board of a module that allows it; export current board inventory as TOML |
 | `boards serve` | Run the `boardd` daemon |
 
 Run `boards help` for full flag details. Pass `--json` to any command for machine-readable output.
