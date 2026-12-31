@@ -338,7 +338,10 @@ export interface ModuleManifest {
   description?: string
   entry: string
   contracts: string[]
-  /** Optional generic capabilities declared by the module (e.g. ["external-boards"], ["console-backend"]). */
+  /**
+   * Optional generic capabilities declared by the module (e.g. ["external-boards"], ["console-backend"]). An
+   * `external-boards` module may add "lease-tokens" to let boardd keep the lease tokens of people's leases.
+   */
   capabilities?: string[]
   /** Optional mutual-exclusion group name; at most one enabled module may hold a given group. */
   exclusiveGroup?: string

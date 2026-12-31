@@ -13,12 +13,15 @@ Vitest suites (`*.spec.ts`), run with `pnpm test`. They run against fake hardwar
 | `modules.spec.ts` | Module loading, exclusive groups, installs, sources, files and firmware. |
 | `module-*.spec.ts`, `firmware-scan.spec.ts`, `external-*.spec.ts`, `serial-mux-module.spec.ts`, `power-providers.spec.ts` | One module contract or bridge each, mostly with a real module process from `fakes/`; they run without the hub. |
 | `reverse-proxy.spec.ts` | `--origin` and `--base-path`: paths, Host and Origin checks, `/mcp`, and the options of `boards serve`. |
+| `request-targets.spec.ts` | Raw requests with targets the URL parser refuses or misreads, on a TCP listener, the Unix socket and below a base path. |
 | `remote-peer.spec.ts` | Two boardd instances sharing boards through the peer module. The people-and-agents test needs remote-peer 0.2.0 and says so when it skips. |
 | `mcp.spec.ts`, `mcp-safety.spec.ts` | The MCP server; see [`src/server/mcp/AGENTS.md`](../src/server/mcp/AGENTS.md). |
 | `updates.spec.ts` | Self-update on temporary git repositories; module updates and the offer a module follows when several sources offer it. |
 | `ui-*.spec.ts`, `frontend-module.spec.ts` | The web page: pure functions, and the real components mounted in Node, clicked and read as a person sees them; frontends that modules offer. |
 | `ui-overridable*.spec.ts`, `ui-frontend-loader.spec.ts`, `ui-overrides-app.spec.ts` | Version 2 frontends: the override mechanism, that every component is overridable and exported, loading and its failures, and overrides inside the mounted page. |
 | `fakes/frontend-example/` | A complete version 2 frontend module without a build step; `pnpm run preview` installs it as 示例外观. |
+| `external-lease-tokens.spec.ts` | Lease tokens boardd keeps for a `lease-tokens` module: people only, the same lease only, across restarts, never shown; local and external boards allow the same callers. |
+| `fakes/external-board-module.mjs`, `helpers/external-lab.ts` | A strict external-boards module with a persistent lab, queue promotion, direct lab use (`POST /lab`) and `--wrap` for a lab with holders of its own; `startLab` installs it into a test boardd, optionally with `lease-tokens` or on an existing state directory. |
 | `fakes/bench.ts` | `Bench`: fake `lab.power@1` providers, `ConsoleBackend`, serial ports, USB devices and fastboot wired per slot, with `press` and `emit` to drive them. |
 | `fakes/mux-framing.ts` | Length-prefixed JSON framing helper for fake serial daemon sockets in console module tests. |
 | `helpers/mcp-env.ts` | A full fake environment and `/mcp` request helpers. |

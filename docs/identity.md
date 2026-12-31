@@ -76,5 +76,6 @@ The tooltip holds the full string. When two runs of one client appear on the sam
 ## Rules
 
 - Taking a lock by force, and matching a lease by name without its token, are for people. An MCP session is never a person.
+- On a board an external module serves, a person acts by name in the same way: the module adds the token, or boardd adds the one it keeps when the module declares `lease-tokens`; an agent always presents its own.
 - Anything that cannot be recognized as a person is treated as an agent, never the other way round.
 - `src/shared/holder.ts` is the only place that parses or builds holders. The server, the CLI and the page use it.

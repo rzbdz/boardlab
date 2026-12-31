@@ -26,6 +26,7 @@ const MIME: Record<string, string> = {
 }
 const HOLDER_HEADER = 'x-boards-holder'
 const USER_HEADER = 'x-boards-user'
+const BAD_TARGET = { error: '请求地址不合法' }
 
 export interface ServeOptions {
   port: number
@@ -58,6 +59,16 @@ export function normalizeBasePath(value = ''): string {
   const trimmed = value.replace(/\/$/, '')
   if (trimmed.split('/').slice(1).some(part => /^(?:\.|%2e){1,2}$/i.test(part))) throw new Error('base path 不能含有 . 或 .. 路径段')
   return new URL(trimmed, 'http://boardd').pathname
+}
+
+/**
+ * The request target as a URL on boardd, or `null` when it is not a path (`*`, absolute or authority form) or does
+ * not parse. The target is appended to the origin rather than resolved against it, which would read `//x/…` as host `x`.
+ */
+function requestUrl(request: IncomingMessage): URL | null {
+  const target = request.url ?? '/'
+  if (!target.startsWith('/')) return null
+  try { return new URL(`http://boardd${target}`) } catch { return null }
 }
 
 function originHosts(origin: string | undefined, port: number): string[] {
@@ -209,7 +220,8 @@ export function createApi(service: BoardService, basePath = '', compat: { modern
   }
 
   return async (request, response, caller) => {
-    const rawUrl = new URL(request.url ?? '/', 'http://boardd')
+    const rawUrl = requestUrl(request)
+    if (!rawUrl) return send(response, 400, BAD_TARGET)
     const pathname = basePath
       ? rawUrl.pathname === basePath || rawUrl.pathname.startsWith(`${basePath}/`) ? rawUrl.pathname.slice(basePath.length) || '/' : null
       : rawUrl.pathname
@@ -229,12 +241,13 @@ export function createApi(service: BoardService, basePath = '', compat: { modern
       return handleBinaryUpload(service, url.pathname === '/api/flash/upload' ? 'flash' : 'boot', url.searchParams, caller, request, response)
     }
     const modUiMatch = url.pathname.match(/^\/api\/modules\/([^/]+)\/ui\/(.*)$/)
-    if (request.method === 'GET' && modUiMatch) {
-      return serveModuleUi(service, decodeURIComponent(modUiMatch[1]!), modUiMatch[2] || 'index.html', response)
-    }
     const modProxyMatch = url.pathname.match(/^\/api\/modules\/([^/]+)\/proxy(\/.*)?$/)
+    let modId = ''
+    try { modId = decodeURIComponent((modUiMatch ?? modProxyMatch)?.[1] ?? '') } catch { return send(response, 400, { error: '非法路径编码' }) }
+    if (request.method === 'GET' && modUiMatch) {
+      return serveModuleUi(service, modId, modUiMatch[2] || 'index.html', response)
+    }
     if (modProxyMatch) {
-      const modId = decodeURIComponent(modProxyMatch[1]!)
       const bridge = service.modulesManager.getProxyBridge(modId)
       if (!bridge) return void send(response, 503, { error: `模块 ${modId} 未就绪或未启用` })
       const targetPath = `${modProxyMatch[2] || '/'}${url.search}`
@@ -484,7 +497,9 @@ export async function serve(service: BoardService, options: ServeOptions): Promi
     if (!allowed.has(request.headers.host ?? '')) return send(response, 403, { error: '不接受这个地址的访问' })
     const origin = request.headers.origin
     if (request.method !== 'GET' && origin && !allowed.has(origin.replace(/^https?:\/\//, ''))) return send(response, 403, { error: '拒绝跨站请求' })
-    const rawPathname = new URL(request.url ?? '/', 'http://boardd').pathname
+    const url = requestUrl(request)
+    if (!url) return send(response, 400, BAD_TARGET)
+    const rawPathname = url.pathname
     if (basePath && rawPathname === basePath) {
       response.writeHead(308, { Location: `${basePath}/` })
       response.end()
@@ -532,8 +547,7 @@ export async function serve(service: BoardService, options: ServeOptions): Promi
       return void api(request, response, { holder, local: false })
     }
     if (request.method === 'GET' && pathname === '/') {
-      const { searchParams } = new URL(request.url ?? '/', 'http://boardd')
-      const asked = searchParams.get('frontend')
+      const asked = url.searchParams.get('frontend')
       // `?frontend=` (empty) or `simple-ui` opens the bundled SimpleUI for this visit; without one the saved choice
       // or `--frontend` decides. A version 2 frontend is loaded by the bundled page itself, which reads the query.
       const selection = asked === null ? frontends.current() : asked === '' ? 'simple-ui' : asked
@@ -561,8 +575,9 @@ export async function serve(service: BoardService, options: ServeOptions): Promi
       if (error instanceof HolderError) return send(response, 400, { error: error.message, code: 'invalid' })
       throw error
     }
-    const pathname = new URL(request.url ?? '/', 'http://boardd').pathname
-    if (pathname === '/mcp') {
+    const url = requestUrl(request)
+    if (!url) return send(response, 400, BAD_TARGET)
+    if (url.pathname === '/mcp') {
       return void mcp.handleHttp(request, response, { holder, owner: osUser, local: true, listener: 'unix' }).catch(err => send(response, 500, { error: (err as Error).message }))
     }
     void unixApi(request, response, { holder, local: true })
