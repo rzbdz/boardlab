@@ -66,9 +66,15 @@ data and follows the same rules as the rest of boardd:
   that is not installed contributes nothing: no module entry, no state part, no
   page, no endpoint.
 - **Missing capabilities are absent.** An endpoint for a capability mainline
-  does not implement (for example the alerts bus, human requests, chat, image
-  markets or JTAG) answers `404`. It never answers an empty shape or a fake
-  success, and no write is accepted without doing the work.
+  does not implement (for example the alerts bus, the human-requests module's
+  own asks, chat, image markets or JTAG) answers `404`. It never answers an
+  empty shape or a fake success, and no write is accepted without doing the
+  work. Module requests (`GET /api/modules/requests` and its `answer` and
+  `cancel` writes) are mainline's own routes, so the Modern page reads them
+  through the same API and shows who asks (`ModuleRequest.requester`), the
+  two requests that expire first and the rest behind a button; the history
+  titles for `module-request-answer` and `module-request-cancel` match
+  mainline's page.
 - **The API index says what is served.** `GET /api` lists mainline's routes
   together with the Modern reads and writes the adapter answers, and nothing
   else. The bundled Modern page asks the index before a call an older boardd

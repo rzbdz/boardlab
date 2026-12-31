@@ -169,6 +169,32 @@ describe('Modern BFF', () => {
     expect(modernLogsFrom(stamped, new URLSearchParams('hits=1&grep=a|d&regex=1&since=2026-01-01 10:00:01'))).toMatchObject({ base: 1, total: 3, hits: [3], matched: 1 })
   })
 
+  it('carries module requests and their requester to the Modern page and names them in the history', async () => {
+    const { svc, running, json, base, post } = await withServer(true)
+    try {
+      // A request whose requester is still calling the module: the module names the holder its open call came from.
+      const request = svc.modulesManager.requests.store.create('human-requests', { prompt: 'Press reset', choices: ['done', 'cannot'], requester: 'agent:alice:claude/s1' })
+      const pending = await json('/api/modules/requests', { headers: { 'X-Boards-User': 'alice' } })
+      expect(pending.requests).toEqual([expect.objectContaining({ id: request.id, moduleId: 'human-requests', prompt: 'Press reset', requester: 'agent:alice:claude/s1', status: 'pending' })])
+      // The index lists the routes the page asks before it reads them.
+      const index = await json('/api')
+      expect(index.endpoints).toEqual(expect.arrayContaining(['GET /api/modules/requests', 'POST /api/modules/requests/answer', 'POST /api/modules/requests/cancel']))
+      // The page's route answers as the person on the page.
+      const answered = await post('/api/modules/requests/answer', { id: request.id, answer: 'done' }, 'alice')
+      expect(answered.status).toBe(200)
+      expect(await answered.json()).toMatchObject({ status: 'answered', answer: 'done', answeredBy: 'user:alice', requester: 'agent:alice:claude/s1' })
+      expect(await json('/api/modules/requests', { headers: { 'X-Boards-User': 'alice' } })).toEqual({ requests: [] })
+      // The history row says what happened and who asked, in mainline's own title.
+      const history = await json('/api/history')
+      expect(history.actions[0]).toMatchObject({ kind: 'module-request-answer', title: '回答模块请求', message: '已回答：done（请求方：agent:alice:claude/s1）' })
+      const second = svc.modulesManager.requests.store.create('human-requests', { prompt: 'Again' })
+      const cancelled = await post('/api/modules/requests/cancel', { id: second.id }, 'alice')
+      expect(cancelled.status).toBe(200)
+      expect((await json('/api/history')).actions[0]).toMatchObject({ kind: 'module-request-cancel', title: '取消模块请求', message: '已取消模块请求' })
+      expect((await fetch(`${base}/api/modules/requests`, { headers: { 'X-Boards-User': 'alice' } })).status).toBe(200)
+    } finally { await running.close() }
+  })
+
   it('keeps mainline shapes when the simple page is served', async () => {
     const { running, json, base } = await withServer(false)
     try {
